@@ -113,6 +113,8 @@ class EditorExportPlatformWeb : public EditorExportPlatform {
 	Error _stop_server();
 
 public:
+	static bool is_safe_zip_entry_path(const String &p_path);
+
 	virtual void get_preset_features(const Ref<EditorExportPreset> &p_preset, List<String> *r_features) const override;
 
 	virtual void get_export_options(List<ExportOption> *r_options) const override;

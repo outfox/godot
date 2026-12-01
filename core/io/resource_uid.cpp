@@ -464,5 +464,8 @@ ResourceUID::ResourceUID() {
 	singleton = this;
 }
 ResourceUID::~ResourceUID() {
-	singleton = nullptr;
+	scan_for_uid_on_startup = nullptr;
+	if (singleton == this) {
+		singleton = nullptr;
+	}
 }

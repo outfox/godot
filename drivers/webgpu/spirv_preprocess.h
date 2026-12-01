@@ -36,7 +36,7 @@
 #include <cstdint>
 
 // SPIR-V rewrites that adapt Godot's Vulkan-flavoured SPIR-V for Tint and WebGPU.
-// Each pass returns its input unchanged (and reports an error) when the module is malformed.
+// Each pass returns an empty vector (and reports an error) when the module is malformed or unsupported.
 namespace spirv_preprocess {
 
 // Push constants become a read-only storage buffer at this group and binding. Every other binding is doubled
@@ -50,9 +50,6 @@ Vector<uint8_t> run_pipeline(const Vector<uint8_t> &p_bytes);
 // SPIRV-Tools passes: preserve scalar specialization constants, fold constant expressions, and inline
 // shader calls. Unsupported composite specialization operations fall back to patched default values.
 Vector<uint8_t> freeze_and_inline(const Vector<uint8_t> &p_bytes);
-
-// Rewrite OpCopyLogical (SPIR-V 1.4+) to the equivalent OpCopyObject.
-Vector<uint8_t> rewrite_copy_logical(const Vector<uint8_t> &p_bytes);
 
 // Rewrite OpTerminateInvocation to OpKill, which Tint translates to discard.
 Vector<uint8_t> rewrite_terminate_invocation(const Vector<uint8_t> &p_bytes);
@@ -91,7 +88,7 @@ Vector<uint8_t> strip_restrict_decoration(const Vector<uint8_t> &p_bytes);
 // Remove OpMemoryBarrier, which Tint does not support; workgroup barriers come from OpControlBarrier.
 Vector<uint8_t> strip_memory_barrier(const Vector<uint8_t> &p_bytes);
 
-// Replace infinite and NaN float constants with +/-FLT_MAX (or DBL_MAX); Tint rejects non-finite literals.
+// Replace infinite and NaN float constants with +/-FLT_MAX; Tint rejects non-finite literals.
 Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes);
 
 // WGSL storage buffers cannot be write-only. Remove NonReadable only from StorageBuffer variables and their

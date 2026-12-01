@@ -1262,6 +1262,10 @@ Error DisplayServerMacOS::dialog_input_text(String p_title, String p_description
 }
 
 void DisplayServerMacOS::set_confinement_window(DisplayServerEnums::WindowID p_window) {
+	// 2dog: an off-screen host owns the OS pointer; do not confine it.
+	if (OS::get_singleton()->is_hidden_window()) {
+		return;
+	}
 	if (confinement_window != DisplayServerEnums::INVALID_WINDOW_ID && windows.has(confinement_window)) {
 		WindowData wd = windows[confinement_window];
 		if ([wd.window_object respondsToSelector:@selector(setMouseConfinementRect:)]) {
@@ -1289,6 +1293,11 @@ void DisplayServerMacOS::set_confinement_window(DisplayServerEnums::WindowID p_w
 
 void DisplayServerMacOS::_mouse_apply_mode(DisplayServerEnums::MouseMode p_prev_mode, DisplayServerEnums::MouseMode p_new_mode) {
 	_THREAD_SAFE_METHOD_
+
+	// 2dog: an off-screen host owns the OS pointer; keep only Godot's logical mode.
+	if (OS::get_singleton()->is_hidden_window()) {
+		return;
+	}
 
 	DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();
 	if (!windows.has(window_id)) {
@@ -2357,6 +2366,11 @@ void DisplayServerMacOS::window_set_mode(DisplayServerEnums::WindowMode p_mode, 
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND(!windows.has(p_window));
+	// 2dog: --hidden-window keeps the main window off-screen; skip fullscreen and maximize.
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window() &&
+			(p_mode == DisplayServerEnums::WINDOW_MODE_FULLSCREEN || p_mode == DisplayServerEnums::WINDOW_MODE_EXCLUSIVE_FULLSCREEN || p_mode == DisplayServerEnums::WINDOW_MODE_MAXIMIZED)) {
+		return;
+	}
 	WindowData &wd = windows[p_window];
 
 	DisplayServerEnums::WindowMode old_mode = window_get_mode(p_window);
@@ -2832,6 +2846,9 @@ void DisplayServerMacOS::window_move_to_foreground(DisplayServerEnums::WindowID 
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND(!windows.has(p_window));
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) { // 2dog: stay hidden.
+		return;
+	}
 	const WindowData &wd = windows[p_window];
 
 	[[NSApplication sharedApplication] activateIgnoringOtherApps:YES];

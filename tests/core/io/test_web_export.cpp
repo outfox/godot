@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  libgodot_errors.cpp                                                   */
+/*  test_web_export.cpp                                                   */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,28 +28,34 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-#ifdef LIBGODOT_ENABLED
+#include "tests/test_macros.h"
 
-#include "core/error/error_macros.h"
-#include "core/extension/libgodot.h"
+TEST_FORCE_LINK(test_web_export)
 
-static libgodot_error_callback error_callback = nullptr;
-static void *error_callback_userdata = nullptr;
+#ifdef TOOLS_ENABLED
 
-static void forward_error(void *, const char *p_function, const char *p_file, int p_line, const char *p_error, const char *p_message, bool p_editor_notify, ErrorHandlerType p_type) {
-	error_callback(error_callback_userdata, p_function, p_file, p_line, p_error, p_message, p_editor_notify, (int)p_type);
+#include "platform/web/export/export_plugin.h"
+
+namespace TestWebExport {
+
+TEST_CASE("[WebExport] Safe zip entry paths") {
+	CHECK(EditorExportPlatformWeb::is_safe_zip_entry_path("godot.js"));
+	CHECK(EditorExportPlatformWeb::is_safe_zip_entry_path("sub/godot.wasm"));
+	CHECK(EditorExportPlatformWeb::is_safe_zip_entry_path("foo..bar.js"));
+	CHECK(EditorExportPlatformWeb::is_safe_zip_entry_path("sub/..hidden/file..js"));
+
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path(""));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("/etc/passwd"));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("/godot.js"));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("foo\\bar.js"));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("..\\evil.js"));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path(".."));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("../evil.js"));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("sub/../evil.js"));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("sub/.."));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("C:/evil.js"));
 }
 
-static ErrorHandlerList error_handler = { forward_error, nullptr, nullptr };
+} // namespace TestWebExport
 
-void libgodot_set_error_callback(libgodot_error_callback p_callback, void *p_userdata) {
-	// 2dog: handlers run under the same global lock, so none is in flight once this returns.
-	remove_error_handler(&error_handler);
-	error_callback = p_callback;
-	error_callback_userdata = p_userdata;
-	if (p_callback) {
-		add_error_handler(&error_handler);
-	}
-}
-
-#endif // LIBGODOT_ENABLED
+#endif // TOOLS_ENABLED

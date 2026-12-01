@@ -56,12 +56,15 @@ namespace GodotPlugins
             if (assemblyName.Name == null)
                 return null;
 
-            // 2dog: reuse host-loaded assemblies to preserve type identity across load contexts.
-            Assembly? existingAssembly = AssemblyLoadContext.Default.Assemblies
-                .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
+            if (OperatingSystem.IsAndroid())
+            {
+                // 2dog: reuse host-loaded assemblies on Android to preserve type identity.
+                Assembly? existingAssembly = AssemblyLoadContext.Default.Assemblies
+                    .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
 
-            if (existingAssembly != null)
-                return existingAssembly;
+                if (existingAssembly != null)
+                    return existingAssembly;
+            }
 
             if (_sharedAssemblies.Contains(assemblyName.Name))
                 return _mainLoadContext.LoadFromAssemblyName(assemblyName);

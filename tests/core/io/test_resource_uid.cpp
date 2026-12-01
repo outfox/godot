@@ -63,4 +63,16 @@ TEST_CASE("[ResourceUID] Must encode and decode various UIDs correctly") {
 	CHECK_MESSAGE(rid->text_to_id("uid://dm3rdgs30kfci") == 8060368642360689600, "A normal UID must decode correctly.");
 }
 
+TEST_CASE("[ResourceUID] Destructor clears startup scan callback") {
+	ResourceUIDScanForUIDOnStartup prev = ResourceUID::scan_for_uid_on_startup;
+	ResourceUID::scan_for_uid_on_startup = []() {};
+	ERR_PRINT_OFF;
+	ResourceUID *temp = memnew(ResourceUID);
+	ERR_PRINT_ON;
+	memdelete(temp);
+	CHECK(ResourceUID::scan_for_uid_on_startup == nullptr);
+	CHECK(ResourceUID::get_singleton() != nullptr);
+	ResourceUID::scan_for_uid_on_startup = prev;
+}
+
 } // namespace TestResourceUID

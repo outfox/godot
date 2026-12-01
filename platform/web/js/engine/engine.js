@@ -1,3 +1,19 @@
+function godotWebGPUFallbackArgs(args) {
+	const fallbackArgs = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--' || args[i] === '++') {
+			fallbackArgs.push.apply(fallbackArgs, args.slice(i));
+			break;
+		}
+		if (args[i] === '--rendering-driver' || args[i] === '--rendering-method') {
+			i++;
+		} else {
+			fallbackArgs.push(args[i]);
+		}
+	}
+	return ['--rendering-driver', 'opengl3', '--rendering-method', 'gl_compatibility'].concat(fallbackArgs);
+}
+
 /**
  * Projects exported for the Web expose the :js:class:`Engine` class to the JavaScript environment, that allows
  * fine control over the engine's start-up process.
@@ -119,7 +135,22 @@ const Engine = (function () {
 					return new Promise(function (resolve, reject) {
 						promise.then(function (response) {
 							const cloned = new Response(response.clone().body, { 'headers': [['content-type', 'application/wasm']] });
-							Godot(me.config.getModuleConfig(loadPath, cloned)).then(function (module) {
+							const moduleConfig = me.config.getModuleConfig(loadPath, cloned);
+							if (me.config.precompressedSuffix || me.config.onDotnetProgress) {
+								const dotnetPreloader = new Preloader();
+								const onDotnetProgress = me.config.onDotnetProgress;
+								let dotnetLoaded = 0;
+								const onBytes = onDotnetProgress
+									? function (count) {
+										dotnetLoaded += count;
+										onDotnetProgress(dotnetLoaded);
+									}
+									: null;
+								moduleConfig['godotLoadResource'] = function (url) {
+									return dotnetPreloader.loadPromise(url, 0, true, me.config.precompressedSuffix, onBytes);
+								};
+							}
+							Godot(moduleConfig).then(function (module) {
 								if (typeof performance !== 'undefined') {
 									performance.mark('2dog:runtime-created');
 								}
@@ -219,20 +250,7 @@ const Engine = (function () {
 					}
 					if (webgpuFallback) {
 						// Apply after start overrides too (e.g. the separate init/preload/start path).
-						const args = me.config.args;
-						const fallbackArgs = [];
-						for (let i = 0; i < args.length; i++) {
-							if (args[i] === '--' || args[i] === '++') {
-								fallbackArgs.push.apply(fallbackArgs, args.slice(i));
-								break;
-							}
-							if (args[i] === '--rendering-driver' || args[i] === '--rendering-method') {
-								i++;
-							} else {
-								fallbackArgs.push(args[i]);
-							}
-						}
-						me.config.args = ['--rendering-driver', 'opengl3', '--rendering-method', 'gl_compatibility'].concat(fallbackArgs);
+						me.config.args = godotWebGPUFallbackArgs(me.config.args);
 					}
 					// Godot configuration.
 					me.rtenv['initConfig'](config);

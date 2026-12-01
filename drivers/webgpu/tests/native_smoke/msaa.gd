@@ -1,5 +1,7 @@
 extends SceneTree
 
+var failed := false
+
 
 class SampleProbe extends CompositorEffect:
 	var samples := -1
@@ -88,6 +90,9 @@ func _run() -> void:
 			_check(image.get_pixel(32, 32).b > 0.8, "MSAA lost the blue 2D target")
 	canvas.free()
 	viewport.free()
+	if failed:
+		quit(1)
+		return
 	print("NATIVE_WEBGPU_MSAA_PASSED")
 	quit()
 
@@ -176,5 +181,6 @@ func _check_pipeline_requests(rd: RenderingDevice) -> void:
 
 func _check(condition: bool, message: String) -> void:
 	if not condition:
+		failed = true
 		push_error(message)
 		quit(1)

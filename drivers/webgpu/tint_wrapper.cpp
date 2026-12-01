@@ -228,6 +228,16 @@ void tint_wrapper_initialize() {
 }
 
 char *tint_wrapper_spirv_to_wgsl(const uint32_t *p_spirv_words, size_t p_word_count, char **r_error) {
+	if (!p_spirv_words || p_word_count == 0) {
+		if (r_error) {
+			const char *msg = "Empty SPIR-V input";
+			*r_error = static_cast<char *>(malloc(strlen(msg) + 1));
+			if (*r_error) {
+				strcpy(*r_error, msg);
+			}
+		}
+		return nullptr;
+	}
 	tint_wrapper_initialize();
 	// Opaque calls were inlined by spirv_preprocess::freeze_and_inline().
 	std::vector<uint32_t> words(p_spirv_words, p_spirv_words + p_word_count);

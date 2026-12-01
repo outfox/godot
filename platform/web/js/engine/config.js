@@ -405,7 +405,7 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 					if (path === 'dotnet.native.wasm') {
 						return `${loadPath}.wasm`;
 					}
-					return `${dirPath}/_framework/${path}`;
+					return dirPath ? `${dirPath}/_framework/${path}` : `_framework/${path}`;
 				}
 				return path;
 			},
@@ -415,8 +415,6 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 				return tempResponse;
 			},
 			'godotSharpImports': this.dotnetModuleImports,
-			'godotPrecompressedSuffix': this.precompressedSuffix,
-			'godotOnDotnetProgress': this.onDotnetProgress,
 		};
 	};
 

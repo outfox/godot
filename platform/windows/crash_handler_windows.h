@@ -41,6 +41,11 @@
 #undef CRASH_HANDLER_EXCEPTION
 #endif
 
+// 2dog: hosts own process signal/exception handlers in library builds.
+#ifdef LIBGODOT_ENABLED
+#undef CRASH_HANDLER_EXCEPTION
+#endif
+
 #if defined(CRASH_HANDLER_EXCEPTION) && defined(_MSC_VER)
 extern DWORD CrashHandlerException(EXCEPTION_POINTERS *ep);
 #endif

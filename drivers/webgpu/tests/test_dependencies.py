@@ -150,6 +150,63 @@ class DependencyTests(unittest.TestCase):
         dependencies.extract(archive_path, self.root / "binary", files=["test.png"], normalize=False)
         self.assertEqual((self.root / "binary/test.png").read_bytes(), data)
 
+    def test_spirv_headers_pin_change_rebuilds_spirv_tools(self):
+        def make_archive(filename, content):
+            archive_path = self.cache / filename
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("upstream/file.txt", content)
+            sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+            archive_path.rename(self.cache / (sha + ".zip"))
+            return sha
+
+        tools_sha = make_archive("tools.zip", "tools\n")
+        headers_v1_sha = make_archive("headers1.zip", "headers-v1\n")
+        headers_v2_sha = make_archive("headers2.zip", "headers-v2\n")
+        lock = self.root / "drivers/webgpu/dependencies.json"
+        specs = {
+            "spirv-tools": {
+                "revision": "tools-1",
+                "url": "https://example.invalid/tools.zip",
+                "sha256": tools_sha,
+                "files": ["file.txt"],
+                "generated": ["generated/table.inc"],
+            },
+            "spirv-headers-webgpu": {
+                "revision": "headers-1",
+                "url": "https://example.invalid/headers1.zip",
+                "sha256": headers_v1_sha,
+                "files": ["file.txt"],
+            },
+        }
+        lock.write_text(json.dumps(specs), encoding="utf-8")
+
+        calls = []
+
+        def fake_generate(stage, _archives, current_specs):
+            rev = current_specs["spirv-headers-webgpu"]["revision"]
+            calls.append(rev)
+            out = stage / "thirdparty/spirv-tools/generated/table.inc"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(rev + "\n", encoding="utf-8")
+
+        generated = self.root / "thirdparty/spirv-tools/generated/table.inc"
+        with patch.object(dependencies, "generate_spirv_tables", side_effect=fake_generate):
+            self.prepare()
+            self.assertEqual(calls, ["headers-1"])
+            self.assertEqual(generated.read_text(encoding="utf-8"), "headers-1\n")
+            self.prepare()
+            self.assertEqual(calls, ["headers-1"])
+
+            specs["spirv-headers-webgpu"]["revision"] = "headers-2"
+            specs["spirv-headers-webgpu"]["sha256"] = headers_v2_sha
+            lock.write_text(json.dumps(specs), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "spirv-tools"):
+                self.prepare(verify=True)
+            self.prepare()
+            self.prepare(verify=True)
+            self.assertEqual(calls, ["headers-1", "headers-2"])
+            self.assertEqual(generated.read_text(encoding="utf-8"), "headers-2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

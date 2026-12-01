@@ -77,6 +77,8 @@ public:
 	// 2dog: an editor inside a libgodot host exports packs only; the host's own publish builds the playable game.
 	static bool is_full_export_blocked() { return CoreGlobals::libgodot_host_instance; }
 	static String get_full_export_blocked_message();
+	// 2dog: true when exporting a pack for a 2dog host (libgodot_export_pack or '++ --2dog-host-pack').
+	static bool is_host_pack();
 
 	void add_export_platform(const Ref<EditorExportPlatform> &p_platform);
 	int get_export_platform_count() const;

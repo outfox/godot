@@ -15,6 +15,16 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
 
+      - name: Cache Tint and SPIRV-Tools build
+        uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/tint
+            thirdparty/spirv-tools
+            thirdparty/spirv-headers-webgpu
+            drivers/webgpu/tint_cli/.build
+          key: ${{ runner.os }}-webgpu-tint-${{ hashFiles('drivers/webgpu/dependencies.json', 'drivers/webgpu/sources.py', 'drivers/webgpu/patches/**') }}
+
       - name: Build host converter
         run: ./drivers/webgpu/tint_cli/build.sh
 

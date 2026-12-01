@@ -118,6 +118,13 @@ jobs:
             bin: ./bin/godot.linuxbsd.template_release.x86_64
             artifact: true
 
+          - name: LibGodot shared library (target=template_debug, library_type=shared_library)
+            cache-name: linux-libgodot-shared
+            target: template_debug
+            scons-flags: library_type=shared_library tests=no
+            bin: ./bin/libgodot.linuxbsd.template_debug.x86_64.so
+            libgodot-test: true
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -238,10 +245,21 @@ jobs:
           name: ${{ matrix.cache-name }}
 
       - name: Unit tests
+        if: "!matrix.libgodot-test"
         run: |
           ${{ matrix.bin }} --version
           ${{ matrix.bin }} --help
           ${{ matrix.bin }} --headless --test --force-colors
+
+      - name: LibGodot C host test
+        if: matrix.libgodot-test
+        run: |
+          LIB_PATH="$(realpath ${{ matrix.bin }})"
+          LIB_DIR="$(dirname "$LIB_PATH")"
+          TMP_PROJ="$(mktemp -d)"
+          trap 'rm -rf "$TMP_PROJ"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -I. tests/libgodot/test_libgodot_host.c "$LIB_PATH" -Wl,-rpath,"$LIB_DIR" -lm -o "$TMP_PROJ/test_libgodot_host"
+          "$TMP_PROJ/test_libgodot_host" "$TMP_PROJ"
 
       - name: .NET source generators tests
         if: matrix.build-mono

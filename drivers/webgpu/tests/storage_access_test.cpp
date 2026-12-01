@@ -150,7 +150,7 @@ int main() {
 	CHECK(repeated.size() == result.size());
 	CHECK(std::memcmp(repeated.ptr(), result.ptr(), result.size()) == 0);
 	bytes.resize(21);
-	CHECK(spirv_preprocess::normalize_storage_buffer_access(bytes).size() == 21);
+	CHECK(spirv_preprocess::normalize_storage_buffer_access(bytes).is_empty());
 
 	// Writes through copied, selected and phi pointers and float atomics keep buffers writable. %21 is
 	// only read. The phi deliberately refers to a pointer defined after it.

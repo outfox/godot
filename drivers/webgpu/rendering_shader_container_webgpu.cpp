@@ -81,6 +81,9 @@ static char *_translate_spirv_to_wgsl(const uint8_t *p_spv_ptr, int p_spv_size) 
 	memcpy(spv.ptrw(), p_spv_ptr, p_spv_size);
 
 	spv = spirv_preprocess::run_pipeline(spv);
+	if (spv.is_empty()) {
+		return nullptr;
+	}
 #ifdef WEB_ENABLED
 	EM_ASM({
 		if (globalThis.webgpuDump) {
@@ -168,9 +171,13 @@ char *RenderingShaderContainerWebGPU::compile_spirv(const uint8_t *p_spv_ptr, in
 			String temporary_path = cache_path + "." + itos(OS::get_singleton()->get_process_id()) + ".tmp";
 			Ref<FileAccess> file = FileAccess::open(temporary_path, FileAccess::WRITE);
 			if (file.is_valid()) {
-				file->store_string(String(wgsl_str));
+				bool wrote = file->store_string(String(wgsl_str));
+				file->flush();
+				wrote = wrote && file->get_error() == OK;
 				file.unref();
-				DirAccess::rename_absolute(temporary_path, cache_path);
+				if (!wrote || DirAccess::rename_absolute(temporary_path, cache_path) != OK) {
+					DirAccess::remove_absolute(temporary_path);
+				}
 			}
 		}
 	}

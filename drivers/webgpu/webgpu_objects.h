@@ -33,6 +33,7 @@
 #ifdef WEBGPU_ENABLED
 
 #include "core/templates/safe_refcount.h"
+#include "core/templates/self_list.h"
 #include "servers/rendering/rendering_device_driver.h"
 
 #include <webgpu/webgpu.h>
@@ -278,8 +279,9 @@ struct WGPipelineWrapper {
 	// Creation arguments of a pipeline that is created on first bind (web only).
 	struct WGDeferredPipeline *deferred = nullptr;
 	WGPrewarm *prewarm = nullptr;
+	SelfList<WGPipelineWrapper> prewarm_node;
 
-	WGPipelineWrapper() : render_handle(nullptr) {}
+	WGPipelineWrapper() : render_handle(nullptr), prewarm_node(this) {}
 };
 
 struct WGDeferredPipeline {

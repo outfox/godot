@@ -605,24 +605,51 @@ def CommandNoCache(env, target, sources, command, **args):
 
 def add_configuration_file(env, name, opts=None, **args):
     import json
+    import os
+    from pathlib import Path
 
     from SCons.Node.FS import File
     from SCons.Script import Flatten
 
+    repo_root = Path(env.Dir("#").abspath).resolve()
+    bin_dir = Path(env.Dir("#bin").abspath).resolve()
+
+    def _relativize_repo_path(path_str: str) -> str:
+        p = Path(path_str)
+        if not p.is_absolute():
+            return path_str
+        try:
+            resolved = p.resolve()
+            resolved.relative_to(repo_root)
+            return os.path.relpath(resolved, bin_dir).replace("\\", "/")
+        except (OSError, ValueError):
+            return path_str
+
+    def _relativize_flags(flag_str: str) -> str:
+        # Rewrite repo-local build-machine paths (e.g. --use-port=<repo>/..., --externs=<repo>/...) relative to bin/.
+        parts = []
+        for token in flag_str.split():
+            eq = token.rfind("=")
+            if eq != -1:
+                parts.append(token[: eq + 1] + _relativize_repo_path(token[eq + 1 :]))
+            else:
+                parts.append(_relativize_repo_path(token))
+        return " ".join(parts)
+
     libs = []
     for lib in Flatten(env["LIBS"]):
         if isinstance(lib, str) and not (lib.endswith(".a") or lib.endswith(".lib")):
-            libs.append(lib)
+            libs.append(_relativize_repo_path(lib))
         elif isinstance(lib, File):
             path = lib.srcnode().abspath
             if not (path.endswith(".a") or path.endswith(".lib")):
-                libs.append(path)
+                libs.append(_relativize_repo_path(path))
 
     opts_default = {
-        "CFLAGS": env.subst("$CFLAGS"),
-        "CXXFLAGS": env.subst("$CXXFLAGS"),
-        "CCFLAGS": env.subst("$CCFLAGS"),
-        "LINKFLAGS": env.subst("$LINKFLAGS"),
+        "CFLAGS": _relativize_flags(env.subst("$CFLAGS")),
+        "CXXFLAGS": _relativize_flags(env.subst("$CXXFLAGS")),
+        "CCFLAGS": _relativize_flags(env.subst("$CCFLAGS")),
+        "LINKFLAGS": _relativize_flags(env.subst("$LINKFLAGS")),
         "LIBS": ";".join(libs),
     }
     if isinstance(opts, dict):

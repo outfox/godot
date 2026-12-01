@@ -61,3 +61,34 @@ test('a valid precompressed response is inflated and no plain file is requested'
 	assert.deepEqual([...new Uint8Array(result)], [5, 6, 7]);
 	assert.deepEqual(requested, ['game.wasm.gz']);
 });
+
+for (const raw of [false, true]) {
+	for (const extraHeaders of [{}, { 'Content-Encoding': 'gzip' }]) {
+		test(`a precompressed text/html fallback loads the plain file (raw=${raw}, encoded=${!!extraHeaders['Content-Encoding']})`, async () => {
+			const { preloader, requested } = load({
+				'game.wasm.gz': ['<!doctype html><html></html>', { 'Content-Type': 'text/html; charset=utf-8', ...extraHeaders }],
+				'game.wasm': Uint8Array.of(0, 97, 115, 109),
+			});
+			const result = await settle(preloader.loadPromise('game.wasm', 4, raw, '.gz'));
+			const buffer = raw ? await result.arrayBuffer() : result;
+			assert.deepEqual([...new Uint8Array(buffer)], [0, 97, 115, 109]);
+			assert.deepEqual(requested, ['game.wasm.gz', 'game.wasm']);
+		});
+	}
+}
+
+test('loadPromise reports inflated byte counts to an optional onBytes callback', async () => {
+	const { preloader } = load({
+		'a.wasm.gz': gzipSync(Uint8Array.of(1, 2, 3, 4)),
+		'b.dat.gz': [Uint8Array.of(5, 6), { 'Content-Encoding': 'gzip' }],
+	});
+	let total = 0;
+	const onBytes = (n) => {
+		total += n;
+	};
+	const a = await settle(preloader.loadPromise('a.wasm', 0, true, '.gz', onBytes));
+	assert.deepEqual([...new Uint8Array(await a.arrayBuffer())], [1, 2, 3, 4]);
+	const b = await settle(preloader.loadPromise('b.dat', 0, true, '.gz', onBytes));
+	assert.deepEqual([...new Uint8Array(await b.arrayBuffer())], [5, 6]);
+	assert.equal(total, 6);
+});

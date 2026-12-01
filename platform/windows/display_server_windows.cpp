@@ -4612,6 +4612,11 @@ void DisplayServerWindows::process_events() {
 
 	_THREAD_SAFE_LOCK_
 
+	bool has_touch_events = true;
+	if (!disable_bulk_raw_input) {
+		has_touch_events = process_raw_input();
+	}
+
 	MSG msg = {};
 	// 2dog: remove and dispatch one unfiltered message before the throttled pump.
 	// A PM_NOREMOVE peek followed only by filtered retrieval can leave taskbar
@@ -4619,10 +4624,6 @@ void DisplayServerWindows::process_events() {
 	if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
 		TranslateMessage(&msg);
 		DispatchMessageW(&msg);
-	}
-	bool has_touch_events = true;
-	if (!disable_bulk_raw_input) {
-		has_touch_events = process_raw_input();
 	}
 
 	DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();

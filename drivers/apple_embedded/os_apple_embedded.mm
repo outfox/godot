@@ -256,11 +256,14 @@ bool OS_AppleEmbedded::iterate() {
 }
 
 void OS_AppleEmbedded::start() {
-	if (Main::start() == EXIT_SUCCESS) {
+	if (Main::start() == EXIT_SUCCESS && main_loop) {
 		main_loop->initialize();
 		if (libgodot_started_callback) {
 			libgodot_started_callback(libgodot_callback_userdata);
 		}
+	} else if (!libgodot_quit_notified && libgodot_quit_callback) {
+		libgodot_quit_notified = true;
+		libgodot_quit_callback(libgodot_callback_userdata);
 	}
 }
 

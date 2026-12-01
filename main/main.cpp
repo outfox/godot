@@ -407,8 +407,12 @@ static void reset_command_line_state() {
 	profile_gpu = false;
 }
 
+void finalize_display();
+
 void Main::cleanup_setup_phase() {
+	CoreGlobals::print_ready = false;
 	EngineDebugger::deinitialize();
+	finalize_display();
 
 #ifdef TOOLS_ENABLED
 	if (EditorPaths::get_singleton()) {
@@ -1970,7 +1974,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				}
 				// 2dog: record project paths explicitly; process CWD changes can race other engine instances.
 #ifdef UNIX_ENABLED
-				// simplify_path() would collapse "link/.." lexically, past the symlink; the OS resolves it as chdir did.
+				// simplify_path() would collapse "link/.." lexically; ProjectSettings resolves the raw path via realpath().
 				project_path = p.is_absolute_path() ? p : OS::get_singleton()->get_cwd();
 #else
 				String resolved = p.simplify_path();

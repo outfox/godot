@@ -55,7 +55,7 @@ int apple_embedded_main(int argc, char **argv) {
 	TEST_MAIN_OVERRIDE
 
 	char *fargv[64];
-	argc = process_args(argc, argv, fargv);
+	argc = process_args(argc, argv, fargv, int(sizeof(fargv) / sizeof(fargv[0])));
 
 	godot_init_profiler();
 

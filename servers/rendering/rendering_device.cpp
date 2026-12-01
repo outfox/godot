@@ -1589,11 +1589,10 @@ void RenderingDevice::_texture_download_copy_region(const TextureGetDataRequest 
 
 	write_ptr += ((p_region.texture_offset.y / block_h) * (w / block_w) + (p_region.texture_offset.x / block_w)) * unit_size;
 
-	if (p_request.gpu_pixel_size > 0 && block_w == 1 && block_h == 1) {
-		// Driver promoted the format (e.g. R8→R32Float). The staging
-		// buffer holds GPU-format data that must be converted back.
+	if (p_request.gpu_format != RDD::DATA_FORMAT_MAX && block_w == 1 && block_h == 1) {
+		// Driver promoted or downgraded the format; convert using stored formats (texture may already be freed).
 		uint32_t dst_pitch = (w / block_w) * unit_size;
-		driver->texture_readback_convert(p_request.driver_texture_id,
+		driver->texture_readback_convert(p_request.gpu_format, p_request.format,
 				read_ptr, p_region.row_pitch,
 				write_ptr, dst_pitch,
 				region_w, region_h);
@@ -2172,6 +2171,16 @@ RID RenderingDevice::external_texture_create(ExternalTextureShareHandleType p_ha
 	ERR_FAIL_UNSIGNED_INDEX_V(uint32_t(p_handle_type), 32u, RID());
 	ERR_FAIL_COND_V_MSG(!(driver->external_texture_supported_handle_types() & (1u << p_handle_type)), RID(),
 			"The rendering driver does not support this external texture handle type.");
+	const bool is_import = p_handle_type == EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_D3D11_KMT_KEYED_MUTEX ||
+			p_handle_type == EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_D3D11_NT_KEYED_MUTEX;
+	ERR_FAIL_COND_V_MSG(is_import && p_import_handle == 0, RID(),
+			"Import external texture handle types require a non-zero import_handle.");
+	ERR_FAIL_COND_V_MSG(format_has_depth(p_format) || format_has_stencil(p_format), RID(),
+			"External textures do not support depth or stencil formats.");
+	uint32_t block_w = 1, block_h = 1;
+	get_compressed_image_format_block_dimensions(p_format, block_w, block_h);
+	ERR_FAIL_COND_V_MSG(block_w > 1 || block_h > 1, RID(),
+			"External textures do not support compressed formats.");
 
 	uint64_t export_handle = 0;
 	RDD::TextureID driver_id = driver->external_texture_create(p_handle_type, p_format, p_width, p_height, p_import_handle, &export_handle);
@@ -2229,6 +2238,8 @@ Error RenderingDevice::external_texture_present(RID p_from_texture, RID p_to_ext
 			"The destination is not an external texture (see external_texture_create).");
 	Texture *from = texture_owner.get_or_null(p_from_texture);
 	ERR_FAIL_NULL_V(from, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(from->format != to->format, ERR_INVALID_PARAMETER,
+			"Source and destination textures must have the same format for external_texture_present.");
 
 	Error err = texture_copy(p_from_texture, p_to_external_texture, Vector3(), Vector3(),
 			Vector3(MIN(from->width, to->width), MIN(from->height, to->height), 1), 0, 0, 0, 0);
@@ -3176,7 +3187,7 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 		buffer_data.resize(tight_buffer_size);
 
 		uint8_t *write_ptr = buffer_data.ptrw();
-		const uint32_t gpu_pixel_size = driver->texture_get_gpu_pixel_size(tex->driver_id);
+		const RDD::DataFormat gpu_format = driver->texture_get_gpu_format(tex->driver_id);
 
 		for (uint32_t i = 0; i < tex->mipmaps; i++) {
 			uint32_t width = 0, height = 0, depth = 0;
@@ -3197,8 +3208,8 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 			const uint8_t *rp = read_ptr + copy_regions[i].buffer_offset;
 			uint32_t row_pitch = mip_layouts[i].row_pitch;
 
-			if (gpu_pixel_size > 0 && block_w == 1 && block_h == 1) {
-				driver->texture_readback_convert(tex->driver_id, rp, row_pitch, write_ptr, tight_row_pitch, width, height * depth);
+			if (gpu_format != RDD::DATA_FORMAT_MAX && block_w == 1 && block_h == 1) {
+				driver->texture_readback_convert(gpu_format, tex->format, rp, row_pitch, write_ptr, tight_row_pitch, width, height * depth);
 				write_ptr += tight_mip_size;
 			} else if (tight_row_pitch == row_pitch) {
 				// Same row pitch, we can copy directly.
@@ -3250,7 +3261,7 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	get_data_request.format = tex->format;
 	get_data_request.mipmaps = tex->mipmaps;
 	get_data_request.gpu_pixel_size = driver->texture_get_gpu_pixel_size(tex->driver_id);
-	get_data_request.driver_texture_id = tex->driver_id;
+	get_data_request.gpu_format = driver->texture_get_gpu_format(tex->driver_id);
 
 	uint32_t block_w, block_h;
 	get_compressed_image_format_block_dimensions(tex->format, block_w, block_h);

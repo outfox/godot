@@ -1266,7 +1266,9 @@ void OS_MacOS_Headless::run() {
 		ret = Main::start();
 	}
 
-	if (ret == EXIT_SUCCESS && main_loop) {
+	if (ret != EXIT_SUCCESS) {
+		set_exit_code(EXIT_FAILURE);
+	} else if (main_loop) {
 		@autoreleasepool {
 			main_loop->initialize();
 		}
@@ -1331,11 +1333,12 @@ void OS_MacOS_Embedded::run() {
 	}
 
 	DisplayServerMacOSEmbedded *ds = Object::cast_to<DisplayServerMacOSEmbedded>(DisplayServer::get_singleton());
-	if (!ds) {
-		ERR_FAIL_MSG("DisplayServerMacOSEmbedded is not initialized.");
-	}
-
-	if (ds && ret == EXIT_SUCCESS && main_loop) {
+	if (ret != EXIT_SUCCESS) {
+		set_exit_code(EXIT_FAILURE);
+	} else if (!ds) {
+		set_exit_code(EXIT_FAILURE);
+		ERR_PRINT("DisplayServerMacOSEmbedded is not initialized.");
+	} else if (main_loop) {
 		@autoreleasepool {
 			main_loop->initialize();
 		}

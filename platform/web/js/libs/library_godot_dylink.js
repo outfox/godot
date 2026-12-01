@@ -4,7 +4,7 @@
 // 2dog: load GDExtension side modules against the statically linked main module.
 // 2dog: the host must export their imports because Emscripten's dynamic linker requires relocatable builds.
 const GodotDylink = {
-	$GodotDylink__deps: ['$addFunction', '$updateTableMap', '$functionsInTableMap', '$wasmTable', '$alignMemory', '$zeroMemory', '$UTF8ArrayToString', 'malloc'],
+	$GodotDylink__deps: ['$addFunction', '$updateTableMap', '$functionsInTableMap', '$wasmTable', '$alignMemory', '$zeroMemory', '$UTF8ArrayToString', '$UTF8ToString', 'malloc'],
 	// 2dog: threaded builds: each pthread instantiates the loaded side modules before its entry point runs. The sync
 	// keeps thread-local state, so it runs after the thread's TLS setup; a tlsInitFunctions entry would run before it.
 	$GodotDylink__postset: 'if (typeof PThread !== "undefined") { const initTLS = PThread.threadInitTLS; PThread.threadInitTLS = () => { initTLS(); wasmExports["godot_web_sync_side_modules"](); }; }',
@@ -41,7 +41,7 @@ const GodotDylink = {
 				offset += len;
 				return UTF8ArrayToString(bytes, offset - len, len);
 			};
-			const meta = { memorySize: 0, memoryAlign: 0, tableSize: 0, needed: [], weak: new Set(), tls: new Set() };
+			const meta = { memorySize: 0, memoryAlign: 0, tableSize: 0, tableAlign: 0, needed: [], weak: new Set(), tls: new Set() };
 			while (offset < bytes.length) {
 				const type = bytes[offset++];
 				const size = leb();
@@ -50,6 +50,7 @@ const GodotDylink = {
 					meta.memorySize = leb();
 					meta.memoryAlign = leb();
 					meta.tableSize = leb();
+					meta.tableAlign = offset < end ? leb() : 0;
 				} else if (type === 2) { // 2dog: WASM_DYLINK_NEEDED
 					for (let n = leb(); n > 0; n--) {
 						meta.needed.push(str());
@@ -142,15 +143,16 @@ const GodotDylink = {
 
 		// 2dog: shared is { index, layout } in threaded builds, where wasm tables are per thread: the first loader picks
 		// the memory and table layout, and every other thread instantiates the module again at that layout.
-		load: function (name, bytes, shared) {
+		load: function (path, bytes, shared) {
+			const name = path.slice(path.lastIndexOf('/') + 1);
 			if (shared) {
 				// 2dog: a worker keeps its instances across the pthreads it hosts.
 				if (GodotDylink.libs[shared.index + 1]) {
 					return shared.index + 1;
 				}
 			} else {
-				// 2dog: reuse open libraries rather than instantiating them twice.
-				const open = GodotDylink.libs.findIndex((l) => l && l.name === name);
+				// 2dog: reuse open libraries by full path rather than instantiating them twice.
+				const open = GodotDylink.libs.findIndex((l) => l && l.path === path);
 				if (open > 0) {
 					GodotDylink.libs[open].refs++;
 					return open;
@@ -164,7 +166,7 @@ const GodotDylink = {
 				throw new Error('thread-local exports are not supported (avoid exported thread_local variables)');
 			}
 			const needed = meta.needed.map((lib) => {
-				const found = GodotDylink.libs.find((l) => l && l.name === lib);
+				const found = GodotDylink.libs.find((l) => l && (l.path === lib || l.name === lib));
 				if (!found) {
 					throw new Error(`needs '${lib}', which is not loaded (list it under [dependencies])`);
 				}
@@ -193,6 +195,7 @@ const GodotDylink = {
 				zeroMemory(raw, meta.memorySize + memAlign);
 				memoryBase = alignMemory(raw, memAlign);
 			}
+			const tableAlign = 2 ** meta.tableAlign;
 			let tableBase = 0;
 			let tableSize = meta.tableSize;
 			let slots = null;
@@ -202,7 +205,8 @@ const GodotDylink = {
 					GodotDylink.tableEnd = layout.tableEnd;
 				} else {
 					// 2dog: the loader has every earlier library, so the next free slot follows the last of them.
-					tableBase = GodotDylink.libs.reduce((next, l) => (l ? Math.max(next, l.layout.tableBase + l.layout.tableSize) : next), 1);
+					const nextBase = GodotDylink.libs.reduce((next, l) => (l ? Math.max(next, l.layout.tableBase + l.layout.tableSize) : next), 1);
+					tableBase = alignMemory(nextBase, tableAlign);
 				}
 				slots = GodotDylink.sharedSlots(module, tableBase + meta.tableSize);
 				tableSize += slots.size;
@@ -216,8 +220,8 @@ const GodotDylink = {
 					}
 				}
 			} else if (meta.tableSize) {
-				tableBase = wasmTable.length;
-				wasmTable.grow(meta.tableSize);
+				tableBase = alignMemory(wasmTable.length, tableAlign);
+				wasmTable.grow(tableBase - wasmTable.length + meta.tableSize);
 			}
 
 			let exports = null;
@@ -352,7 +356,7 @@ const GodotDylink = {
 				}
 			}
 
-			const lib = { name, exports, refs: 1, slots, layout: { memoryBase, tableBase, tableSize, tableEnd: GodotDylink.tableEnd } };
+			const lib = { path, name, exports, refs: 1, slots, layout: { memoryBase, tableBase, tableSize, tableEnd: GodotDylink.tableEnd } };
 			if (shared) {
 				GodotDylink.libs[shared.index + 1] = lib;
 				return shared.index + 1;
@@ -433,5 +437,12 @@ const GodotDylink = {
 	},
 };
 
+if (typeof LibraryManager !== 'undefined') {
+	for (const dep of ['$PThread', '$wasmMemory', '$wasmExports', '$wasmImports']) {
+		if (LibraryManager.library[dep]) {
+			GodotDylink.$GodotDylink__deps.push(dep);
+		}
+	}
+}
 autoAddDeps(GodotDylink, '$GodotDylink');
 addToLibrary(GodotDylink);

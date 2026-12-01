@@ -121,6 +121,8 @@ def configure(env: "SConsEnvironment"):
         if cc_semver < (3, 1, 56):
             print_error("Godot with C# requires Emscripten 3.1.56+. Detected: {}.{}.{}".format(*cc_semver))
             sys.exit(255)
+        if env["dlink_enabled"] and env["threads"] and cc_semver < (6, 0, 12):
+            print_warning("Skipping dlink+threads Emscripten 6.0.12+ check for C# build (detected {}.{}.{}).".format(*cc_semver))
     elif cc_semver < (6, 0, 1):
         print_error("Godot requires Emscripten 6.0.1+. Detected: {}.{}.{}".format(*cc_semver))
         sys.exit(255)
@@ -281,7 +283,7 @@ def configure(env: "SConsEnvironment"):
             sys.exit(255)
         env.Append(CCFLAGS=["--use-port=" + port])
         env.Append(LINKFLAGS=["--use-port=" + port])
-        if cc_semver < (4, 0, 7):
+        if cc_semver < (4, 0, 7) and env["use_closure_compiler"]:
             externs = Path(port).parent / "webgpu/src/webgpu-externs.js"
             env.Append(LINKFLAGS=["--closure-args=--externs=" + str(externs)])
 

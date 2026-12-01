@@ -26,6 +26,10 @@
     <_GodotJsLibraries Include="$(_BaseLibGodotPath)\js_library\**\*.js" />
     <_GodotPreJs Include="$(_BaseLibGodotPath)\pre_js\**\*.js" />
     <_GodotPostJs Include="$(_BaseLibGodotPath)\post_js\**\*.js" />
+
+    <!-- 2dog: match libgodot's wasm SjLj lowering and wrap futex waits on threaded hosts. -->
+    <GodotEmccExtraLDFlag Include="-sSUPPORT_LONGJMP=wasm" />
+    <GodotEmccExtraLDFlag Include="-Wl,--wrap=emscripten_futex_wait" Condition=" '$(WasmEnableThreads)' == 'true' " />
   </ItemGroup>
 
   <Choose>
@@ -50,7 +54,7 @@
   </PropertyGroup>
 
   <Target Name="GodotCheckLibGodotPath" BeforeTargets="Build">
-    <Error Text="Cannot build with empty 'BaseLibGodotPath'." Condition=" $(_BaseLibGodotPath) == '' " />
+    <Error Text="Cannot build with empty 'BaseLibGodotPath'." Condition=" '$(_BaseLibGodotPath)' == '' " />
     <Error Text="Cannot find 'libgodot.a' in expected place." Condition=" !Exists('$(_BaseLibGodotPath)\libgodot.a') " />
   </Target>
 </Project>

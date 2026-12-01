@@ -218,6 +218,10 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 	void _flush_push_constants(WGCommandBuffer *p_cmd_buf, WGShader *p_shader);
 	void _restart_pass_after_push_constant_page(WGCommandBuffer *p_cmd_buf, bool p_compute);
 	void _rebind_render_state(WGCommandBuffer *p_cmd_buf);
+	void _build_render_pass_attachments(const WGRenderPass *p_rp, const WGFramebuffer *p_fb, const WGRenderPass::SubpassInfo &p_subpass,
+			bool p_load_only, bool p_full_area, VectorView<RenderPassClearValue> p_clear_values,
+			LocalVector<WGPURenderPassColorAttachment> &r_color_attachments, WGPURenderPassDepthStencilAttachment &r_ds_att,
+			bool &r_has_ds, AttachmentClear *r_region_clears, uint32_t &r_region_clear_count) const;
 
 	// Region clears, as in the Metal driver: WebGPU's loadOp=Clear always covers the whole attachment,
 	// so partial clears draw a viewported triangle that writes the clear values (colors arrive through
@@ -250,7 +254,7 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 #ifdef WEB_ENABLED
 	// Browser compilers handle async pipeline creation off the render path, so deferred render pipelines are
 	// requested asynchronously in a bounded window and adopted directly on first bind.
-	LocalVector<WGPipelineWrapper *> prewarm_queue;
+	SelfList<WGPipelineWrapper>::List prewarm_queue;
 	WGPrewarm *prewarm_request = nullptr; // Set while _create_deferred_pipeline issues async creations.
 	static void _prewarm_render_arrived(WGPUCreatePipelineAsyncStatus p_status, WGPURenderPipeline p_pipeline, WGPUStringView p_message, void *p_userdata1, void *p_userdata2);
 	void _queue_prewarm(WGPipelineWrapper *p_pw);
@@ -313,7 +317,8 @@ public:
 	virtual void buffer_initiate_async_map(BufferID p_buffer) override final;
 	virtual bool buffer_is_readable(BufferID p_buffer) override final;
 	virtual uint32_t texture_get_gpu_pixel_size(TextureID p_texture) override final;
-	virtual void texture_readback_convert(TextureID p_texture,
+	virtual DataFormat texture_get_gpu_format(TextureID p_texture) override final;
+	virtual void texture_readback_convert(DataFormat p_src_format, DataFormat p_dst_format,
 			const uint8_t *p_src, uint32_t p_src_pitch,
 			uint8_t *p_dst, uint32_t p_dst_pitch,
 			uint32_t p_width, uint32_t p_height) override final;

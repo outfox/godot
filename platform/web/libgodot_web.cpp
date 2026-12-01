@@ -51,8 +51,23 @@ static void print_web_header() {
 	print_line(vformat("Build configuration: %s.", String(", ").join(build_configuration)));
 }
 
+static void reset_web_libgodot_globals() {
+	CoreGlobals::global_init_func_libgodot = nullptr;
+	CoreGlobals::global_project_settings_function = nullptr;
+	CoreGlobals::global_world_init_function = nullptr;
+	CoreGlobals::libgodot_host_instance = false;
+}
+
 GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func) {
-	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot instance may be created at a time.");
+	ERR_FAIL_COND_V_MSG(instance != nullptr || os != nullptr, nullptr, "Only one Godot instance may be created at a time.");
+	ERR_FAIL_COND_V_MSG(p_argc < 0 || (p_argc > 0 && p_argv == nullptr), nullptr, "Invalid command-line arguments.");
+	for (int i = 0; i < p_argc; i++) {
+		ERR_FAIL_NULL_V_MSG(p_argv[i], nullptr, "Invalid command-line arguments.");
+	}
+
+	const char *execpath = p_argc > 0 ? p_argv[0] : "libgodot";
+	int remaining_argc = p_argc > 1 ? p_argc - 1 : 0;
+	char **remaining_argv = remaining_argc > 0 ? &p_argv[1] : nullptr;
 
 	godot_init_profiler();
 
@@ -70,10 +85,11 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], 
 
 	os = new OS_Web();
 
-	Error err = Main::setup(p_argv[0], p_argc - 1, &p_argv[1], false);
+	Error err = Main::setup(execpath, remaining_argc, remaining_argv, false);
 	if (err != OK) {
 		delete os;
 		os = nullptr;
+		reset_web_libgodot_globals();
 		godot_cleanup_profiler();
 		return nullptr;
 	}
@@ -85,6 +101,7 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], 
 		Main::cleanup();
 		delete os;
 		os = nullptr;
+		reset_web_libgodot_globals();
 		godot_cleanup_profiler();
 		return nullptr;
 	}
@@ -98,21 +115,20 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], 
 }
 
 void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
+	ERR_FAIL_NULL_MSG(p_godot_instance, "Cannot destroy a null GodotInstance.");
 	GodotInstance *godot_instance = static_cast<GodotInstance *>(p_godot_instance);
-	if (instance == godot_instance) {
-		godot_instance->stop();
-		memdelete(godot_instance);
-		instance = nullptr;
-		Main::cleanup();
-		delete os;
-		os = nullptr;
-		CoreGlobals::global_init_func_libgodot = nullptr;
-		CoreGlobals::libgodot_host_instance = false;
-		godot_cleanup_profiler();
+	ERR_FAIL_COND_MSG(instance != godot_instance, "GodotInstance pointer does not match the active instance.");
+	godot_instance->stop();
+	memdelete(godot_instance);
+	instance = nullptr;
+	Main::cleanup();
+	delete os;
+	os = nullptr;
+	reset_web_libgodot_globals();
+	godot_cleanup_profiler();
 #ifndef PROXY_TO_PTHREAD_ENABLED
-		target_ticks = 0;
+	target_ticks = 0;
 #endif
-	}
 }
 
 static GDExtensionBool web_iteration(double p_delta_seconds) {
@@ -206,6 +222,6 @@ extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration() {
 }
 
 extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration_with_delta(double p_delta_seconds) {
-	ERR_FAIL_COND_V_MSG(!Math::is_finite(p_delta_seconds) || p_delta_seconds < 0.0, true, "Iteration delta must be finite and nonnegative.");
+	ERR_FAIL_COND_V_MSG(!Math::is_finite(p_delta_seconds) || p_delta_seconds < 0.0, false, "Iteration delta must be finite and nonnegative.");
 	return web_iteration(p_delta_seconds);
 }

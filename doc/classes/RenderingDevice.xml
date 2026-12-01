@@ -445,21 +445,21 @@
 			<param index="3" name="height" type="int" />
 			<param index="4" name="import_handle" type="int" default="0" />
 			<description>
-				2dog: Creates a 2D texture whose memory is shared with a host compositor via [param handle_type]. For import-style handle types the host passes the native share handle as [param import_handle]; for export-style types the created handle is available through [method external_texture_get_handle]. Returns an invalid RID when the driver does not support the handle type (see [method external_texture_get_supported_handle_types]). Free it with [method free_rid].
+				2dog: Creates a 2D uncompressed color texture whose memory is shared with a host compositor via [param handle_type] (depth, stencil, and compressed formats are rejected). For import-style handle types the host passes a non-zero native share handle as [param import_handle]; for export-style types the created handle is available through [method external_texture_get_handle]. Returns an invalid RID when the driver does not support the handle type (see [method external_texture_get_supported_handle_types]). Free it with [method free_rid].
 			</description>
 		</method>
 		<method name="external_texture_get_handle">
 			<return type="int" />
 			<param index="0" name="texture" type="RID" />
 			<description>
-				2dog: The native share handle of a texture created by [method external_texture_create] (the imported handle for import-style types, the exported one otherwise).
+				2dog: The native share handle of a texture created by [method external_texture_create] (the imported handle for import-style types, the exported one otherwise). Shared views created from an external texture share the parent handle. See [enum ExternalTextureShareHandleType] for handle ownership rules.
 			</description>
 		</method>
 		<method name="external_texture_get_memory_size">
 			<return type="int" />
 			<param index="0" name="texture" type="RID" />
 			<description>
-				2dog: The allocation size backing a texture created by [method external_texture_create] - importers of exported memory (e.g. Vulkan opaque fds) need it.
+				2dog: The allocation size backing a texture created by [method external_texture_create] - importers of exported memory (e.g. Vulkan opaque fds) need it. Shared views created from an external texture report a memory size of [code]0[/code].
 			</description>
 		</method>
 		<method name="external_texture_get_supported_handle_types">
@@ -473,7 +473,7 @@
 			<param index="0" name="from_texture" type="RID" />
 			<param index="1" name="to_external_texture" type="RID" />
 			<description>
-				2dog: Copies [param from_texture] into an external texture and stalls until the copy has executed on the GPU, so the host can hand the shared texture to its compositor. Cross-API ordering (such as a D3D11 keyed mutex) is the host's responsibility around this call.
+				2dog: Copies [param from_texture] into an external texture of the same [enum DataFormat] and stalls until the copy has executed on the GPU, so the host can hand the shared texture to its compositor. Cross-API ordering (such as a D3D11 keyed mutex) is the host's responsibility around this call.
 			</description>
 		</method>
 		<method name="framebuffer_create">
@@ -1523,10 +1523,10 @@
 			2dog: Import a host-created D3D11 keyed-mutex shared texture from its KMT handle ([code]IDXGIResource::GetSharedHandle[/code]). The host owns the keyed mutex around [method external_texture_present].
 		</constant>
 		<constant name="EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_OPAQUE_FD" value="2" enum="ExternalTextureShareHandleType">
-			2dog: Export the texture memory as an opaque POSIX file descriptor ([code]vkGetMemoryFdKHR[/code]).
+			2dog: Export the texture memory as an opaque POSIX file descriptor ([code]vkGetMemoryFdKHR[/code]). Ownership of the exported file descriptor transfers to the caller; the driver does not close it when the texture is freed, so the host must import it into an API that takes ownership or call [code]close()[/code].
 		</constant>
 		<constant name="EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_IOSURFACE" value="3" enum="ExternalTextureShareHandleType">
-			2dog: Back the texture with an IOSurface and export its [code]IOSurfaceRef[/code].
+			2dog: Back the texture with an IOSurface and export its [code]IOSurfaceRef[/code]. The texture retains the IOSurface for the RID's lifetime; the handle is borrowed, so the host must [code]CFRetain[/code] it if kept after [method free_rid].
 		</constant>
 		<constant name="EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_D3D11_NT_KEYED_MUTEX" value="4" enum="ExternalTextureShareHandleType">
 			2dog: Like [constant EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_D3D11_KMT_KEYED_MUTEX], but the handle is an NT handle ([code]IDXGIResource1::CreateSharedHandle[/code]). Some drivers import only NT handles.

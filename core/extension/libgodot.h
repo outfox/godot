@@ -55,9 +55,13 @@ extern "C" {
  *
  * Creates a new Godot instance.
  *
+ * 2dog: library builds disable Godot's crash signal/exception handlers; the host owns process crash handling.
+ * 2dog: on desktop and web, p_init_func must be non-null (a null init function fails instance initialization).
+ * 2dog: on Windows, do not unload libgodot.dll; unloading and reloading in the same process is not supported.
+ *
  * @param p_argc The number of command line arguments.
  * @param p_argv The C-style array of command line arguments.
- * @param p_init_func GDExtension initialization function of the host application.
+ * @param p_init_func GDExtension initialization function of the host application. Must be non-null on desktop/web.
  *
  * @return A pointer to created \ref GodotInstance GDExtension object or nullptr if there was an error.
  */

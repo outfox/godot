@@ -52,6 +52,18 @@
 #endif
 #include "modules/svg/image_loader_svg.h"
 
+bool EditorExportPlatformWeb::is_safe_zip_entry_path(const String &p_path) {
+	if (p_path.is_empty() || p_path.begins_with("/") || p_path.contains_char('\\') || p_path.is_absolute_path()) {
+		return false;
+	}
+	for (const String &segment : p_path.split("/")) {
+		if (segment == "..") {
+			return false;
+		}
+	}
+	return true;
+}
+
 Error EditorExportPlatformWeb::_extract_template(const String &p_template, const String &p_dir, const String &p_name, bool pwa, bool &r_webgpu) {
 	Ref<FileAccess> io_fa;
 	zlib_filefunc_def io = zipio_create_io(&io_fa);
@@ -79,6 +91,12 @@ Error EditorExportPlatformWeb::_extract_template(const String &p_template, const
 		// Skip folders.
 		if (file.ends_with("/")) {
 			continue;
+		}
+
+		if (!is_safe_zip_entry_path(file)) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"), vformat(TTR("Invalid file path in export template: \"%s\"."), file));
+			unzClose(pkg);
+			return ERR_FILE_BAD_PATH;
 		}
 
 		// Skip service worker and offline page if not exporting pwa.
@@ -464,7 +482,7 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
 	// Pack exports do not pass through here, so the PCK/ZIP workflow stays available.
 	String sln_dir = GLOBAL_GET("dotnet/project/solution_directory");
 	sln_dir = sln_dir.begins_with("res://") ? sln_dir : "res://" + sln_dir;
-	if (!CoreGlobals::libgodot_host_instance && !OS::get_singleton()->get_cmdline_user_args().find("--2dog-host-pack") &&
+	if (!EditorExport::is_full_export_blocked() && !EditorExport::is_host_pack() &&
 			FileAccess::exists(sln_dir.path_join(Path::get_csharp_project_name() + ".sln"))) {
 		r_error += TTR("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.") + "\n";
 		return false;
@@ -567,6 +585,13 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 		return ERR_FILE_NOT_FOUND;
 	}
 
+	ExportNotifier notifier(*this, p_preset, p_debug, p_path, p_flags, p_notify);
+
+	// Check if any export plugin failed.
+	if (get_worst_message_type() == EXPORT_MESSAGE_ERROR) {
+		return ERR_SCRIPT_FAILED;
+	}
+
 	// Extract templates.
 	bool webgpu = false;
 	Error error = _extract_template(template_path, base_dir, base_name, pwa, webgpu);
@@ -577,13 +602,6 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	const String rendering_method = get_project_setting(p_preset, "rendering/renderer/rendering_method.web");
 	if (!webgpu && (rendering_method == "forward_plus" || rendering_method == "mobile")) {
 		add_message(EXPORT_MESSAGE_WARNING, TTR("Export"), TTR("The Forward+ and Mobile renderers require a Web export template built with WebGPU support (webgpu=yes)."));
-	}
-
-	ExportNotifier notifier(*this, p_preset, p_debug, p_path, p_flags, p_notify);
-
-	// Check if any export plugin failed.
-	if (get_worst_message_type() == EXPORT_MESSAGE_ERROR) {
-		return ERR_SCRIPT_FAILED;
 	}
 
 	// Export pck and shared objects

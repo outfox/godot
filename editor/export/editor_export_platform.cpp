@@ -64,6 +64,11 @@
 #include "scene/resources/packed_scene.h"
 #include "scene/resources/texture.h"
 
+#include "modules/modules_enabled.gen.h" // IWYU pragma: keep. For mono.
+#ifdef MODULE_MONO_ENABLED
+#include "modules/mono/utils/path_utils.h"
+#endif
+
 class EditorExportSaveProxy {
 	HashSet<String> saved_paths;
 	EditorExportPlatform::SaveFileFunction save_func;
@@ -2433,10 +2438,21 @@ Error EditorExportPlatform::save_zip_patch(const Ref<EditorExportPreset> &p_pres
 }
 
 Error EditorExportPlatform::export_pack(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+#ifdef MODULE_MONO_ENABLED
+	// 2dog: C# Web packs require --2dog-host-pack so side modules and shader bakes match the host layout.
+	if (get_os_name() == "Web" && !EditorExport::is_host_pack()) {
+		String sln_dir = GLOBAL_GET("dotnet/project/solution_directory");
+		sln_dir = sln_dir.begins_with("res://") ? sln_dir : "res://" + sln_dir;
+		if (FileAccess::exists(sln_dir.path_join(Path::get_csharp_project_name() + ".sln"))) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), TTR("Exporting a Web pack for a C# project requires --2dog-host-pack (use libgodot_export_pack or pass '++ --2dog-host-pack')."));
+			return ERR_UNAVAILABLE;
+		}
+	}
+#endif
 	ExportNotifier notifier(*this, p_preset, p_debug, p_path, p_flags);
 	// 2dog: host pack exports (libgodot_export_pack) copy desktop GDExtensions beside the pack for host lookup;
 	// web presets embed their side modules in the pack.
-	if (!OS::get_singleton()->get_cmdline_user_args().find("--2dog-host-pack")) {
+	if (!EditorExport::is_host_pack()) {
 		return save_pack(p_preset, p_debug, p_path);
 	}
 	Vector<SharedObject> so_files;

@@ -71,6 +71,7 @@ function main() {
     let expectedFailed = 0;
     const failures = [];
     const regressions = [];
+    const unexpectedPasses = [];
 
     for (const spvFile of spvFiles) {
         const spvPath = join(spvDir, spvFile);
@@ -81,7 +82,12 @@ function main() {
         const { wgsl, error: errorMsg } = convertSpirvFile(tintCli, spvPath);
         if (wgsl !== null) {
             const elapsed = (performance.now() - startTime).toFixed(1);
-            console.log(`PASS  (${elapsed}ms, ${wgsl.length} chars)`);
+            if (expectedFailures.has(spvFile)) {
+                console.log(`XPASS (${elapsed}ms, ${wgsl.length} chars)  [unexpected pass]`);
+                unexpectedPasses.push(spvFile);
+            } else {
+                console.log(`PASS  (${elapsed}ms, ${wgsl.length} chars)`);
+            }
             passed++;
         } else {
             const elapsed = (performance.now() - startTime).toFixed(1);
@@ -112,6 +118,13 @@ function main() {
         }
     }
 
+    if (unexpectedPasses.length > 0) {
+        console.log(`\nUNEXPECTED PASSES (${unexpectedPasses.length} stale expected failure(s)):`);
+        for (const f of unexpectedPasses) {
+            console.log(`  - ${f}`);
+        }
+    }
+
     if (expectedFailed > 0 && !updateBaseline) {
         console.log(`\nExpected failures (${expectedFailed}):`);
         for (const f of failures.filter(f => expectedFailures.has(f.file))) {
@@ -129,6 +142,7 @@ function main() {
         failed,
         expected_failed: expectedFailed,
         regressions: regressions.length,
+        unexpected_passes: unexpectedPasses.length,
         failures,
     };
 
@@ -153,10 +167,15 @@ function main() {
         process.exit(0);
     }
 
-    // Exit: fail only on regressions
-    if (regressions.length > 0) {
-        console.error(`\nFAILED: ${regressions.length} new shader(s) cannot be converted.`);
-        console.error('If these variants are unused by the WebGPU renderer, run with --update-baseline');
+    // Exit: fail on regressions or stale expected failures (XPASS)
+    if (regressions.length > 0 || unexpectedPasses.length > 0) {
+        if (regressions.length > 0) {
+            console.error(`\nFAILED: ${regressions.length} new shader(s) cannot be converted.`);
+            console.error('If these variants are unused by the WebGPU renderer, run with --update-baseline');
+        }
+        if (unexpectedPasses.length > 0) {
+            console.error(`\nFAILED: ${unexpectedPasses.length} expected failure(s) now pass; remove them from expected_failures.json or run with --update-baseline.`);
+        }
         process.exit(1);
     }
 

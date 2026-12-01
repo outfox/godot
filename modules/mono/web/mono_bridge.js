@@ -29,35 +29,8 @@ const Godot = async (moduleConfig) => {
 		}
 	};
 
-	// 2dog: inflate precompressed binary resources and report _framework download progress.
-	// 2dog: leave script resources as URLs for the runtime's import().
-	const gzSuffix = moduleConfig['godotPrecompressedSuffix'] || '';
-	const onDotnetBytes = moduleConfig['godotOnDotnetProgress'];
-	let dotnetLoaded = 0;
-	const countedResponse = (response) => {
-		if (!onDotnetBytes || !response.body) {
-			return response;
-		}
-		return new Response(response.body.pipeThrough(new TransformStream({
-			transform(chunk, controller) {
-				dotnetLoaded += chunk.byteLength;
-				onDotnetBytes(dotnetLoaded);
-				controller.enqueue(chunk);
-			},
-		})), { 'headers': response.headers });
-	};
-	const loadBinaryResource = (url) => {
-		const plain = () => fetch(url).then(countedResponse);
-		if (!gzSuffix || typeof DecompressionStream === 'undefined') {
-			return plain();
-		}
-		return fetch(url + gzSuffix).then((response) => {
-			if (!response.ok || !response.body) {
-				return plain();
-			}
-			return countedResponse(new Response(response.body.pipeThrough(new DecompressionStream('gzip'))));
-		}, plain);
-	};
+	// 2dog: reuse Preloader for precompressed binary resources and _framework download progress.
+	const loadBinaryResource = moduleConfig['godotLoadResource'];
 
 	// dynamic module import.
 	perfMark('2dog:dotnet-import');
@@ -85,7 +58,7 @@ const Godot = async (moduleConfig) => {
 				return loadPath;
 			}
 			const resourceUrl = encodeDotnetResourceUrl(_defaultUri, name);
-			if ((gzSuffix || onDotnetBytes) && /\.(wasm|dat|pdb)$/.test(name)) {
+			if (loadBinaryResource && /\.(wasm|dat|pdb)$/.test(name)) {
 				return loadBinaryResource(resourceUrl);
 			}
 			// 2dog: preserve default resource URLs unless their names need escaping.
@@ -98,16 +71,36 @@ const Godot = async (moduleConfig) => {
 	perfMark('2dog:dotnet-created');
 
 	// 2dog: .NET 11 posts `run` to a worker created after startup before it listens, so the thread never starts
-	// (dotnet/runtime#136492). Hold a new worker's messages until it has loaded.
+	// (dotnet/runtime#136492). Hold a new worker's messages until it has loaded, then drop the wrapper.
 	const pthreads = Module['PThread'];
 	if (pthreads) {
 		const loadWorker = pthreads['loadWasmModuleToWorker'];
 		pthreads['loadWasmModuleToWorker'] = (worker) => {
 			const loaded = loadWorker(worker);
-			const post = worker.postMessage.bind(worker);
-			worker.postMessage = (...args) => {
-				loaded.then(() => post(...args));
+			const orig = worker.postMessage;
+			const pending = [];
+			const wrapped = (...args) => {
+				pending.push(args);
 			};
+			const restore = () => {
+				if (worker.postMessage === wrapped) {
+					delete worker.postMessage;
+					if (worker.postMessage !== orig) {
+						worker.postMessage = orig;
+					}
+				}
+			};
+			worker.postMessage = wrapped;
+			loaded.then(() => {
+				restore();
+				for (const args of pending) {
+					orig.apply(worker, args);
+				}
+				pending.length = 0;
+			}, () => {
+				restore();
+				pending.length = 0;
+			});
 			return loaded;
 		};
 	}
@@ -158,7 +151,38 @@ Godot['prepareWorkerWebGPU'] = async (module, canvas) => {
 		port1.postMessage(offscreen, [offscreen]);
 		await Promise.race([attached, failed]);
 		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-			window.addEventListener('pagehide', () => worker.postMessage({ 'godotWebGPUDestroy': true }), { once: true });
+			if (module['godotWebGPUCleanup']) {
+				module['godotWebGPUCleanup']();
+			}
+			const prevOnExit = module['onExit'];
+			const onPageHide = () => {
+				if (module['godotWebGPUCleanup']) {
+					module['godotWebGPUCleanup']();
+				}
+				worker.postMessage({ 'godotWebGPUDestroy': true });
+			};
+			let onExit = null;
+			const cleanup = () => {
+				if (typeof window.removeEventListener === 'function') {
+					window.removeEventListener('pagehide', onPageHide);
+				}
+				if (module['onExit'] === onExit) {
+					module['onExit'] = prevOnExit;
+				}
+				if (module['godotWebGPUCleanup'] === cleanup) {
+					delete module['godotWebGPUCleanup'];
+				}
+			};
+			onExit = function (...args) {
+				cleanup();
+				if (typeof prevOnExit === 'function') {
+					return prevOnExit.apply(this, args);
+				}
+				return undefined;
+			};
+			module['godotWebGPUCleanup'] = cleanup;
+			module['onExit'] = onExit;
+			window.addEventListener('pagehide', onPageHide, { once: true });
 		}
 	} catch (err) {
 		port1.postMessage(null);

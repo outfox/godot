@@ -47,7 +47,7 @@
 
 namespace spirv_preprocess {
 
-static constexpr const char *MALFORMED_SPIRV = "Malformed SPIR-V module; leaving it unchanged.";
+static constexpr const char *MALFORMED_SPIRV = "Malformed SPIR-V module.";
 
 static inline uint32_t read_word(const uint8_t *p_data, uint32_t p_index) {
 	uint32_t word;
@@ -154,7 +154,7 @@ static bool is_before_annotations(uint16_t p_op) {
 
 // Rewrites one opcode to another with the same operand layout.
 static Vector<uint8_t> replace_opcode(const Vector<uint8_t> &p_bytes, spv::Op p_from, spv::Op p_to) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	Vector<uint8_t> out = p_bytes; // Copied on the first write.
 	for (const Inst inst : SpirvView(p_bytes)) {
 		if (inst.op() == p_from) {
@@ -183,26 +183,36 @@ static Vector<uint8_t> strip_instructions(const Vector<uint8_t> &p_bytes, F p_st
 }
 
 Vector<uint8_t> run_pipeline(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
-	Vector<uint8_t> code = freeze_and_inline(p_bytes);
-	code = rewrite_copy_logical(code);
-	code = rewrite_terminate_invocation(code);
-	code = rewrite_float_classification(code);
-	// Flattening first lets the split treat arrays of combined samplers as plain combined samplers.
-	code = flatten_binding_arrays(code);
-	code = split_combined_samplers(code);
-	code = convert_push_constants_to_storage_buffers(code);
-	code = fix_depth2_images(code);
-	code = negate_position_y(code);
-	code = strip_restrict_decoration(code);
-	code = strip_memory_barrier(code);
-	code = fix_nonfinite_literals(code);
-	code = normalize_storage_buffer_access(code);
-	return infer_readonly_storage(code);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
+	using Pass = Vector<uint8_t> (*)(const Vector<uint8_t> &);
+	// Flattening before splitting lets the split treat arrays of combined samplers as plain combined samplers.
+	static constexpr Pass passes[] = {
+		freeze_and_inline,
+		rewrite_terminate_invocation,
+		rewrite_float_classification,
+		flatten_binding_arrays,
+		split_combined_samplers,
+		convert_push_constants_to_storage_buffers,
+		fix_depth2_images,
+		negate_position_y,
+		strip_restrict_decoration,
+		strip_memory_barrier,
+		fix_nonfinite_literals,
+		normalize_storage_buffer_access,
+		infer_readonly_storage,
+	};
+	Vector<uint8_t> code = p_bytes;
+	for (Pass pass : passes) {
+		code = pass(code);
+		if (code.is_empty()) {
+			return Vector<uint8_t>();
+		}
+	}
+	return code;
 }
 
 Vector<uint8_t> freeze_and_inline(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	spvtools::Optimizer optimizer(SPV_ENV_UNIVERSAL_1_6);
 	optimizer.SetMessageConsumer([](spv_message_level_t p_level, const char *, const spv_position_t &, const char *p_message) {
 		if (p_level <= SPV_MSG_ERROR) {
@@ -226,15 +236,11 @@ Vector<uint8_t> freeze_and_inline(const Vector<uint8_t> &p_bytes) {
 			.RegisterPass(spvtools::CreateEliminateDeadFunctionsPass());
 	std::vector<uint32_t> words;
 	const bool optimized = optimizer.Run(reinterpret_cast<const uint32_t *>(p_bytes.ptr()), p_bytes.size() / 4, &words);
-	ERR_FAIL_COND_V_MSG(!optimized, p_bytes, "SPIRV-Tools could not freeze specialization constants or inline shader calls.");
+	ERR_FAIL_COND_V_MSG(!optimized, Vector<uint8_t>(), "SPIRV-Tools could not freeze specialization constants or inline shader calls.");
 	Vector<uint8_t> out;
 	out.resize(words.size() * 4);
 	memcpy(out.ptrw(), words.data(), out.size());
 	return out;
-}
-
-Vector<uint8_t> rewrite_copy_logical(const Vector<uint8_t> &p_bytes) {
-	return replace_opcode(p_bytes, spv::OpCopyLogical, spv::OpCopyObject);
 }
 
 Vector<uint8_t> rewrite_terminate_invocation(const Vector<uint8_t> &p_bytes) {
@@ -242,7 +248,7 @@ Vector<uint8_t> rewrite_terminate_invocation(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> rewrite_float_classification(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	HashMap<uint32_t, uint32_t> float_widths, vector_elements, vector_lengths, value_types;
 	bool needed = false;
 	uint32_t uint_type = 0;
@@ -297,7 +303,7 @@ Vector<uint8_t> rewrite_float_classification(const Vector<uint8_t> &p_bytes) {
 		const uint32_t type = value_types[inst[3]];
 		const uint32_t count = vector_lengths.has(type) ? vector_lengths[type] : 1;
 		const uint32_t scalar = vector_elements.has(type) ? vector_elements[type] : type;
-		ERR_FAIL_COND_V_MSG(float_widths[scalar] != 32, p_bytes, "WebGPU float classification requires 32-bit floats.");
+		ERR_FAIL_COND_V_MSG(float_widths[scalar] != 32, Vector<uint8_t>(), "WebGPU float classification requires 32-bit floats.");
 		if (!uint_vectors.has(count)) {
 			uint_vectors[count] = next_id++;
 			push_inst(declarations, spv::OpTypeVector, { uint_vectors[count], uint_type, count });
@@ -334,16 +340,16 @@ Vector<uint8_t> rewrite_float_classification(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> remap_bindings(const Vector<uint8_t> &p_bytes, const BindingMap &p_bindings) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	HashMap<uint32_t, uint32_t> sets;
 	for (const Inst inst : SpirvView(p_bytes)) {
-		if (inst.op() == spv::OpDecorate && inst[2] == spv::DecorationDescriptorSet) {
+		if (inst.op() == spv::OpDecorate && inst.count() >= 4 && inst[2] == spv::DecorationDescriptorSet) {
 			sets[inst[1]] = inst[3];
 		}
 	}
 	Vector<uint8_t> out = p_bytes;
 	for (const Inst inst : SpirvView(p_bytes)) {
-		if (inst.op() == spv::OpDecorate && inst[2] == spv::DecorationBinding && sets.has(inst[1])) {
+		if (inst.op() == spv::OpDecorate && inst.count() >= 4 && inst[2] == spv::DecorationBinding && sets.has(inst[1])) {
 			const uint32_t *binding = p_bindings.getptr((uint64_t(sets[inst[1]]) << 32) | inst[3]);
 			if (binding) {
 				write_word(out.ptrw(), inst.pos + 3, *binding);
@@ -354,7 +360,7 @@ Vector<uint8_t> remap_bindings(const Vector<uint8_t> &p_bytes, const BindingMap 
 }
 
 Vector<uint8_t> flatten_binding_arrays(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	HashSet<uint32_t> handles;
 	HashMap<uint32_t, uint32_t> constants, lengths, pointees, variables, sets, bindings;
 	for (const Inst inst : SpirvView(p_bytes)) {
@@ -373,7 +379,7 @@ Vector<uint8_t> flatten_binding_arrays(const Vector<uint8_t> &p_bytes) {
 				}
 				break;
 			case spv::OpTypeRuntimeArray:
-				ERR_FAIL_COND_V_MSG(handles.has(inst[2]), p_bytes, "WebGPU requires fixed-size texture and sampler arrays.");
+				ERR_FAIL_COND_V_MSG(handles.has(inst[2]), Vector<uint8_t>(), "WebGPU requires fixed-size texture and sampler arrays.");
 				break;
 			case spv::OpTypePointer:
 				pointees[inst[1]] = inst[3];
@@ -412,10 +418,13 @@ Vector<uint8_t> flatten_binding_arrays(const Vector<uint8_t> &p_bytes) {
 			next = std::max(next, binding.first);
 			mapping[(uint64_t(set.first) << 32) | binding.first] = next;
 			next += binding.second;
-			ERR_FAIL_COND_V_MSG(next * 2 >= PUSH_CONSTANT_BINDING, p_bytes, "WebGPU descriptor arrays exceed the binding range.");
+			ERR_FAIL_COND_V_MSG(next * 2 >= PUSH_CONSTANT_BINDING, Vector<uint8_t>(), "WebGPU descriptor arrays exceed the binding range.");
 		}
 	}
 	Vector<uint8_t> input = remap_bindings(p_bytes, mapping);
+	if (input.is_empty()) {
+		return Vector<uint8_t>();
+	}
 	spvtools::Optimizer optimizer(SPV_ENV_UNIVERSAL_1_6);
 	optimizer.SetMessageConsumer([](spv_message_level_t p_level, const char *, const spv_position_t &, const char *p_message) {
 		if (p_level <= SPV_MSG_ERROR) {
@@ -428,7 +437,7 @@ Vector<uint8_t> flatten_binding_arrays(const Vector<uint8_t> &p_bytes) {
 			.RegisterPass(spvtools::CreateCFGCleanupPass());
 	std::vector<uint32_t> words;
 	const bool optimized = optimizer.Run(reinterpret_cast<const uint32_t *>(input.ptr()), input.size() / 4, &words);
-	ERR_FAIL_COND_V_MSG(!optimized, p_bytes, "SPIRV-Tools could not lower descriptor arrays to individual bindings.");
+	ERR_FAIL_COND_V_MSG(!optimized, Vector<uint8_t>(), "SPIRV-Tools could not lower descriptor arrays to individual bindings.");
 	Vector<uint8_t> out;
 	out.resize(words.size() * 4);
 	memcpy(out.ptrw(), words.data(), out.size());
@@ -449,7 +458,7 @@ Vector<uint8_t> flatten_binding_arrays(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> split_combined_samplers(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	const SpirvView code(p_bytes);
 
 	struct Split {
@@ -499,7 +508,7 @@ Vector<uint8_t> split_combined_samplers(const Vector<uint8_t> &p_bytes) {
 				if (inst.count() >= 4 && inst[2] == spv::DecorationDescriptorSet) {
 					sets.insert(inst[1], inst[3]);
 				} else if (inst.count() >= 4 && inst[2] == spv::DecorationBinding) {
-					ERR_FAIL_COND_V_MSG(inst[3] >= PUSH_CONSTANT_BINDING / 2, p_bytes, "Binding too high to double below the WebGPU push-constant binding.");
+					ERR_FAIL_COND_V_MSG(inst[3] >= PUSH_CONSTANT_BINDING / 2, Vector<uint8_t>(), "Binding too high to double below the WebGPU push-constant binding.");
 					bindings.insert(inst[1], inst[3]);
 				}
 				break;
@@ -524,7 +533,7 @@ Vector<uint8_t> split_combined_samplers(const Vector<uint8_t> &p_bytes) {
 		if (!image || !sets.has(var) || !bindings.has(var)) {
 			continue;
 		}
-		ERR_FAIL_COND_V_MSG(call_arguments.has(var), p_bytes, "A combined image sampler is passed to a function that was not inlined.");
+		ERR_FAIL_COND_V_MSG(call_arguments.has(var), Vector<uint8_t>(), "A combined image sampler is passed to a function that was not inlined.");
 		Split split = { var, *image, *pointee, sets[var], bindings[var], multisampled_images.has(*image) };
 		needs_sampler = needs_sampler || !split.multisampled;
 		split_of_var.insert(var, int(splits.size()));
@@ -685,7 +694,7 @@ Vector<uint8_t> split_combined_samplers(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> convert_push_constants_to_storage_buffers(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	const SpirvView code(p_bytes);
 	Vector<uint32_t> push_constants;
 	for (const Inst inst : code) {
@@ -758,7 +767,7 @@ const char *unsupported_feature(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> fix_depth2_images(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	Vector<uint8_t> out = p_bytes; // Copied on the first write.
 	for (const Inst inst : SpirvView(p_bytes)) {
 		if (inst.op() == spv::OpTypeImage && inst.count() >= 9 && inst[4] == 2) {
@@ -769,7 +778,7 @@ Vector<uint8_t> fix_depth2_images(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> negate_position_y(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	const SpirvView code(p_bytes);
 
 	// gl_Position is either a decorated variable or a member of a decorated output block.
@@ -898,7 +907,7 @@ Vector<uint8_t> negate_position_y(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> strip_restrict_decoration(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	return strip_instructions(p_bytes, [](const Inst &p_inst) {
 		const uint32_t decoration = p_inst.op() == spv::OpDecorate ? p_inst[2] : p_inst.op() == spv::OpMemberDecorate ? p_inst[3]
 																													  : UINT32_MAX;
@@ -907,12 +916,12 @@ Vector<uint8_t> strip_restrict_decoration(const Vector<uint8_t> &p_bytes) {
 }
 
 Vector<uint8_t> strip_memory_barrier(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	return strip_instructions(p_bytes, [](const Inst &p_inst) { return p_inst.op() == spv::OpMemoryBarrier; });
 }
 
 Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	HashMap<uint32_t, uint32_t> float_widths;
 	Vector<uint8_t> out = p_bytes; // Copied on the first write.
 	for (const Inst inst : SpirvView(p_bytes)) {
@@ -934,24 +943,13 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 				memcpy(&replacement_bits, &replacement, 4);
 				write_word(out.ptrw(), inst.pos + 3, replacement_bits);
 			}
-		} else if (width && *width == 64 && inst.count() >= 5) {
-			double value;
-			const uint64_t bits = inst[3] | (uint64_t(inst[4]) << 32);
-			memcpy(&value, &bits, 8);
-			if (!std::isfinite(value)) {
-				const double replacement = std::signbit(value) ? -DBL_MAX : DBL_MAX;
-				uint64_t replacement_bits;
-				memcpy(&replacement_bits, &replacement, 8);
-				write_word(out.ptrw(), inst.pos + 3, uint32_t(replacement_bits));
-				write_word(out.ptrw(), inst.pos + 4, uint32_t(replacement_bits >> 32));
-			}
 		}
 	}
 	return out;
 }
 
 Vector<uint8_t> normalize_storage_buffer_access(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	HashSet<uint32_t> blocks;
 	HashSet<uint32_t> variables;
 	for (const Inst inst : SpirvView(p_bytes)) {
@@ -970,7 +968,7 @@ Vector<uint8_t> normalize_storage_buffer_access(const Vector<uint8_t> &p_bytes) 
 // Follows each written pointer back through the instructions that derive pointers to the StorageBuffer
 // variable it came from. Function arguments count as writes.
 Vector<uint8_t> infer_readonly_storage(const Vector<uint8_t> &p_bytes) {
-	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), Vector<uint8_t>(), MALFORMED_SPIRV);
 	const SpirvView code(p_bytes);
 
 	Vector<uint32_t> storage_vars;

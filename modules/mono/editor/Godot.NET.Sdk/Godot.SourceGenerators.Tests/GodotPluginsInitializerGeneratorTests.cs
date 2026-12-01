@@ -99,4 +99,16 @@ public class GodotPluginsInitializerGeneratorTests
         Assert.Contains("GodotPlugins.Game.generated.cs", generated);
         AssertNoErrors(output);
     }
+
+    [Fact]
+    public async Task ReinitializationResetsScriptManagerBridge()
+    {
+        var (_, output) = await RunAsync(allowUnsafe: true);
+
+        var tree = output.SyntaxTrees.Single(t => t.FilePath.EndsWith("GodotPlugins.Game.generated.cs"));
+        var text = tree.GetText().ToString();
+        Assert.Contains("ScriptManagerBridge.LookupScriptsInAssembly(", text);
+        Assert.Contains("ScriptManagerBridge.ResetForEngineReinitialization();", text);
+        AssertNoErrors(output);
+    }
 }

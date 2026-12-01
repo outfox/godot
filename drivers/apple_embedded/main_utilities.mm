@@ -52,13 +52,16 @@ void change_to_launch_dir(char **p_args) {
 	}
 }
 
-int add_cmdline(int p_argc, char **p_args) {
+int add_cmdline(int p_argc, char **p_args, int p_max_args) {
 	NSArray *arr = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"godot_cmdline"];
 	if (!arr) {
 		return p_argc;
 	}
 
 	for (NSUInteger i = 0; i < [arr count]; i++) {
+		if (p_argc + 1 >= p_max_args) {
+			break;
+		}
 		NSString *str = [arr objectAtIndex:i];
 		if (!str) {
 			continue;
@@ -71,11 +74,14 @@ int add_cmdline(int p_argc, char **p_args) {
 	return p_argc;
 }
 
-int process_args(int p_argc, char **p_args, char **r_args) {
-	for (int i = 0; i < p_argc; i++) {
+int process_args(int p_argc, char **p_args, char **r_args, int p_max_args) {
+	if (p_max_args <= 0) {
+		return 0;
+	}
+	int count = p_argc < p_max_args - 1 ? p_argc : p_max_args - 1;
+	for (int i = 0; i < count; i++) {
 		r_args[i] = p_args[i];
 	}
-	r_args[p_argc] = nullptr;
-	p_argc = add_cmdline(p_argc, r_args);
-	return p_argc;
+	r_args[count] = nullptr;
+	return add_cmdline(count, r_args, p_max_args);
 }
