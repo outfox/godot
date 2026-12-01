@@ -23,7 +23,7 @@ jobs:
             thirdparty/spirv-tools
             thirdparty/spirv-headers-webgpu
             drivers/webgpu/tint_cli/.build
-          key: ${{ runner.os }}-webgpu-tint-${{ hashFiles('drivers/webgpu/dependencies.json', 'drivers/webgpu/sources.py', 'drivers/webgpu/patches/**') }}
+          key: ${{ runner.os }}-webgpu-tint-${{ hashFiles('drivers/webgpu/dependencies.json', 'drivers/webgpu/dependencies.py', 'drivers/webgpu/sources.py', 'drivers/webgpu/tint_cli/build.sh', 'thirdparty/tint/patches/**', 'thirdparty/spirv-tools/patches/**', 'thirdparty/spirv-headers-webgpu/patches/**') }}
 
       - name: Build host converter
         run: ./drivers/webgpu/tint_cli/build.sh

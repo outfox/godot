@@ -14,8 +14,8 @@
  *   node validate_spirv_dump.mjs ./spirv_dump/ --update-baseline
  *
  * Exit codes:
- *   0 = no regressions (all failures are expected)
- *   1 = new failures detected beyond expected baseline
+ *   0 = no regressions and no stale expected failures (all failures are expected)
+ *   1 = new failures beyond expected baseline or unexpected passes (XPASS; still counted in passed total)
  */
 
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'fs';

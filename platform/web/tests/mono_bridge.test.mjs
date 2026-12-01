@@ -5,6 +5,9 @@ import { gzipSync } from 'node:zlib';
 import vm from 'node:vm';
 
 const bridgeSource = readFileSync(new URL('../../../modules/mono/web/mono_bridge.js', import.meta.url), 'utf8');
+const configSource = readFileSync(new URL('../js/engine/config.js', import.meta.url), 'utf8');
+const engineSource = readFileSync(new URL('../js/engine/engine.js', import.meta.url), 'utf8');
+const featuresSource = readFileSync(new URL('../js/engine/features.js', import.meta.url), 'utf8');
 const preloaderSource = readFileSync(new URL('../js/engine/preloader.js', import.meta.url), 'utf8');
 
 function loadBridge(dotnetModule, windowObj = undefined, extraGlobals = {}) {
@@ -213,10 +216,119 @@ test('prepareWorkerWebGPU cleans up its pagehide listener on module exit and rep
 	await Godot.prepareWorkerWebGPU(module, makeCanvas());
 	assert.equal(listeners.size, 1);
 
-	// Module exit removes the pagehide listener and restores original onExit.
+	// Firing pagehide cleans up and posts one destroy message to the worker.
+	const [onPageHide] = [...listeners];
+	onPageHide();
+	assert.equal(destroyed.length, 1);
+	assert.equal(listeners.size, 0);
+	assert.equal(module.onExit, origOnExit);
+
+	// Re-arm and verify module exit removes the pagehide listener without posting destroy.
+	await Godot.prepareWorkerWebGPU(module, makeCanvas());
+	assert.equal(listeners.size, 1);
 	module.onExit(0);
 	assert.equal(listeners.size, 0);
 	assert.equal(prevExitCalls, 1);
 	assert.equal(module.onExit, origOnExit);
-	assert.equal(destroyed.length, 0);
+	assert.equal(destroyed.length, 1);
+});
+
+test('Engine.init wires precompressedSuffix and onDotnetProgress through mono_bridge resource loader', async () => {
+	let capturedLoader = null;
+	const appPayload = new Uint8Array(64).fill(7);
+	const appCompressed = gzipSync(appPayload);
+	assert.ok(appCompressed.length < appPayload.length);
+	const fallbackPayload = Uint8Array.of(1, 2, 3, 4, 5);
+	const wasmPayload = Uint8Array.of(0x00, 0x61, 0x73, 0x6d);
+
+	const requested = [];
+	const files = {
+		'godot.wasm.gz': gzipSync(wasmPayload),
+		'_framework/App.wasm.gz': appCompressed,
+		'_framework/Fallback.dat.gz': ['<html>spa</html>', { 'Content-Type': 'text/html; charset=utf-8' }],
+		'_framework/Fallback.dat': fallbackPayload,
+	};
+
+	const progressUpdates = [];
+	const dotnetMock = {
+		withModuleConfig() {
+			return this;
+		},
+		withConfig() {
+			return this;
+		},
+		withResourceLoader(fn) {
+			capturedLoader = fn;
+			return this;
+		},
+		async download() {
+			const preloaded = await capturedLoader('dotnetwasm', 'dotnet.native.wasm', '_framework/dotnet.native.wasm');
+			assert.deepEqual([...new Uint8Array(await preloaded.arrayBuffer())], [...wasmPayload]);
+			assert.deepEqual(progressUpdates, []);
+
+			const appRes = await capturedLoader('assembly', 'App.wasm', '_framework/App.wasm');
+			assert.deepEqual([...new Uint8Array(await appRes.arrayBuffer())], [...appPayload]);
+			assert.equal(progressUpdates.at(-1), appPayload.length);
+
+			const fallbackRes = await capturedLoader('icu', 'Fallback.dat', '_framework/Fallback.dat');
+			assert.deepEqual([...new Uint8Array(await fallbackRes.arrayBuffer())], [...fallbackPayload]);
+			assert.equal(progressUpdates.at(-1), appPayload.length + fallbackPayload.length);
+
+			assert.equal(capturedLoader('js-module-runtime', 'dotnet.runtime.js', '_framework/dotnet.runtime.js'), null);
+		},
+		create: () => Promise.resolve({
+			setModuleImports() {},
+			getAssemblyExports: () => Promise.resolve({}),
+			getConfig: () => ({ mainAssemblyName: 'Game' }),
+			runMain() {},
+			Module: { initFS: () => Promise.resolve() },
+		}),
+	};
+
+	const patchedBridge = bridgeSource.replace(
+		"await import('./_framework/dotnet.js')",
+		'await __mockImportDotnet()'
+	);
+	const patchedEngine = engineSource
+		.replaceAll('___GODOT_THREADS_ENABLED', 'false')
+		.replace('___GODOT_WEBGPU_UNAVAILABLE_REASON___', "''")
+		.replace('___GODOT_DOUBLE_PRECISION___', 'false');
+	const windowObj = {};
+	const context = vm.createContext({
+		Response,
+		ReadableStream,
+		DecompressionStream,
+		MessageChannel,
+		crypto,
+		setTimeout,
+		requestAnimationFrame() {},
+		window: windowObj,
+		__mockImportDotnet: () => Promise.resolve({ dotnet: dotnetMock }),
+		fetch(url) {
+			requested.push(url);
+			const [body, headers] = [files[url]].flat();
+			return Promise.resolve(body ? new Response(body, { headers }) : new Response(null, { status: 404 }));
+		},
+	});
+	vm.runInContext(`${configSource}\n${featuresSource}\n${preloaderSource}\n${patchedBridge}\n${patchedEngine}`, context);
+
+	const engine = new windowObj.Engine({
+		precompressedSuffix: '.gz',
+		onDotnetProgress(loaded) {
+			progressUpdates.push(loaded);
+		},
+	});
+	await engine.init('godot');
+
+	assert.deepEqual(requested, [
+		'godot.wasm.gz',
+		'_framework/App.wasm.gz',
+		'_framework/Fallback.dat.gz',
+		'_framework/Fallback.dat',
+	]);
+	assert.ok(progressUpdates.length >= 2);
+	for (let i = 1; i < progressUpdates.length; i++) {
+		assert.ok(progressUpdates[i] > progressUpdates[i - 1]);
+	}
+	assert.equal(progressUpdates.at(-1), appPayload.length + fallbackPayload.length);
 });

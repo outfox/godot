@@ -52,7 +52,39 @@ test('godotRequestWebGPUDevice does not mutate caller descriptor and preserves l
 	assert.equal(receivedDescriptor.requiredLimits.maxBindGroups, 4);
 });
 
-test('godotRequestWebGPUDevice removes pagehide listener on device loss and skips it on self-test failure', async () => {
+test('godotRequestWebGPUDevice ignores undefined caller limits while applying defined overrides', async () => {
+	let receivedDescriptor = null;
+	const device = {
+		lost: new Promise(() => {}),
+		addEventListener() {},
+		destroy() {},
+	};
+	const adapter = {
+		features: new Set(),
+		limits: {
+			maxStorageBuffersPerShaderStage: 16,
+			maxBindGroups: 8,
+			maxTextureDimension2D: 8192,
+		},
+		requestDevice(desc) {
+			receivedDescriptor = desc;
+			return Promise.resolve(device);
+		},
+	};
+	const { requestDevice } = createHarness(adapter);
+	await requestDevice(undefined, {
+		requiredLimits: {
+			maxStorageBuffersPerShaderStage: undefined,
+			maxBindGroups: 4,
+		},
+	}, false);
+
+	assert.equal(receivedDescriptor.requiredLimits.maxStorageBuffersPerShaderStage, 16);
+	assert.equal(receivedDescriptor.requiredLimits.maxBindGroups, 4);
+	assert.equal(receivedDescriptor.requiredLimits.maxTextureDimension2D, 8192);
+});
+
+test('godotRequestWebGPUDevice removes pagehide listener on device loss and on self-test failure', async () => {
 	let resolveLost;
 	let destroys = 0;
 	const listeners = new Set();
@@ -91,14 +123,18 @@ test('godotRequestWebGPUDevice removes pagehide listener on device loss and skip
 	await Promise.resolve();
 	assert.equal(listeners.size, 0);
 
-	// Failing double-precision self-test destroys device and never leaks a pagehide listener.
+	// Failing double-precision self-test removes the pagehide listener before destroying the device.
+	let listenersDuringSelfTest = 0;
+	let listenersAtDestroy = -1;
 	const failingDevice = {
 		lost: new Promise(() => {}),
 		addEventListener() {},
 		destroy() {
+			listenersAtDestroy = listeners.size;
 			destroys++;
 		},
 		createBuffer() {
+			listenersDuringSelfTest = listeners.size;
 			throw new Error('self-test boom');
 		},
 	};
@@ -109,6 +145,92 @@ test('godotRequestWebGPUDevice removes pagehide listener on device loss and skip
 	};
 	const h2 = createHarness(failingAdapter, { windowTarget });
 	await assert.rejects(h2.requestDevice(undefined, undefined, true), /self-test boom/);
+	assert.equal(listenersDuringSelfTest, 1);
+	assert.equal(listenersAtDestroy, 0);
 	assert.equal(listeners.size, 0);
 	assert.equal(destroys, 1);
+});
+
+test('godotRequestWebGPUDevice destroys device if pagehide fires during pending double-precision self-test', async () => {
+	const listeners = new Map();
+	const windowTarget = {
+		addEventListener(type, fn, opts) {
+			if (type === 'pagehide') {
+				listeners.set(fn, Boolean(opts && opts.once));
+			}
+		},
+		removeEventListener(type, fn) {
+			if (type === 'pagehide') {
+				listeners.delete(fn);
+			}
+		},
+		dispatchPageHide() {
+			for (const [fn, once] of [...listeners.entries()]) {
+				if (once) {
+					listeners.delete(fn);
+				}
+				fn();
+			}
+		},
+	};
+	let mapStarted;
+	const mapReady = new Promise((resolve) => {
+		mapStarted = resolve;
+	});
+	let rejectMapAsync;
+	let destroys = 0;
+	const device = {
+		lost: new Promise(() => {}),
+		addEventListener() {},
+		destroy() {
+			destroys++;
+		},
+		queue: {
+			writeBuffer() {},
+			submit() {},
+		},
+		createBuffer() {
+			return {
+				mapAsync() {
+					mapStarted();
+					return new Promise((_, reject) => {
+						rejectMapAsync = reject;
+					});
+				},
+				destroy() {},
+			};
+		},
+		createShaderModule: () => ({}),
+		createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+		createBindGroup: () => ({}),
+		createCommandEncoder: () => ({
+			beginComputePass: () => ({
+				setPipeline() {},
+				setBindGroup() {},
+				dispatchWorkgroups() {},
+				end() {},
+			}),
+			copyBufferToBuffer() {},
+			finish: () => ({}),
+		}),
+	};
+	const adapter = {
+		features: new Set(),
+		limits: {},
+		requestDevice: () => Promise.resolve(device),
+	};
+
+	const { requestDevice } = createHarness(adapter, { windowTarget });
+	const pending = requestDevice(undefined, undefined, true);
+	await mapReady;
+	assert.equal(listeners.size, 1);
+	assert.equal(destroys, 0);
+
+	windowTarget.dispatchPageHide();
+	assert.equal(destroys, 1);
+	assert.equal(listeners.size, 0);
+
+	rejectMapAsync(new Error('Device destroyed'));
+	await assert.rejects(pending, /Device destroyed/);
+	assert.equal(listeners.size, 0);
 });

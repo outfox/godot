@@ -57,8 +57,8 @@ sys_env.AddJSLibraries([
     "js/libs/library_godot_webgl2.js",
     "js/libs/library_godot_debugger.js",
 ])
-if env["library_type"] != "executable" and env["webgpu"]:
-    if env["threads"] or env["precision"] == "double":
+if env["webgpu"]:
+    if env["library_type"] != "executable" and (env["threads"] or env["precision"] == "double"):
         sys_env.AddJSPre(["js/engine/webgpu_device.js"])
     if env["threads"]:
         sys_env.AddJSPre(["js/patches/webgpu_worker.js"])

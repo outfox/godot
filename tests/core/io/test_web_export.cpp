@@ -34,7 +34,11 @@ TEST_FORCE_LINK(test_web_export)
 
 #ifdef TOOLS_ENABLED
 
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "editor/export/editor_export.h"
 #include "platform/web/export/export_plugin.h"
+#include "tests/test_utils.h"
 
 namespace TestWebExport {
 
@@ -54,6 +58,27 @@ TEST_CASE("[WebExport] Safe zip entry paths") {
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("sub/../evil.js"));
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("sub/.."));
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_zip_entry_path("C:/evil.js"));
+}
+
+TEST_CASE("[WebExport] C# project detection covers .sln, .slnx, and .csproj") {
+	const String base = TestUtils::get_temp_path("web_export_csharp_detect");
+	Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
+	REQUIRE(da->make_dir_recursive(base) == OK);
+
+	CHECK_FALSE(EditorExportPlatformWeb::has_csharp_project(base, "MyGame"));
+	CHECK_FALSE(EditorExport::is_host_pack());
+
+	for (const char *filename : { "MyGame.sln", "CustomName.slnx", "Other.csproj" }) {
+		const String file_path = base.path_join(filename);
+		Ref<FileAccess> f = FileAccess::open(file_path, FileAccess::WRITE);
+		REQUIRE(f.is_valid());
+		f.unref();
+		CHECK(EditorExportPlatformWeb::has_csharp_project(base, "MyGame"));
+		REQUIRE(da->remove(file_path) == OK);
+		CHECK_FALSE(EditorExportPlatformWeb::has_csharp_project(base, "MyGame"));
+	}
+
+	da->remove(base);
 }
 
 } // namespace TestWebExport

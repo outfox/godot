@@ -133,7 +133,7 @@ function buildWasm({
 		bytes.push(...section(6, payload));
 	}
 	if (exports.length) {
-		const kindMap = { func: 0x00, global: 0x03 };
+		const kindMap = { func: 0x00, global: 0x03, tag: 0x04 };
 		const payload = [
 			...uleb(exports.length),
 			...exports.flatMap(([name, kind, idx]) => [...encStr(name), kindMap[kind], ...uleb(idx)]),
@@ -619,8 +619,17 @@ test('tag imports share main-module tags or fall back to private tags, and OOM r
 			{ kind: 'tag', module: 'env', name: '__cpp_exception', type: 0 },
 			{ kind: 'tag', module: 'env', name: 'private_tag', type: 0 },
 		],
+		exports: [
+			['shared_tag', 'tag', 0],
+			['private_tag', 'tag', 1],
+		],
 	});
-	assert.equal(rt.openBytes('tags.wasm', bytes), 1);
+	const handle = rt.openBytes('tags.wasm', bytes);
+	assert.equal(handle, 1);
+	const exports = rt.dylink.libs[handle].exports;
+	assert.equal(exports.shared_tag, sharedTag);
+	assert.ok(exports.private_tag instanceof WebAssembly.Tag);
+	assert.notEqual(exports.private_tag, sharedTag);
 
 	const oom = createRuntime({ failMallocAfter: 2 });
 	const withMem = buildWasm({ dylink: { memorySize: 16 } });

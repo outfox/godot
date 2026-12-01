@@ -1,0 +1,85 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import methods
+
+
+class ConfigPathRelativizeTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name).resolve()
+        self.repo = root / "godot"
+        self.bin_dir = self.repo / "bin"
+        self.outside = root / "external"
+        self.sibling_prefix = root / "godot-other"
+        self.bin_dir.mkdir(parents=True)
+        self.outside.mkdir(parents=True)
+        self.sibling_prefix.mkdir(parents=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_relativize_repo_local_paths(self):
+        port_file = self.repo / "thirdparty" / "emdawnwebgpu" / "emdawnwebgpu.port.py"
+        bin_file = self.bin_dir / "godot.wasm"
+
+        self.assertEqual(
+            methods.relativize_repo_path(str(port_file), self.repo, self.bin_dir),
+            "../thirdparty/emdawnwebgpu/emdawnwebgpu.port.py",
+        )
+        self.assertEqual(
+            methods.relativize_repo_path(str(self.repo), self.repo, self.bin_dir),
+            "..",
+        )
+        self.assertEqual(
+            methods.relativize_repo_path(str(bin_file), self.repo, self.bin_dir),
+            "godot.wasm",
+        )
+
+    def test_external_paths_are_preserved(self):
+        ext_file = str(self.outside / "emsdk" / "lib.js")
+        sibling_file = str(self.sibling_prefix / "thirdparty" / "lib.js")
+
+        self.assertEqual(methods.relativize_repo_path(ext_file, self.repo, self.bin_dir), ext_file)
+        self.assertEqual(methods.relativize_repo_path(sibling_file, self.repo, self.bin_dir), sibling_file)
+
+    def test_non_path_tokens_are_preserved(self):
+        flags = "-O2 -sUSE_WEBGL2=1 idbfs.js ../already/relative.js"
+        self.assertEqual(methods.relativize_flag_paths(flags, self.repo, self.bin_dir), flags)
+
+    def test_relativize_flag_paths_single_and_multi_equals(self):
+        port = self.repo / "thirdparty" / "emdawnwebgpu" / "port.py"
+        externs = self.repo / "platform" / "web" / "js" / "externs.js"
+        ext_lib = self.outside / "custom" / "ext.js"
+
+        flags = " ".join(
+            [
+                "-O2",
+                "idbfs.js",
+                f"--use-port={port}",
+                f"--closure-args=--externs={externs}",
+                f"-ffile-prefix-map={self.repo}=.",
+                f"--js-library={ext_lib}",
+            ]
+        )
+        expected = " ".join(
+            [
+                "-O2",
+                "idbfs.js",
+                "--use-port=../thirdparty/emdawnwebgpu/port.py",
+                "--closure-args=--externs=../platform/web/js/externs.js",
+                "-ffile-prefix-map=..=.",
+                f"--js-library={ext_lib}",
+            ]
+        )
+        self.assertEqual(methods.relativize_flag_paths(flags, self.repo, self.bin_dir), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -603,10 +603,32 @@ def CommandNoCache(env, target, sources, command, **args):
     return result
 
 
+def relativize_repo_path(path_str: str, repo_root: Path, bin_dir: Path) -> str:
+    p = Path(path_str)
+    if not p.is_absolute():
+        return path_str
+    try:
+        resolved_root = Path(repo_root).resolve()
+        resolved_bin = Path(bin_dir).resolve()
+        resolved = p.resolve()
+        resolved.relative_to(resolved_root)
+        return os.path.relpath(resolved, resolved_bin).replace("\\", "/")
+    except (OSError, ValueError):
+        return path_str
+
+
+def relativize_flag_paths(flag_str: str, repo_root: Path, bin_dir: Path) -> str:
+    # Rewrite repo-local paths (e.g. --use-port=<repo>/..., -ffile-prefix-map=<repo>=.) relative to bin/.
+    resolved_root = Path(repo_root).resolve()
+    resolved_bin = Path(bin_dir).resolve()
+    return " ".join(
+        "=".join(relativize_repo_path(seg, resolved_root, resolved_bin) for seg in token.split("="))
+        for token in flag_str.split()
+    )
+
+
 def add_configuration_file(env, name, opts=None, **args):
     import json
-    import os
-    from pathlib import Path
 
     from SCons.Node.FS import File
     from SCons.Script import Flatten
@@ -614,42 +636,20 @@ def add_configuration_file(env, name, opts=None, **args):
     repo_root = Path(env.Dir("#").abspath).resolve()
     bin_dir = Path(env.Dir("#bin").abspath).resolve()
 
-    def _relativize_repo_path(path_str: str) -> str:
-        p = Path(path_str)
-        if not p.is_absolute():
-            return path_str
-        try:
-            resolved = p.resolve()
-            resolved.relative_to(repo_root)
-            return os.path.relpath(resolved, bin_dir).replace("\\", "/")
-        except (OSError, ValueError):
-            return path_str
-
-    def _relativize_flags(flag_str: str) -> str:
-        # Rewrite repo-local build-machine paths (e.g. --use-port=<repo>/..., --externs=<repo>/...) relative to bin/.
-        parts = []
-        for token in flag_str.split():
-            eq = token.rfind("=")
-            if eq != -1:
-                parts.append(token[: eq + 1] + _relativize_repo_path(token[eq + 1 :]))
-            else:
-                parts.append(_relativize_repo_path(token))
-        return " ".join(parts)
-
     libs = []
     for lib in Flatten(env["LIBS"]):
         if isinstance(lib, str) and not (lib.endswith(".a") or lib.endswith(".lib")):
-            libs.append(_relativize_repo_path(lib))
+            libs.append(relativize_repo_path(lib, repo_root, bin_dir))
         elif isinstance(lib, File):
             path = lib.srcnode().abspath
             if not (path.endswith(".a") or path.endswith(".lib")):
-                libs.append(_relativize_repo_path(path))
+                libs.append(relativize_repo_path(path, repo_root, bin_dir))
 
     opts_default = {
-        "CFLAGS": _relativize_flags(env.subst("$CFLAGS")),
-        "CXXFLAGS": _relativize_flags(env.subst("$CXXFLAGS")),
-        "CCFLAGS": _relativize_flags(env.subst("$CCFLAGS")),
-        "LINKFLAGS": _relativize_flags(env.subst("$LINKFLAGS")),
+        "CFLAGS": relativize_flag_paths(env.subst("$CFLAGS"), repo_root, bin_dir),
+        "CXXFLAGS": relativize_flag_paths(env.subst("$CXXFLAGS"), repo_root, bin_dir),
+        "CCFLAGS": relativize_flag_paths(env.subst("$CCFLAGS"), repo_root, bin_dir),
+        "LINKFLAGS": relativize_flag_paths(env.subst("$LINKFLAGS"), repo_root, bin_dir),
         "LIBS": ";".join(libs),
     }
     if isinstance(opts, dict):

@@ -100,7 +100,11 @@ function godotRequestWebGPUDevice(adapterOptions, deviceDescriptor, doublePrecis
 			}
 		}
 		if (desc.requiredLimits) {
-			Object.assign(limits, desc.requiredLimits);
+			for (const key of Object.keys(desc.requiredLimits)) {
+				if (desc.requiredLimits[key] !== undefined) {
+					limits[key] = desc.requiredLimits[key];
+				}
+			}
 		}
 		desc.requiredLimits = limits;
 		return adapter.requestDevice(desc).then(function (device) {
@@ -117,11 +121,14 @@ function godotRequestWebGPUDevice(adapterOptions, deviceDescriptor, doublePrecis
 					device.destroy();
 				}
 			};
-			// Monitor device loss (non-blocking — just log) and drop the pagehide listener.
-			device.lost.then(function (info) {
+			const removePageHide = function () {
 				if (hasWindowEvents && typeof window.removeEventListener === 'function') {
 					window.removeEventListener('pagehide', onPageHide);
 				}
+			};
+			// Monitor device loss (non-blocking — just log) and drop the pagehide listener.
+			device.lost.then(function (info) {
+				removePageHide();
 				const reason = info.reason || 'unknown';
 				const msg = info.message || '';
 				console.error(`[Godot] WebGPU device lost (reason: ${reason}): ${msg}`); // eslint-disable-line no-console
@@ -135,18 +142,18 @@ function godotRequestWebGPUDevice(adapterOptions, deviceDescriptor, doublePrecis
 				const msg = (err && err.message) ? err.message : String(err);
 				console.error(`[Godot] WebGPU uncaptured error: ${kind}: ${msg}`); // eslint-disable-line no-console
 			});
-			const registerPageHide = function () {
-				if (hasWindowEvents) {
-					window.addEventListener('pagehide', onPageHide, { once: true });
-				}
-				return device;
-			};
+			if (hasWindowEvents) {
+				window.addEventListener('pagehide', onPageHide, { once: true });
+			}
 			if (!doublePrecision) {
-				return registerPageHide();
+				return device;
 			}
 			return Promise.resolve().then(function () {
 				return godotCheckDoublePrecision(device);
-			}).then(registerPageHide, function (err) {
+			}).then(function () {
+				return device;
+			}, function (err) {
+				removePageHide();
 				device.destroy();
 				throw err;
 			});

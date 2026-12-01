@@ -445,7 +445,7 @@
 			<param index="3" name="height" type="int" />
 			<param index="4" name="import_handle" type="int" default="0" />
 			<description>
-				2dog: Creates a 2D uncompressed color texture whose memory is shared with a host compositor via [param handle_type] (depth, stencil, and compressed formats are rejected). For import-style handle types the host passes a non-zero native share handle as [param import_handle]; for export-style types the created handle is available through [method external_texture_get_handle]. Returns an invalid RID when the driver does not support the handle type (see [method external_texture_get_supported_handle_types]). Free it with [method free_rid].
+				2dog: Creates a 2D uncompressed color texture whose memory is shared with a host compositor via [param handle_type] (depth, stencil, and compressed formats are rejected; [constant EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_IOSURFACE] on Metal supports only 8-bit RGBA/BGRA formats). For import-style handle types the host passes a non-zero native share handle as [param import_handle]; for export-style types the created handle is available through [method external_texture_get_handle]. Returns an invalid RID when the driver does not support the handle type (see [method external_texture_get_supported_handle_types]). Free it with [method free_rid].
 			</description>
 		</method>
 		<method name="external_texture_get_handle">

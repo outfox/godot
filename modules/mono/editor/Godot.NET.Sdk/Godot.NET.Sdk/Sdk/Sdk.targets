@@ -48,7 +48,7 @@
     <Error Text="The project or one of its dependencies references GodotSharp packages which is incompatible with the active Godot C# bindings. The active C# bindings is Godot .NET." Condition="$([System.String]::Copy('%(Reference.Identity)').Contains('GodotSharp.dll'))" />
   </Target>
 
-  <!-- 2dog: emit DisableRuntimeMarshallingAttribute when GodotDisableRuntimeMarshalling is enabled. -->
+  <!-- 2dog: emit DisableRuntimeMarshallingAttribute when enabled (opt out with GodotDisableRuntimeMarshalling=false). -->
   <ItemGroup Condition=" '$(GodotDisableRuntimeMarshalling)' == 'true' ">
     <AssemblyAttribute Include="System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute" />
   </ItemGroup>

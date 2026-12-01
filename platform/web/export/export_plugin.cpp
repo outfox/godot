@@ -64,6 +64,45 @@ bool EditorExportPlatformWeb::is_safe_zip_entry_path(const String &p_path) {
 	return true;
 }
 
+bool EditorExportPlatformWeb::has_csharp_project(const String &p_dir, const String &p_project_name) {
+	if (!p_project_name.is_empty() && (FileAccess::exists(p_dir.path_join(p_project_name + ".sln")) ||
+			FileAccess::exists(p_dir.path_join(p_project_name + ".slnx")) ||
+			FileAccess::exists(p_dir.path_join(p_project_name + ".csproj")))) {
+		return true;
+	}
+	Ref<DirAccess> da = DirAccess::open(p_dir);
+	if (da.is_null()) {
+		return false;
+	}
+	da->list_dir_begin();
+	for (String f = da->get_next(); !f.is_empty(); f = da->get_next()) {
+		if (da->current_is_dir()) {
+			continue;
+		}
+		if (f.ends_with(".sln") || f.ends_with(".slnx") || f.ends_with(".csproj")) {
+			da->list_dir_end();
+			return true;
+		}
+	}
+	da->list_dir_end();
+	return false;
+}
+
+Error EditorExportPlatformWeb::_check_csharp_pack_export() {
+#ifdef MODULE_MONO_ENABLED
+	// 2dog: standalone C# Web packs require --2dog-host-pack; hosted editors keep pack/zip exports available.
+	if (!EditorExport::is_host_pack() && !EditorExport::is_full_export_blocked()) {
+		String sln_dir = GLOBAL_GET("dotnet/project/solution_directory");
+		sln_dir = sln_dir.begins_with("res://") ? sln_dir : "res://" + sln_dir;
+		if (has_csharp_project(sln_dir, Path::get_csharp_project_name())) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), TTR("Exporting a Web pack for a C# project requires --2dog-host-pack (use libgodot_export_pack or pass '++ --2dog-host-pack')."));
+			return ERR_UNAVAILABLE;
+		}
+	}
+#endif
+	return OK;
+}
+
 Error EditorExportPlatformWeb::_extract_template(const String &p_template, const String &p_dir, const String &p_name, bool pwa, bool &r_webgpu) {
 	Ref<FileAccess> io_fa;
 	zlib_filefunc_def io = zipio_create_io(&io_fa);
@@ -483,7 +522,7 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
 	String sln_dir = GLOBAL_GET("dotnet/project/solution_directory");
 	sln_dir = sln_dir.begins_with("res://") ? sln_dir : "res://" + sln_dir;
 	if (!EditorExport::is_full_export_blocked() && !EditorExport::is_host_pack() &&
-			FileAccess::exists(sln_dir.path_join(Path::get_csharp_project_name() + ".sln"))) {
+			has_csharp_project(sln_dir, Path::get_csharp_project_name())) {
 		r_error += TTR("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.") + "\n";
 		return false;
 	}
@@ -553,6 +592,16 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
 	List<String> list;
 	list.push_back("html");
 	return list;
+}
+
+Error EditorExportPlatformWeb::export_pack(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+	RETURN_IF_ERROR(_check_csharp_pack_export());
+	return EditorExportPlatform::export_pack(p_preset, p_debug, p_path, p_flags);
+}
+
+Error EditorExportPlatformWeb::export_zip(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+	RETURN_IF_ERROR(_check_csharp_pack_export());
+	return EditorExportPlatform::export_zip(p_preset, p_debug, p_path, p_flags);
 }
 
 Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_notify) {
