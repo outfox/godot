@@ -108,8 +108,10 @@ func _check_direct_requests() -> void:
 		for samples in [RenderingDevice.TEXTURE_SAMPLES_1, RenderingDevice.TEXTURE_SAMPLES_2, RenderingDevice.TEXTURE_SAMPLES_4, RenderingDevice.TEXTURE_SAMPLES_8]:
 			format.samples = samples
 			var texture := rd.texture_create(format, view)
-			var supported: bool = samples == RenderingDevice.TEXTURE_SAMPLES_1 or (samples == RenderingDevice.TEXTURE_SAMPLES_4 and data_format != RenderingDevice.DATA_FORMAT_R32G32_SFLOAT)
-			_check(texture.is_valid() == supported, "Direct texture request violated the format's sample-count support")
+			# RD lowers an unsupported count to the nearest one the format supports; WebGPU has 1x and 4x.
+			var four_x: bool = samples >= RenderingDevice.TEXTURE_SAMPLES_4 and data_format != RenderingDevice.DATA_FORMAT_R32G32_SFLOAT
+			var expected: int = RenderingDevice.TEXTURE_SAMPLES_4 if four_x else RenderingDevice.TEXTURE_SAMPLES_1
+			_check(texture.is_valid() and rd.texture_get_format(texture).samples == expected, "Direct texture request was not lowered to a supported sample count")
 			if texture.is_valid():
 				rd.free_rid(texture)
 	_check_integer_storage(rd)

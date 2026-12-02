@@ -52,9 +52,9 @@ through the actual shader, layout and uniform-set paths:
 See [the driver notes](../README.md) for build and renderer selection.
 
 `native_smoke/msaa.gd` checks effective root/SubViewport sample counts, 2D HDR and
-SDR pixels, runtime MSAA switching, and rejection of unsupported direct texture
-and pipeline requests. From the outer 2dog checkout, run it against a rebuilt
-native engine with:
+SDR pixels, runtime MSAA switching, direct texture requests lowered to a supported
+sample count, and rejection of unsupported pipeline requests. From the outer 2dog
+checkout, run it against a rebuilt native engine with:
 
 ```text
 dotnet run --project tests/webgpu-smoke -- webgpu forward_plus --msaa
