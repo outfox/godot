@@ -11,7 +11,7 @@ const engineSources = `${read('../js/engine/preloader.js')}\n${read('../js/engin
 
 // Starts the bridge with the module config the engine builds, and returns the resource loader .NET receives.
 // A file entry may be a function returning the entry or a rejected promise; retries run without their 1 s delay.
-async function bridgeResourceLoader(config, files, requested) {
+async function bridgeResourceLoader(config, files, requested, Module = {}) {
 	const engine = vm.createContext({
 		Response, ReadableStream, DecompressionStream, setTimeout: (fn) => setTimeout(fn, 0), requestAnimationFrame() {},
 		fetch(url) {
@@ -39,13 +39,18 @@ async function bridgeResourceLoader(config, files, requested) {
 			getAssemblyExports: () => Promise.resolve({}),
 			getConfig: () => ({ mainAssemblyName: 'Game' }),
 			runMain() {},
-			Module: {},
+			Module,
 		}),
 	};
-	const bridge = vm.createContext({ Response, importDotnet: () => Promise.resolve({ dotnet }) });
-	vm.runInContext(bridgeSource, bridge);
+	const bridge = loadBridge({ importDotnet: () => Promise.resolve({ dotnet }) });
 	await vm.runInContext('Godot', bridge)(moduleConfig);
 	return loader;
+}
+
+function loadBridge(globals) {
+	const bridge = vm.createContext({ Response, ...globals });
+	vm.runInContext(bridgeSource, bridge);
+	return bridge;
 }
 
 const bytes = async (response) => [...new Uint8Array(await (await response).arrayBuffer())];
@@ -87,4 +92,59 @@ test('without compression or progress the bridge leaves .NET binaries to the run
 	const load = await bridgeResourceLoader({}, {}, requested);
 	assert.equal(load('assembly', 'App.wasm', '_framework/App.wasm'), null);
 	assert.deepEqual(requested, []);
+});
+
+class FakeWorker {
+	constructor() {
+		this.sent = [];
+		this.info = { isDeputy: true };
+	}
+	postMessage(message) {
+		this.sent.push(message);
+	}
+}
+
+test('a new worker receives the messages posted before it loaded, in order, then posts directly', async () => {
+	let finishLoad;
+	const Module = { PThread: { loadWasmModuleToWorker: () => new Promise((resolve) => { finishLoad = resolve; }) } };
+	await bridgeResourceLoader({}, {}, [], Module);
+	const worker = new FakeWorker();
+	const loaded = Module.PThread.loadWasmModuleToWorker(worker);
+	worker.postMessage('run');
+	worker.postMessage('second');
+	await Promise.resolve();
+	assert.deepEqual(worker.sent, []);
+	finishLoad();
+	await loaded;
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(worker.sent, ['run', 'second']);
+	assert.equal(Object.hasOwn(worker, 'postMessage'), false);
+});
+
+test('preparing the WebGPU worker again replaces its pagehide listener', async () => {
+	const pagehide = new Set();
+	const window = {
+		addEventListener: (type, fn) => type === 'pagehide' && pagehide.add(fn),
+		removeEventListener: (type, fn) => type === 'pagehide' && pagehide.delete(fn),
+	};
+	const Godot = vm.runInContext('Godot', loadBridge({ window, MessageChannel, crypto }));
+	const worker = new FakeWorker();
+	worker.addEventListener = worker.removeEventListener = () => {};
+	// The worker acknowledges the port, then the transferred canvas.
+	worker.postMessage = function (message) {
+		if (!message['godotWebGPU']) {
+			return FakeWorker.prototype.postMessage.call(this, message);
+		}
+		const port = message['godotWebGPU'];
+		port.onmessage = () => port.postMessage(true);
+		port.postMessage(true);
+	};
+	const module = { PThread: { pthreads: { 1: worker } } };
+	const canvas = { transferControlToOffscreen: () => new ArrayBuffer(4), setAttribute() {} };
+
+	await Godot.prepareWorkerWebGPU(module, canvas);
+	await Godot.prepareWorkerWebGPU(module, canvas);
+	assert.equal(pagehide.size, 1);
+	[...pagehide][0]();
+	assert.equal(JSON.stringify(worker.sent), '[{"godotWebGPUDestroy":true}]');
 });
