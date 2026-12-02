@@ -188,7 +188,8 @@ Vector<uint8_t> run_pipeline(const Vector<uint8_t> &p_bytes) {
 	using Pass = Vector<uint8_t> (*)(const Vector<uint8_t> &);
 	static const Pass passes[] = {
 		freeze_and_inline, rewrite_terminate_invocation, rewrite_float_classification,
-		flatten_binding_arrays, split_combined_samplers, convert_push_constants_to_storage_buffers, fix_depth2_images,
+		flatten_binding_arrays, split_combined_samplers, convert_push_constants_to_storage_buffers,
+		promote_function_variables, fix_depth2_images,
 		negate_position_y, strip_restrict_decoration, strip_memory_barrier, fix_nonfinite_literals,
 		normalize_storage_buffer_access, infer_readonly_storage
 	};
@@ -235,6 +236,36 @@ Vector<uint8_t> freeze_and_inline(const Vector<uint8_t> &p_bytes) {
 	std::vector<uint32_t> words;
 	const bool optimized = optimizer.Run(reinterpret_cast<const uint32_t *>(p_bytes.ptr()), p_bytes.size() / 4, &words);
 	ERR_FAIL_COND_V_MSG(!optimized, Vector<uint8_t>(), "SPIRV-Tools could not freeze specialization constants or inline shader calls.");
+	Vector<uint8_t> out;
+	out.resize(words.size() * 4);
+	memcpy(out.ptrw(), words.data(), out.size());
+	return out;
+}
+
+Vector<uint8_t> promote_function_variables(const Vector<uint8_t> &p_bytes) {
+	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+	spvtools::Optimizer optimizer(SPV_ENV_UNIVERSAL_1_6);
+	optimizer.SetMessageConsumer([](spv_message_level_t p_level, const char *, const spv_position_t &, const char *p_message) {
+		if (p_level <= SPV_MSG_ERROR) {
+			ERR_PRINT(p_message);
+		}
+	});
+	// SSA rewrite and access-chain conversion are left out: Tint turns their phis and matrix inserts into variables.
+	optimizer.RegisterPass(spvtools::CreateLocalSingleBlockLoadStoreElimPass())
+			.RegisterPass(spvtools::CreateLocalSingleStoreElimPass())
+			.RegisterPass(spvtools::CreateAggressiveDCEPass(true))
+			.RegisterPass(spvtools::CreateScalarReplacementPass(0))
+			.RegisterPass(spvtools::CreateLocalSingleBlockLoadStoreElimPass())
+			.RegisterPass(spvtools::CreateLocalSingleStoreElimPass())
+			.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
+	// Unused resources and specialization constants stay: layouts and pipelines still name them.
+	spvtools::OptimizerOptions options;
+	options.set_preserve_bindings(true);
+	options.set_preserve_spec_constants(true);
+	std::vector<uint32_t> words;
+	const bool optimized = optimizer.Run(reinterpret_cast<const uint32_t *>(p_bytes.ptr()), p_bytes.size() / 4, &words, options);
+	// Without promotion only Safari's variable limit can still reject the shader; other browsers keep it.
+	ERR_FAIL_COND_V_MSG(!optimized, p_bytes, "SPIRV-Tools could not promote function variables.");
 	Vector<uint8_t> out;
 	out.resize(words.size() * 4);
 	memcpy(out.ptrw(), words.data(), out.size());

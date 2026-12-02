@@ -200,6 +200,8 @@ console.log("\n=== Test 1: specialization constants ===");
   assertEq([...wgsl.matchAll(/\bfn\s+/g)].length, 1,
     "camera_struct: no camera helper argument boundary reaches DXC");
   assert(!wgsl.includes("ptr<function,"), "camera_struct: no struct inout arguments remain");
+  // Copies like these put Godot's scene shaders past WGSL's 8192-byte function variable limit in Safari.
+  assert(!/\bvar\s+\w+\s*:\s*Camera/.test(wgsl), "camera_struct: inlined argument copies become values");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

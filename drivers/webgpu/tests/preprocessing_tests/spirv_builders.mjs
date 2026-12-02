@@ -380,6 +380,7 @@ export function buildFragmentWithLoopSwitchExit() {
     ...encodeInst(Op.SelectionMerge, 22, 0),
     ...encodeInst(Op.Switch, 17, 21, 0, 20),
     ...encodeInst(Op.Label, 20),
+    ...encodeInst(Op.Store, 8, 13), // The output keeps the loop alive through dead-code elimination.
     ...encodeInst(Op.Branch, 25),
     ...encodeInst(Op.Label, 21),
     ...encodeInst(Op.Branch, 22),
