@@ -5019,22 +5019,29 @@ void RenderingDeviceDriverWebGPU::command_copy_buffer(CommandBufferID p_cmd_buff
 	// If the source buffer has a shadow map (CPU-side staging buffer), flush validated regions
 	// via queue.writeBuffer before recording the encoder staging->dst copy so misaligned regions
 	// never reach WebGPU and staging->dst copy ordering stays preserved relative to draws.
+	bool skipped_region = false;
 	for (uint32_t i = 0; i < p_regions.size(); i++) {
 		const BufferCopyRegion &region = p_regions[i];
 		// 2dog: WebGPU copies need 4-byte offsets; an invalid one would drop the whole command buffer.
-		ERR_CONTINUE_MSG((region.src_offset | region.dst_offset) & 3ULL,
-				vformat("WebGPU: buffer copy offsets must be multiples of 4 (src %d, dst %d); region skipped.", (int64_t)region.src_offset, (int64_t)region.dst_offset));
+		if ((region.src_offset | region.dst_offset) & 3ULL) {
+			skipped_region = true;
+			ERR_PRINT(vformat("WebGPU: buffer copy offsets must be multiples of 4 (src %d, dst %d); region skipped.", (int64_t)region.src_offset, (int64_t)region.dst_offset));
+			continue;
+		}
 		// 2dog: sizes are rounded up to 4 bytes. That is harmless in staging memory and in the padding at a buffer's
 		// end; anywhere else it would overwrite the bytes after the range, which no CPU copy could restore.
-		ERR_CONTINUE_MSG((region.size & 3ULL) && !dst->is_readback && !dst->shadow_map && region.dst_offset + region.size < dst->requested_size,
-				vformat("WebGPU: buffer copy of %d bytes at offset %d is not a multiple of 4 bytes; region skipped.", (int64_t)region.size, (int64_t)region.dst_offset));
+		if ((region.size & 3ULL) && !dst->is_readback && !dst->shadow_map && region.dst_offset + region.size < dst->requested_size) {
+			skipped_region = true;
+			ERR_PRINT(vformat("WebGPU: buffer copy of %d bytes at offset %d is not a multiple of 4 bytes; region skipped.", (int64_t)region.size, (int64_t)region.dst_offset));
+			continue;
+		}
 		uint64_t size = (region.size + 3) & ~3ULL;
 		if (src->shadow_map) {
 			wgpuQueueWriteBuffer(queue, src->handle, region.src_offset, src->shadow_map + region.src_offset, size);
 		}
 		wgpuCommandEncoderCopyBufferToBuffer(cmd->encoder, src->handle, region.src_offset, dst->handle, region.dst_offset, size);
 	}
-	if (src->shadow_map) {
+	if (src->shadow_map && !skipped_region && p_regions.size() > 0) {
 		src->map_dirty = false;
 	}
 }

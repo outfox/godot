@@ -618,25 +618,34 @@ def relativize_repo_path(path_str: str, repo_root: Path, bin_dir: Path) -> str:
 
 
 def relativize_flag_paths(flag_str: str, repo_root: Path, bin_dir: Path) -> str:
-    # Rewrite repo-local paths (including checkout paths with spaces) relative to bin/.
-    resolved_root = Path(repo_root).resolve()
-    resolved_bin = Path(bin_dir).resolve()
+    # Rewrite repo-local paths (including symlinked or spaced checkout paths) relative to bin/.
+    raw_root = Path(repo_root)
+    raw_bin = Path(bin_dir)
+    resolved_root = raw_root.resolve()
+    resolved_bin = raw_bin.resolve()
     rel_root = os.path.relpath(resolved_root, resolved_bin).replace("\\", "/")
 
-    # Match resolved_bin before resolved_root; anchor left to flag delimiters so external paths ending like the repo
-    # root (e.g. /opt/emsdk/src for repo /src) are never modified.
-    roots = [
-        (resolved_bin, ""),
-        (resolved_root, rel_root),
-    ]
+    # Match bin paths before repo root paths (both raw checkout and resolved spellings); anchor left to flag
+    # delimiters so external paths ending like the repo root (e.g. /opt/emsdk/src for repo /src) are never modified.
+    roots = list(
+        dict.fromkeys([
+            (raw_bin, ""),
+            (resolved_bin, ""),
+            (raw_root, rel_root),
+            (resolved_root, rel_root),
+        ])
+    )
     result = flag_str
     for base, rel in roots:
         variants = dict.fromkeys([str(base), base.as_posix()])
         base_alt = "(?:" + "|".join(re.escape(v) for v in variants) + ")"
+
         def _rewrite(suffix: str, rel_prefix: str = rel) -> str:
             if suffix:
                 norm_suffix = suffix.replace("\\", "/")
-                return norm_suffix.lstrip("/") if not rel_prefix else rel_prefix + norm_suffix
+                if not rel_prefix:
+                    return norm_suffix.lstrip("/") or "."
+                return rel_prefix + norm_suffix
             return "." if not rel_prefix else rel_prefix
 
         # Quoted paths may contain spaces inside the subpath; unquoted paths stop at whitespace or flag delimiters.
@@ -656,8 +665,8 @@ def add_configuration_file(env, name, opts=None, **args):
     from SCons.Node.FS import File
     from SCons.Script import Flatten
 
-    repo_root = Path(env.Dir("#").abspath).resolve()
-    bin_dir = Path(env.Dir("#bin").abspath).resolve()
+    repo_root = Path(env.Dir("#").abspath)
+    bin_dir = Path(env.Dir("#bin").abspath)
 
     libs = []
     for lib in Flatten(env["LIBS"]):

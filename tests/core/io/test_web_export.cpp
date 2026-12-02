@@ -75,69 +75,75 @@ TEST_CASE("[WebExport] Safe zip entry paths") {
 TEST_CASE("[SceneTree][Editor][WebExport] C# web pack, zip, and patch exports require --2dog-host-pack") {
 	CHECK_FALSE(EditorExport::is_host_pack());
 
-	bool created_singleton = false;
-	EditorExport *ee = EditorExport::get_singleton();
-	if (!ee) {
-		ee = memnew(EditorExport);
-		created_singleton = true;
-	}
-
-	Ref<DotNetFeatureStubPlugin> dotnet_plugin;
-	dotnet_plugin.instantiate();
-	bool plugin_registered = false;
-	struct CleanupGuard {
-		EditorExport *ee = nullptr;
-		Ref<DotNetFeatureStubPlugin> *plugin = nullptr;
-		bool *registered = nullptr;
-		bool created = false;
-		~CleanupGuard() {
-			if (ee && registered && *registered && plugin) {
-				ee->remove_export_plugin(*plugin);
-			}
-			if (created && ee) {
-				memdelete(ee);
-			}
+	const bool had_singleton = EditorExport::get_singleton() != nullptr;
+	{
+		bool created_singleton = false;
+		EditorExport *ee = EditorExport::get_singleton();
+		if (!ee) {
+			ee = memnew(EditorExport);
+			created_singleton = true;
 		}
-	} cleanup{ ee, &dotnet_plugin, &plugin_registered, created_singleton };
 
-	ee->add_export_plugin(dotnet_plugin);
-	plugin_registered = true;
+		Ref<DotNetFeatureStubPlugin> dotnet_plugin;
+		dotnet_plugin.instantiate();
+		bool plugin_registered = false;
+		struct CleanupGuard {
+			EditorExport *ee = nullptr;
+			Ref<DotNetFeatureStubPlugin> *plugin = nullptr;
+			bool *registered = nullptr;
+			bool created = false;
+			~CleanupGuard() {
+				if (ee && registered && *registered && plugin) {
+					ee->remove_export_plugin(*plugin);
+				}
+				if (created && ee) {
+					memdelete(ee);
+				}
+			}
+		} cleanup{ ee, &dotnet_plugin, &plugin_registered, created_singleton };
 
-	Ref<EditorExportPlatformWeb> web_platform;
-	web_platform.instantiate();
-	Ref<EditorExportPreset> preset = web_platform->create_preset();
+		ee->add_export_plugin(dotnet_plugin);
+		plugin_registered = true;
 
-	ERR_PRINT_OFF;
-	CHECK(web_platform->export_pack(preset, true, "unused.pck") == ERR_UNAVAILABLE);
-	CHECK(web_platform->export_zip(preset, true, "unused.zip") == ERR_UNAVAILABLE);
-	CHECK(web_platform->export_pack_patch(preset, true, "unused.pck") == ERR_UNAVAILABLE);
-	CHECK(web_platform->export_zip_patch(preset, true, "unused.zip") == ERR_UNAVAILABLE);
-	ERR_PRINT_ON;
+		Ref<EditorExportPlatformWeb> web_platform;
+		web_platform.instantiate();
+		Ref<EditorExportPreset> preset = web_platform->create_preset();
+
+		ERR_PRINT_OFF;
+		CHECK(web_platform->export_pack(preset, true, "unused.pck") == ERR_UNAVAILABLE);
+		CHECK(web_platform->export_zip(preset, true, "unused.zip") == ERR_UNAVAILABLE);
+		CHECK(web_platform->export_pack_patch(preset, true, "unused.pck") == ERR_UNAVAILABLE);
+		CHECK(web_platform->export_zip_patch(preset, true, "unused.zip") == ERR_UNAVAILABLE);
+		ERR_PRINT_ON;
 
 #ifdef MODULE_MONO_ENABLED
-	String cfg_err;
-	bool missing_templates = false;
-	CHECK_FALSE(web_platform->has_valid_export_configuration(preset, cfg_err, missing_templates, true));
-	CHECK_FALSE(missing_templates);
-	CHECK(cfg_err.contains("C# web exports"));
+		String cfg_err;
+		bool missing_templates = false;
+		CHECK_FALSE(web_platform->has_valid_export_configuration(preset, cfg_err, missing_templates, true));
+		CHECK_FALSE(missing_templates);
+		CHECK(cfg_err.contains("C# web exports"));
 #endif
 
-	// Non-C# projects must pass the C# guard on both config validation and pack/patch export entry points.
-	ee->remove_export_plugin(dotnet_plugin);
-	plugin_registered = false;
+		// Non-C# projects must pass the C# guard on both config validation and pack/patch export entry points.
+		ee->remove_export_plugin(dotnet_plugin);
+		plugin_registered = false;
 
-	String non_cs_err;
-	bool non_cs_missing = false;
-	web_platform->has_valid_export_configuration(preset, non_cs_err, non_cs_missing, true);
-	CHECK_FALSE(non_cs_err.contains("C# web exports"));
+		String non_cs_err;
+		bool non_cs_missing = false;
+		web_platform->has_valid_export_configuration(preset, non_cs_err, non_cs_missing, true);
+		CHECK_FALSE(non_cs_err.contains("C# web exports"));
 
-	const String unwritable_pack = EditorPaths::get_singleton()->get_temp_dir().path_join("nonexistent_2dog_dir/unused.pck");
-	const Vector<String> missing_patch = { "nonexistent_2dog_patch.pck" };
-	ERR_PRINT_OFF;
-	CHECK(web_platform->export_pack(preset, true, unwritable_pack) == ERR_CANT_CREATE);
-	CHECK(web_platform->export_pack_patch(preset, true, "unused.pck", missing_patch) == ERR_FILE_UNRECOGNIZED);
-	CHECK(web_platform->export_zip_patch(preset, true, "unused.zip", missing_patch) == ERR_FILE_UNRECOGNIZED);
-	ERR_PRINT_ON;
+		const String unwritable_pack = EditorPaths::get_singleton()->get_temp_dir().path_join("nonexistent_2dog_dir/unused.pck");
+		const Vector<String> missing_patch = { "nonexistent_2dog_patch.pck" };
+		ERR_PRINT_OFF;
+		CHECK(web_platform->export_pack(preset, true, unwritable_pack) == ERR_CANT_CREATE);
+		CHECK(web_platform->export_pack_patch(preset, true, "unused.pck", missing_patch) == ERR_FILE_UNRECOGNIZED);
+		CHECK(web_platform->export_zip_patch(preset, true, "unused.zip", missing_patch) == ERR_FILE_UNRECOGNIZED);
+		ERR_PRINT_ON;
+	}
+	if (!had_singleton) {
+		CHECK(EditorExport::get_singleton() == nullptr);
+	}
 }
 
 } // namespace TestWebExport

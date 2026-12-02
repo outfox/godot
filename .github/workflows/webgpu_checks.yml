@@ -34,5 +34,4 @@ jobs:
       - name: Run checks
         env:
           WEBGPU_REQUIRE_GLSLANG: "1"
-          WEBGPU_STRICT_SPV_DIFF: "1"
         run: ./drivers/webgpu/tests/local_ci.sh

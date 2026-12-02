@@ -76,6 +76,7 @@ void dawn_cache_store(size_t p_key_size, const uint8_t *p_key, size_t p_value_si
 		}
 		const bool stored = file->store_buffer(p_value, p_value_size);
 		file->flush();
+		file->close();
 		const bool ok = stored && file->get_error() == OK;
 		file.unref();
 		if (!ok) {

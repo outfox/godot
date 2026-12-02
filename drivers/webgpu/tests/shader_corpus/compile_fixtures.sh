@@ -37,6 +37,7 @@ echo ""
 count=0
 errors=0
 stale=0
+orphans=0
 
 shopt -s nullglob
 for src in "$FIXTURES_DIR"/*.vert "$FIXTURES_DIR"/*.frag "$FIXTURES_DIR"/*.comp; do
@@ -63,17 +64,28 @@ done
 if [ "$CHECK" = true ]; then
     # A .spv without a source cannot be regenerated, so it can drift unnoticed.
     for spv in "$FIXTURES_DIR"/*.spv; do
-        [ -e "$OUT_DIR/$(basename "$spv")" ] || { echo "  $(basename "$spv")  ORPHAN (no GLSL source)"; stale=$((stale + 1)); }
+        stem="${spv%.spv}"
+        if [ ! -e "$stem.vert" ] && [ ! -e "$stem.frag" ] && [ ! -e "$stem.comp" ]; then
+            echo "  $(basename "$spv")  ORPHAN (no GLSL source)"
+            orphans=$((orphans + 1))
+        fi
     done
 fi
 
 echo ""
 echo "Compiled $count shaders, $errors errors."
 
+failed=0
 if [ $errors -gt 0 ]; then
-    exit 1
+    echo "$errors GLSL shader(s) failed to compile; fix the shader source(s) above." >&2
+    failed=1
 fi
 if [ $stale -gt 0 ]; then
     echo "$stale fixture(s) differ from the GLSL sources; run compile_fixtures.sh and commit the result." >&2
-    exit 1
+    failed=1
 fi
+if [ $orphans -gt 0 ]; then
+    echo "$orphans orphan .spv fixture(s) have no matching GLSL source; remove them or add their source." >&2
+    failed=1
+fi
+exit $failed

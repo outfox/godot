@@ -69,7 +69,7 @@ TEST_CASE("[CrashHandler] Installs on default signals and preserves host-install
 		}
 	} restore_guard{ signals, saved, signal_count };
 
-	// Host owns SIGILL; SIGFPE is left at SIG_DFL.
+	// Host owns SIGILL; all other crash signals start at SIG_DFL.
 	struct sigaction host = {};
 	host.sa_handler = host_handler;
 	sigemptyset(&host.sa_mask);
@@ -78,7 +78,11 @@ TEST_CASE("[CrashHandler] Installs on default signals and preserves host-install
 	struct sigaction dfl = {};
 	dfl.sa_handler = SIG_DFL;
 	sigemptyset(&dfl.sa_mask);
-	REQUIRE(sigaction(SIGFPE, &dfl, nullptr) == 0);
+	for (int i = 0; i < signal_count; i++) {
+		if (signals[i] != SIGILL) {
+			REQUIRE(sigaction(signals[i], &dfl, nullptr) == 0);
+		}
+	}
 
 	{
 		CrashHandler handler;
@@ -88,17 +92,28 @@ TEST_CASE("[CrashHandler] Installs on default signals and preserves host-install
 		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
 		CHECK(current.sa_handler == host_handler);
 
-		REQUIRE(sigaction(SIGFPE, nullptr, &current) == 0);
-		CHECK(current.sa_handler != SIG_DFL);
-		CHECK(current.sa_handler != host_handler);
+		for (int i = 0; i < signal_count; i++) {
+			if (signals[i] == SIGILL) {
+				continue;
+			}
+			REQUIRE(sigaction(signals[i], nullptr, &current) == 0);
+			CHECK_FALSE(current.sa_flags & SA_SIGINFO);
+			CHECK(current.sa_handler != SIG_DFL);
+			CHECK(current.sa_handler != host_handler);
+		}
 
 		handler.disable();
 
 		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
 		CHECK(current.sa_handler == host_handler);
 
-		REQUIRE(sigaction(SIGFPE, nullptr, &current) == 0);
-		CHECK(current.sa_handler == SIG_DFL);
+		for (int i = 0; i < signal_count; i++) {
+			if (signals[i] == SIGILL) {
+				continue;
+			}
+			REQUIRE(sigaction(signals[i], nullptr, &current) == 0);
+			CHECK(current.sa_handler == SIG_DFL);
+		}
 	}
 }
 

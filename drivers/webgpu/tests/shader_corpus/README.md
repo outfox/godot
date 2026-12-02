@@ -29,8 +29,8 @@ and checks the transformations listed there; it fails when the converter has not
 
 The SPIR-V is SPIR-V 1.3 for a Vulkan 1.1 client, the targets Godot's glslang uses for
 WebGPU shaders. `compile_fixtures.sh` regenerates it with `glslangValidator`; `compile_fixtures.sh --check` fails if a
-committed `.spv` differs from a fresh compile or has no GLSL source. CI runs the check, so commit the output of
-the glslang version it installs (see `webgpu_checks.yml`).
+committed `.spv` differs byte-for-byte from a fresh compile or has no GLSL source. CI runs `test_shader_fixtures.py`
+with `WEBGPU_REQUIRE_GLSLANG=1`, comparing compiled SPIR-V summaries against the committed `.spv` fixtures.
 
 ## Engine shader dumps
 

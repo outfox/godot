@@ -10,6 +10,45 @@ const engineSource = readFileSync(new URL('../js/engine/engine.js', import.meta.
 const featuresSource = readFileSync(new URL('../js/engine/features.js', import.meta.url), 'utf8');
 const preloaderSource = readFileSync(new URL('../js/engine/preloader.js', import.meta.url), 'utf8');
 
+function makeDotnetMock({ onResourceLoader, download, module } = {}) {
+	return {
+		withModuleConfig() {
+			return this;
+		},
+		withConfig() {
+			return this;
+		},
+		withResourceLoader(fn) {
+			onResourceLoader?.(fn);
+			return this;
+		},
+		download: download ?? (() => Promise.resolve()),
+		create: () => Promise.resolve({
+			setModuleImports() {},
+			getAssemblyExports: () => Promise.resolve({}),
+			getConfig: () => ({ mainAssemblyName: 'Game' }),
+			runMain() {},
+			Module: module ?? {},
+		}),
+	};
+}
+
+function makeFetchContext(files, requested = [], extraGlobals = {}) {
+	return vm.createContext({
+		Response,
+		ReadableStream,
+		DecompressionStream,
+		setTimeout,
+		requestAnimationFrame() {},
+		fetch(url) {
+			requested.push(url);
+			const [body, headers] = [files[url]].flat();
+			return Promise.resolve(body ? new Response(body, { headers }) : new Response(null, { status: 404 }));
+		},
+		...extraGlobals,
+	});
+}
+
 function loadBridge(dotnetModule, windowObj = undefined, extraGlobals = {}) {
 	// Replace dynamic import('./_framework/dotnet.js') with injected mock for isolated Node testing.
 	const patched = bridgeSource.replace(
@@ -30,26 +69,11 @@ function loadBridge(dotnetModule, windowObj = undefined, extraGlobals = {}) {
 
 test('mono_bridge delegates binary resources to godotLoadResource and avoids double-inflation', async () => {
 	let capturedLoader = null;
-	const dotnetMock = {
-		withModuleConfig() {
-			return this;
-		},
-		withConfig() {
-			return this;
-		},
-		withResourceLoader(fn) {
+	const dotnetMock = makeDotnetMock({
+		onResourceLoader(fn) {
 			capturedLoader = fn;
-			return this;
 		},
-		download: () => Promise.resolve(),
-		create: () => Promise.resolve({
-			setModuleImports() {},
-			getAssemblyExports: () => Promise.resolve({}),
-			getConfig: () => ({ mainAssemblyName: 'Game' }),
-			runMain() {},
-			Module: {},
-		}),
-	};
+	});
 
 	const requested = [];
 	const files = {
@@ -58,14 +82,7 @@ test('mono_bridge delegates binary resources to godotLoadResource and avoids dou
 		'_framework/Fallback.wasm.gz': ['<html>spa</html>', { 'Content-Type': 'text/html; charset=utf-8' }],
 		'_framework/Fallback.wasm': Uint8Array.of(6, 7),
 	};
-	const pCtx = vm.createContext({
-		Response, ReadableStream, DecompressionStream, setTimeout, requestAnimationFrame() {},
-		fetch(url) {
-			requested.push(url);
-			const [body, headers] = [files[url]].flat();
-			return Promise.resolve(body ? new Response(body, { headers }) : new Response(null, { status: 404 }));
-		},
-	});
+	const pCtx = makeFetchContext(files, requested);
 	vm.runInContext(`${preloaderSource}\nthis.preloader = new Preloader();`, pCtx);
 
 	let bytes = 0;
@@ -102,25 +119,7 @@ test('mono_bridge drops postMessage wrapper after worker loads while preserving 
 			resolveLoad = resolve;
 		}),
 	};
-	const dotnetMock = {
-		withModuleConfig() {
-			return this;
-		},
-		withConfig() {
-			return this;
-		},
-		withResourceLoader() {
-			return this;
-		},
-		download: () => Promise.resolve(),
-		create: () => Promise.resolve({
-			setModuleImports() {},
-			getAssemblyExports: () => Promise.resolve({}),
-			getConfig: () => ({ mainAssemblyName: 'Game' }),
-			runMain() {},
-			Module: { PThread: pthreads },
-		}),
-	};
+	const dotnetMock = makeDotnetMock({ module: { PThread: pthreads } });
 
 	const Godot = loadBridge(dotnetMock);
 	await Godot({ locateFile: (p) => p, getPreloadedWasm: () => null });
@@ -250,16 +249,9 @@ test('Engine.init wires precompressedSuffix and onDotnetProgress through mono_br
 	};
 
 	const progressUpdates = [];
-	const dotnetMock = {
-		withModuleConfig() {
-			return this;
-		},
-		withConfig() {
-			return this;
-		},
-		withResourceLoader(fn) {
+	const dotnetMock = makeDotnetMock({
+		onResourceLoader(fn) {
 			capturedLoader = fn;
-			return this;
 		},
 		async download() {
 			const preloaded = await capturedLoader('dotnetwasm', 'dotnet.native.wasm', '_framework/dotnet.native.wasm');
@@ -276,14 +268,8 @@ test('Engine.init wires precompressedSuffix and onDotnetProgress through mono_br
 
 			assert.equal(capturedLoader('js-module-runtime', 'dotnet.runtime.js', '_framework/dotnet.runtime.js'), null);
 		},
-		create: () => Promise.resolve({
-			setModuleImports() {},
-			getAssemblyExports: () => Promise.resolve({}),
-			getConfig: () => ({ mainAssemblyName: 'Game' }),
-			runMain() {},
-			Module: { initFS: () => Promise.resolve() },
-		}),
-	};
+		module: { initFS: () => Promise.resolve() },
+	});
 
 	const patchedBridge = bridgeSource.replace(
 		"await import('./_framework/dotnet.js')",
@@ -294,21 +280,11 @@ test('Engine.init wires precompressedSuffix and onDotnetProgress through mono_br
 		.replace('___GODOT_WEBGPU_UNAVAILABLE_REASON___', "''")
 		.replace('___GODOT_DOUBLE_PRECISION___', 'false');
 	const windowObj = {};
-	const context = vm.createContext({
-		Response,
-		ReadableStream,
-		DecompressionStream,
+	const context = makeFetchContext(files, requested, {
 		MessageChannel,
 		crypto,
-		setTimeout,
-		requestAnimationFrame() {},
 		window: windowObj,
 		__mockImportDotnet: () => Promise.resolve({ dotnet: dotnetMock }),
-		fetch(url) {
-			requested.push(url);
-			const [body, headers] = [files[url]].flat();
-			return Promise.resolve(body ? new Response(body, { headers }) : new Response(null, { status: 404 }));
-		},
 	});
 	vm.runInContext(`${configSource}\n${featuresSource}\n${preloaderSource}\n${patchedBridge}\n${patchedEngine}`, context);
 
@@ -345,6 +321,8 @@ test('setjmp_stub stores and matches Emscripten 6 jmp_buf_impl records on wasm32
 	});
 	vm.runInContext(setjmpSource, ctx);
 	assert.ok(lib);
+	assert.equal(lib.__wasm_setjmp__sig, 'vpip');
+	assert.equal(lib.__wasm_setjmp_test__sig, 'ipp');
 
 	// Use an invocation id with the high bit set to exercise unsigned 32-bit comparison.
 	lib.__wasm_setjmp(16, 7, 0x80000010);

@@ -7,7 +7,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import methods
+import methods  # noqa: E402
 
 
 class ConfigPathRelativizeTests(unittest.TestCase):
@@ -58,26 +58,22 @@ class ConfigPathRelativizeTests(unittest.TestCase):
         externs = self.repo / "platform" / "web" / "js" / "externs.js"
         ext_lib = self.outside / "custom" / "ext.js"
 
-        flags = " ".join(
-            [
-                "-O2",
-                "idbfs.js",
-                f"--use-port={port}",
-                f"--closure-args=--externs={externs}",
-                f"-ffile-prefix-map={self.repo}=.",
-                f"--js-library={ext_lib}",
-            ]
-        )
-        expected = " ".join(
-            [
-                "-O2",
-                "idbfs.js",
-                "--use-port=../thirdparty/emdawnwebgpu/port.py",
-                "--closure-args=--externs=../platform/web/js/externs.js",
-                "-ffile-prefix-map=..=.",
-                f"--js-library={ext_lib}",
-            ]
-        )
+        flags = " ".join([
+            "-O2",
+            "idbfs.js",
+            f"--use-port={port}",
+            f"--closure-args=--externs={externs}",
+            f"-ffile-prefix-map={self.repo}=.",
+            f"--js-library={ext_lib}",
+        ])
+        expected = " ".join([
+            "-O2",
+            "idbfs.js",
+            "--use-port=../thirdparty/emdawnwebgpu/port.py",
+            "--closure-args=--externs=../platform/web/js/externs.js",
+            "-ffile-prefix-map=..=.",
+            f"--js-library={ext_lib}",
+        ])
         self.assertEqual(methods.relativize_flag_paths(flags, self.repo, self.bin_dir), expected)
 
     def test_relativize_flag_paths_with_spaces_in_checkout_dir(self):
@@ -90,11 +86,10 @@ class ConfigPathRelativizeTests(unittest.TestCase):
         sibling = self.repo.parent / "my godot repo-other" / "lib.js"
 
         flags = (
-            f'--use-port={port} -ffile-prefix-map={spaced_repo}=. '
-            f'"{spaced_sub}" "{bin_file}" --js-library={sibling}'
+            f'--use-port={port} -ffile-prefix-map={spaced_repo}=. "{spaced_sub}" "{bin_file}" --js-library={sibling}'
         )
         expected = (
-            f'--use-port=../thirdparty/emdawnwebgpu/port.py -ffile-prefix-map=..=. '
+            f"--use-port=../thirdparty/emdawnwebgpu/port.py -ffile-prefix-map=..=. "
             f'"../sub dir/lib.js" "godot.wasm" --js-library={sibling}'
         )
         self.assertEqual(methods.relativize_flag_paths(flags, spaced_repo, spaced_bin), expected)
@@ -108,6 +103,26 @@ class ConfigPathRelativizeTests(unittest.TestCase):
         flags = f"--js-library={external}/lib.js --use-port={repo_posix}/thirdparty/port.py -I{repo_posix}/include"
         expected = f"--js-library={external}/lib.js --use-port=../thirdparty/port.py -I../include"
         self.assertEqual(methods.relativize_flag_paths(flags, repo, bin_dir), expected)
+
+    def test_bin_dir_trailing_slash_rewrites_to_dot(self):
+        flags = f'-I{self.bin_dir}/ -L{self.bin_dir} "{self.bin_dir}/" -I{self.bin_dir}/sub/'
+        expected = '-I. -L. "." -Isub/'
+        self.assertEqual(methods.relativize_flag_paths(flags, self.repo, self.bin_dir), expected)
+
+    def test_symlinked_checkout_path_is_relativized(self):
+        link_repo = self.repo.parent / "godot-link"
+        try:
+            link_repo.symlink_to(self.repo, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"symlink creation unavailable: {exc}")
+        link_bin = link_repo / "bin"
+        flags = f"-ffile-prefix-map={link_repo}=. -I{link_bin}/ --use-port={link_repo}/thirdparty/port.py"
+        expected = "-ffile-prefix-map=..=. -I. --use-port=../thirdparty/port.py"
+        self.assertEqual(methods.relativize_flag_paths(flags, link_repo, link_bin), expected)
+        self.assertEqual(
+            methods.relativize_repo_path(str(link_repo / "thirdparty" / "port.py"), link_repo, link_bin),
+            "../thirdparty/port.py",
+        )
 
 
 if __name__ == "__main__":

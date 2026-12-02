@@ -46,6 +46,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 
+#include <climits>
+
 // 2dog: mirrors app_delegate_service.mm and main_ios.mm for a process whose UIApplication delegate is not Godot's.
 
 static OS_IOS *os = nullptr;
@@ -180,6 +182,18 @@ int libgodot_ios_create(int p_argc, char *p_argv[], GDExtensionInitializationFun
 		ERR_FAIL_NULL_V_MSG(p_argv[i], (int)ERR_INVALID_PARAMETER, "Invalid command-line arguments.");
 	}
 
+	// Info.plist's godot_cmdline entries are appended, as the app template does.
+	NSArray *plist_args = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"godot_cmdline"];
+	const NSUInteger plist_count = [plist_args isKindOfClass:[NSArray class]] ? [plist_args count] : 0;
+	if (p_argc > INT_MAX - 1 || plist_count > (NSUInteger)(INT_MAX - 1 - p_argc)) {
+		return (int)ERR_INVALID_PARAMETER;
+	}
+	Vector<char *> fargv;
+	const Error resize_err = fargv.resize(p_argc + (int)plist_count + 1);
+	if (resize_err != OK) {
+		return (int)resize_err;
+	}
+
 	CoreGlobals::global_init_func_libgodot = p_init_func;
 	CoreGlobals::engine_reinit_enabled = true;
 	CoreGlobals::libgodot_host_instance = true;
@@ -187,11 +201,7 @@ int libgodot_ios_create(int p_argc, char *p_argv[], GDExtensionInitializationFun
 	os = new OS_IOS();
 	os->set_libgodot_callbacks(on_main_loop_started, on_quit_requested, nullptr);
 
-	// Info.plist's godot_cmdline entries are appended, as the app template does.
-	NSArray *plist_args = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"godot_cmdline"];
-	Vector<char *> fargv;
-	fargv.resize(p_argc + (int)[plist_args count] + 1);
-	int argc = process_args(p_argc, p_argv, fargv.ptrw(), fargv.size());
+	int argc = process_args(p_argc, p_argv, fargv.ptrw(), (int)fargv.size());
 
 	godot_init_profiler();
 

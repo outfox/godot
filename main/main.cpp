@@ -5205,7 +5205,7 @@ static void _flush_agile_input(bool p_poll) {
 }
 
 bool GpuFramePacing::begin_frame(bool p_automatic) {
-#ifdef RD_ENABLED // 2dog: builds without WebGPU have no RenderingDevice to link against.
+#ifdef RD_ENABLED // 2dog: builds without RenderingDevice support cannot link these calls.
 	// 2dog: avoid re-rendering and flooding the GPU queue while async pipelines finish compiling.
 	if (waiting_for_pipelines) {
 		RD *rd = RD::get_singleton();
