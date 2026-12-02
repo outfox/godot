@@ -13,6 +13,32 @@ namespace Godot.SourceGenerators.Tests;
 
 public class PluginLoadContextTests
 {
+    [Fact]
+    public void ReusesThePluginAssemblyPreloadedByTheHost()
+    {
+        // The test host already runs GodotPlugins, like a 2dog host that preloaded its game assembly.
+        var hostAssembly = typeof(PluginLoadContext).Assembly;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string plugin = Path.Combine(directory.FullName, "GodotPlugins.dll");
+            File.Copy(hostAssembly.Location, plugin);
+            var loader = new PluginLoadContext(plugin, Array.Empty<string>(), AssemblyLoadContext.Default, true);
+            try
+            {
+                Assert.Same(hostAssembly, loader.LoadFromAssemblyName(new AssemblyName("GodotPlugins")));
+            }
+            finally
+            {
+                loader.Unload();
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -13,6 +13,7 @@ namespace GodotPlugins
         private readonly AssemblyDependencyResolver? _resolver;
         private readonly ICollection<string> _sharedAssemblies;
         private readonly AssemblyLoadContext _mainLoadContext;
+        private readonly string _pluginAssemblyName;
 
         public string? AssemblyLoadedPath { get; private set; }
 
@@ -30,6 +31,7 @@ namespace GodotPlugins
             _resolver = resolver;
             _sharedAssemblies = sharedAssemblies;
             _mainLoadContext = mainLoadContext;
+            _pluginAssemblyName = Path.GetFileNameWithoutExtension(pluginPath);
 
             if (string.IsNullOrEmpty(AppContext.BaseDirectory))
             {
@@ -61,13 +63,17 @@ namespace GodotPlugins
             if (assemblyName.Name == null)
                 return null;
 
+            Assembly? hostAssembly = AssemblyLoadContext.Default.Assemblies
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
+
             // Without a disk resolver, dependencies are bundled with the host and shared by name.
             if (_resolver == null)
-            {
-                return AssemblyLoadContext.Default.Assemblies
-                    .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))
-                    ?? _mainLoadContext.LoadFromAssemblyName(assemblyName);
-            }
+                return hostAssembly ?? _mainLoadContext.LoadFromAssemblyName(assemblyName);
+
+            // 2dog: a host that preloaded the game (AssemblyPreloader) keeps one copy of its types. Other
+            // dependencies stay isolated, so a plugin keeps its own version of them.
+            if (hostAssembly != null && string.Equals(assemblyName.Name, _pluginAssemblyName, StringComparison.OrdinalIgnoreCase))
+                return hostAssembly;
 
             if (_sharedAssemblies.Contains(assemblyName.Name))
                 return _mainLoadContext.LoadFromAssemblyName(assemblyName);
