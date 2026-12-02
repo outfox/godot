@@ -49,6 +49,9 @@ through the actual shader, layout and uniform-set paths:
 <godot> --rendering-driver webgpu --path drivers/webgpu/tests/native_smoke --script res://binding_arrays.gd
 ```
 
+`scaled_aa.gd` checks FXAA and SMAA with 3D scaling; run it with `--rendering-method mobile` too, whose
+RGB10A2 intermediates cannot be WebGPU storage textures.
+
 See [the driver notes](../README.md) for build and renderer selection.
 
 `native_smoke/msaa.gd` checks effective root/SubViewport sample counts, 2D HDR and
