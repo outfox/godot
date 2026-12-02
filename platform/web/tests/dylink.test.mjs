@@ -179,6 +179,15 @@ test('a needed file name matching libraries in other directories is rejected as 
 	assert.equal(rt.open('res://app.wasm', importer(['base.wasm'])), 0);
 	assert.match(rt.error(), /needs 'base.wasm', which is ambiguous: res:\/\/a\/base.wasm, res:\/\/b\/base.wasm/);
 	assert.equal(rt.open('res://c/app.wasm', importer(['res://b/base.wasm'])), 3);
+	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(3, 'g') - 100](), 2);
+});
+
+test('a library opened without a directory does not shadow the dependent directory', () => {
+	const rt = runtime();
+	rt.open('base.wasm', sideModule({ value: 1 }));
+	rt.open('res://d/base.wasm', sideModule({ value: 2 }));
+	assert.equal(rt.open('res://d/app.wasm', importer(['base.wasm'])), 3);
+	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(3, 'g') - 100](), 2);
 });
 
 test('a needed file name with a single match in another directory still resolves', () => {
