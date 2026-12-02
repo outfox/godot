@@ -407,7 +407,13 @@ static void reset_command_line_state() {
 	profile_gpu = false;
 }
 
+void finalize_display();
+
 void Main::cleanup_setup_phase() {
+	// 2dog: setup() creates the accessibility server and a failed start() leaves the display and rendering servers.
+	CoreGlobals::print_ready = false;
+	finalize_display();
+
 	EngineDebugger::deinitialize();
 
 #ifdef TOOLS_ENABLED
@@ -1964,13 +1970,20 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 #if defined(OVERRIDE_PATH_ENABLED)
 			if (N) {
 				String p = N->get();
-				if (OS::get_singleton()->set_cwd(p) != OK) {
+				Error cwd_error = OS::get_singleton()->set_cwd(p);
+#ifdef UNIX_ENABLED
+				if (cwd_error != OK && p.is_absolute_path()) {
+					cwd_error = OS::get_singleton()->set_cwd(p.simplify_path());
+				}
+#endif
+				if (cwd_error != OK) {
 					OS::get_singleton()->print("Invalid project path specified: \"%s\", aborting.\n", p.utf8().get_data());
 					goto error;
 				}
 				// 2dog: record project paths explicitly; process CWD changes can race other engine instances.
 #ifdef UNIX_ENABLED
-				// simplify_path() would collapse "link/.." lexically, past the symlink; the OS resolves it as chdir did.
+				// The raw path is kept: simplify_path() would fold "link/.." textually, past the symlink.
+				// ProjectSettings canonicalizes it with realpath().
 				project_path = p.is_absolute_path() ? p : OS::get_singleton()->get_cwd();
 #else
 				String resolved = p.simplify_path();

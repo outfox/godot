@@ -16,6 +16,9 @@ class SampleProbe extends CompositorEffect:
 		samples = buffers.get_texture_samples()
 
 
+var failed := false
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
@@ -88,8 +91,9 @@ func _run() -> void:
 			_check(image.get_pixel(32, 32).b > 0.8, "MSAA lost the blue 2D target")
 	canvas.free()
 	viewport.free()
-	print("NATIVE_WEBGPU_MSAA_PASSED")
-	quit()
+	if not failed:
+		print("NATIVE_WEBGPU_MSAA_PASSED")
+		quit()
 
 
 func _check_direct_requests() -> void:
@@ -104,9 +108,13 @@ func _check_direct_requests() -> void:
 		for samples in [RenderingDevice.TEXTURE_SAMPLES_1, RenderingDevice.TEXTURE_SAMPLES_2, RenderingDevice.TEXTURE_SAMPLES_4, RenderingDevice.TEXTURE_SAMPLES_8]:
 			format.samples = samples
 			var texture := rd.texture_create(format, view)
-			var supported: bool = samples == RenderingDevice.TEXTURE_SAMPLES_1 or (samples == RenderingDevice.TEXTURE_SAMPLES_4 and data_format != RenderingDevice.DATA_FORMAT_R32G32_SFLOAT)
-			_check(texture.is_valid() == supported, "Direct texture request violated the format's sample-count support")
+			var expected := RenderingDevice.TEXTURE_SAMPLES_1
+			if samples >= RenderingDevice.TEXTURE_SAMPLES_4 and data_format != RenderingDevice.DATA_FORMAT_R32G32_SFLOAT:
+				expected = RenderingDevice.TEXTURE_SAMPLES_4
+			_check(rd.texture_get_nearest_supported_samples(format) == expected, "Wrong nearest sample count for data_format %d, samples %d" % [data_format, samples])
+			_check(texture.is_valid(), "Direct texture request failed for data_format %d, samples %d" % [data_format, samples])
 			if texture.is_valid():
+				_check(rd.texture_get_format(texture).samples == expected, "Allocated texture has the wrong sample count for data_format %d, samples %d" % [data_format, samples])
 				rd.free_rid(texture)
 	_check_integer_storage(rd)
 	_check_pipeline_requests(rd)
@@ -176,5 +184,6 @@ func _check_pipeline_requests(rd: RenderingDevice) -> void:
 
 func _check(condition: bool, message: String) -> void:
 	if not condition:
+		failed = true
 		push_error(message)
 		quit(1)

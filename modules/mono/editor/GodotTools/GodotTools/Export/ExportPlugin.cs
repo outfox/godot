@@ -24,7 +24,7 @@ namespace GodotTools.Export
 
         private static bool ProjectContainsDotNet()
         {
-            return File.Exists(GodotSharpDirs.ProjectSlnPath);
+            return File.Exists(GodotSharpDirs.ProjectCsProjPath) || File.Exists(GodotSharpDirs.ProjectSlnPath);
         }
 
         public override string[] _GetExportFeatures(EditorExportPlatform platform, bool debug)
@@ -131,9 +131,9 @@ namespace GodotTools.Export
 
             if (!ProjectContainsDotNet())
             {
-                GetExportPlatform().AddMessage(EditorExportPlatform.ExportMessageType.Error, "Export .NET Project", $"This project contains C# files but no solution file was found at the following path: {GodotSharpDirs.ProjectSlnPath}\n" +
-                    "A solution file is required for projects with C# files. Please ensure that the solution file exists in the specified location and try again.");
-                throw new InvalidOperationException($"{path} is a C# file but no solution file exists.");
+                GetExportPlatform().AddMessage(EditorExportPlatform.ExportMessageType.Error, "Export .NET Project", $"This project contains C# files but no project file was found at the following paths: {GodotSharpDirs.ProjectCsProjPath}, {GodotSharpDirs.ProjectSlnPath}\n" +
+                    "A project file (.csproj) or solution file (.sln) is required for projects with C# files. Please ensure that one exists in the specified location and try again.");
+                throw new InvalidOperationException($"{path} is a C# file but no project or solution file exists.");
             }
 
             // TODO: What if the source file is not part of the game's C# project?
@@ -231,7 +231,7 @@ namespace GodotTools.Export
         private void _ExportBeginImpl(string[] features, bool isDebug, string path, long flags)
         {
             _ = flags; // Unused.
-            if (Godot.OS.GetCmdlineUserArgs().Contains("--2dog-host-pack") &&
+            if (Internal.IsHostPack() &&
                 System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DIR") is string directory)
                 PackShaderBakes(features, path, directory);
 
@@ -246,7 +246,7 @@ namespace GodotTools.Export
             // 2dog: libgodot hosts publish the assemblies and runtime themselves, for host pack exports
             // (libgodot_export_pack, or an editor given '++ --2dog-host-pack') and for editors inside a host alike.
             // Pack-only web exports have nothing to publish into.
-            if (Internal.IsLibGodotHostInstance() || Godot.OS.GetCmdlineUserArgs().Contains("--2dog-host-pack")
+            if (Internal.IsLibGodotHostInstance() || Internal.IsHostPack()
                 || (platform == OS.Platforms.Web && !path.EndsWith(".html", StringComparison.OrdinalIgnoreCase)))
             {
                 return;

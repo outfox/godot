@@ -845,7 +845,13 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 		current_dir = simplified;
 #ifdef UNIX_ENABLED
 		// 2dog: canonicalize like upstream's getcwd() so symlinked paths (e.g. macOS /tmp) still localize.
-		if (char *real_path = ::realpath(simplified.utf8().get_data(), nullptr)) {
+		// The raw path goes first: simplify_path() would fold "link/.." textually, skipping the symlink target.
+		// Fall back to the simplified one when the raw path has a missing component that simplifying folds away.
+		char *real_path = ::realpath(p_path.utf8().get_data(), nullptr);
+		if (!real_path) {
+			real_path = ::realpath(simplified.utf8().get_data(), nullptr);
+		}
+		if (real_path) {
 			current_dir = String::utf8(real_path);
 			::free(real_path);
 		}

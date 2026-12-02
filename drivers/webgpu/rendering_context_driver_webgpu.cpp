@@ -102,7 +102,7 @@ Error RenderingContextDriverWebGPU::initialize() {
 		if (!d) {
 			return 0;
 		}
-		return WebGPU["importJsDevice"](d, $0);
+		return WebGPU.importJsDevice(d, $0);
 	}, instance);
 	ERR_FAIL_COND_V_MSG(device == nullptr, ERR_CANT_CREATE, "WebGPU: Failed to get pre-initialized device. Ensure JS shell calls navigator.gpu.requestDevice() before WASM.");
 
@@ -122,7 +122,7 @@ Error RenderingContextDriverWebGPU::initialize() {
 	device_info.name = String::utf8(adapter_name);
 	free(adapter_name);
 	device_info.vendor = EM_ASM_INT({
-		var vendor = (Module['preinitializedWebGPUDevice']['godotAdapterInfo'] || {}).vendor || '';
+		var vendor = (Module['preinitializedWebGPUDevice']['godotAdapterInfo'] || {}).vendor || "";
 		vendor = vendor.toLowerCase();
 		if (vendor.includes('nvidia')) return 0x10de;
 		if (vendor.includes('amd') || vendor.startsWith('ati')) return 0x1002;

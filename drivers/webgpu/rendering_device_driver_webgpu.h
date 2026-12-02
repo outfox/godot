@@ -205,11 +205,6 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 #endif
 	WGPUTextureFormat _data_format_to_wgpu(DataFormat p_format) const;
 	DataFormat _wgpu_to_data_format(WGPUTextureFormat p_format) const;
-	// Promotes R8/RG8/R16/RG16 formats to their 32-bit equivalents when a texture
-	// or render target needs STORAGE usage (base WebGPU does not support those as
-	// storage texel formats). With texture-formats-tier1, these formats are valid
-	// storage formats natively and promotion is skipped.
-	WGPUTextureFormat _promote_storage_format(WGPUTextureFormat p_format) const;
 	WGPUBufferUsage _buffer_usage_to_wgpu(BitField<BufferUsageBits> p_usage) const;
 	WGPUTextureUsage _texture_usage_to_wgpu(BitField<TextureUsageBits> p_usage) const;
 	WGPUTextureDimension _texture_type_to_dimension(TextureType p_type) const;
@@ -218,6 +213,7 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 	void _flush_push_constants(WGCommandBuffer *p_cmd_buf, WGShader *p_shader);
 	void _restart_pass_after_push_constant_page(WGCommandBuffer *p_cmd_buf, bool p_compute);
 	void _rebind_render_state(WGCommandBuffer *p_cmd_buf);
+	void _begin_subpass_load_pass(WGCommandBuffer *p_cmd_buf);
 
 	// Region clears, as in the Metal driver: WebGPU's loadOp=Clear always covers the whole attachment,
 	// so partial clears draw a viewported triangle that writes the clear values (colors arrive through
@@ -250,7 +246,7 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 #ifdef WEB_ENABLED
 	// Browser compilers handle async pipeline creation off the render path, so deferred render pipelines are
 	// requested asynchronously in a bounded window and adopted directly on first bind.
-	LocalVector<WGPipelineWrapper *> prewarm_queue;
+	SelfList<WGPipelineWrapper>::List prewarm_queue;
 	WGPrewarm *prewarm_request = nullptr; // Set while _create_deferred_pipeline issues async creations.
 	static void _prewarm_render_arrived(WGPUCreatePipelineAsyncStatus p_status, WGPURenderPipeline p_pipeline, WGPUStringView p_message, void *p_userdata1, void *p_userdata2);
 	void _queue_prewarm(WGPipelineWrapper *p_pw);
@@ -312,8 +308,10 @@ public:
 	/// WebGPU: initiate async buffer map so it completes by next frame.
 	virtual void buffer_initiate_async_map(BufferID p_buffer) override final;
 	virtual bool buffer_is_readable(BufferID p_buffer) override final;
+	virtual bool texture_supports_full_readback(TextureID p_texture) override final;
 	virtual uint32_t texture_get_gpu_pixel_size(TextureID p_texture) override final;
-	virtual void texture_readback_convert(TextureID p_texture,
+	virtual DataFormat texture_get_gpu_format(TextureID p_texture) override final;
+	virtual void texture_readback_convert(DataFormat p_src_format, DataFormat p_dst_format,
 			const uint8_t *p_src, uint32_t p_src_pitch,
 			uint8_t *p_dst, uint32_t p_dst_pitch,
 			uint32_t p_width, uint32_t p_height) override final;
@@ -333,11 +331,16 @@ public:
 		bool map_complete = false; ///< Set by async map callback.
 		bool map_pending = false; ///< True while mapAsync is in flight (not yet completed).
 		bool has_data = false; ///< True after first successful readback.
-		bool cancelled = false; ///< Source freed while map pending; callback will clean up.
+		bool cancelled = false; ///< Entry released while its map is pending. The callback will clean up.
+		bool callback_pending = false; ///< mapAsync callback not delivered yet; it still holds this entry.
 	};
 	HashMap<uint64_t, ReadbackEntry *> _readback_cache; ///< Keyed by source texture pointer and layer.
+	/// Block size and bytes per block of the aspect copied out of a texture (GPU format).
+	void _readback_block(const WGTexture *p_tex, uint32_t &r_block_w, uint32_t &r_block_h, uint32_t &r_block_bytes) const;
 	/// Async map callback — copies GPU data to shadow buffer.
 	static void _readback_map_cb(WGPUMapAsyncStatus p_status, WGPUStringView p_message, void *p_userdata1, void *p_userdata2);
+	/// Frees the entry, or hands it to the map callback when that has not fired yet.
+	void _readback_release(ReadbackEntry *p_entry);
 
 	// -----------------------------------------------------------------------
 	// TEXTURES

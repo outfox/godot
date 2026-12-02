@@ -13,18 +13,25 @@ namespace GodotPlugins
         private readonly AssemblyDependencyResolver? _resolver;
         private readonly ICollection<string> _sharedAssemblies;
         private readonly AssemblyLoadContext _mainLoadContext;
+        private readonly string _pluginAssemblyName;
 
         public string? AssemblyLoadedPath { get; private set; }
 
         public PluginLoadContext(string pluginPath, ICollection<string> sharedAssemblies,
             AssemblyLoadContext mainLoadContext, bool isCollectible)
+            : this(pluginPath, sharedAssemblies, mainLoadContext, isCollectible,
+                OperatingSystem.IsAndroid() ? null : new AssemblyDependencyResolver(pluginPath))
+        {
+        }
+
+        internal PluginLoadContext(string pluginPath, ICollection<string> sharedAssemblies,
+            AssemblyLoadContext mainLoadContext, bool isCollectible, AssemblyDependencyResolver? resolver)
             : base(isCollectible)
         {
-            // Android's runtime resolves the APK's managed bundle and does not
-            // support AssemblyDependencyResolver. Reuse the host load context.
-            _resolver = OperatingSystem.IsAndroid() ? null : new AssemblyDependencyResolver(pluginPath);
+            _resolver = resolver;
             _sharedAssemblies = sharedAssemblies;
             _mainLoadContext = mainLoadContext;
+            _pluginAssemblyName = Path.GetFileNameWithoutExtension(pluginPath);
 
             if (string.IsNullOrEmpty(AppContext.BaseDirectory))
             {
@@ -56,17 +63,19 @@ namespace GodotPlugins
             if (assemblyName.Name == null)
                 return null;
 
-            // 2dog: reuse host-loaded assemblies to preserve type identity across load contexts.
-            Assembly? existingAssembly = AssemblyLoadContext.Default.Assemblies
+            Assembly? hostAssembly = AssemblyLoadContext.Default.Assemblies
                 .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
 
-            if (existingAssembly != null)
-                return existingAssembly;
+            // Without a disk resolver, dependencies are bundled with the host and shared by name.
+            if (_resolver == null)
+                return hostAssembly ?? _mainLoadContext.LoadFromAssemblyName(assemblyName);
+
+            // 2dog: a host that preloaded the game (AssemblyPreloader) keeps one copy of its types. Other
+            // dependencies stay isolated, so a plugin keeps its own version of them.
+            if (hostAssembly != null && string.Equals(assemblyName.Name, _pluginAssemblyName, StringComparison.OrdinalIgnoreCase))
+                return hostAssembly;
 
             if (_sharedAssemblies.Contains(assemblyName.Name))
-                return _mainLoadContext.LoadFromAssemblyName(assemblyName);
-
-            if (_resolver == null)
                 return _mainLoadContext.LoadFromAssemblyName(assemblyName);
 
             string? assemblyPath = _resolver.ResolveAssemblyToPath(assemblyName);

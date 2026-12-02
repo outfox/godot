@@ -30,6 +30,11 @@ jobs:
         run: |
           bash ./misc/scripts/gitignore_check.sh
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Web input tests
         working-directory: platform/web
         run: npm test

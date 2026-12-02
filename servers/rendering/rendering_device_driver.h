@@ -219,16 +219,20 @@ public:
 	// Used for skeleton/bone updates that are fully written before any draws.
 	virtual void buffer_write_direct(BufferID p_buffer, uint64_t p_offset, uint64_t p_size, const void *p_data) {}
 
+	virtual bool texture_supports_full_readback(TextureID p_texture) { return true; }
+
 	// Returns the actual pixel size of texture data on the GPU, when it differs
 	// from the engine's format pixel size (e.g. WebGPU promotes R8→R32Float for
 	// storage textures). Returns 0 if no conversion is needed (default).
 	virtual uint32_t texture_get_gpu_pixel_size(TextureID p_texture) { return 0; }
 
-	// Converts readback data from GPU format to engine format. Only called when
-	// texture_get_gpu_pixel_size() returned non-zero. Converts `p_width` pixels
-	// per row for `p_height` rows, reading from p_src (gpu_pitch stride) and
-	// writing to p_dst (engine_pitch stride).
-	virtual void texture_readback_convert(TextureID p_texture,
+	// Returns the GPU format when it differs from the engine format, or DATA_FORMAT_MAX if unchanged.
+	virtual DataFormat texture_get_gpu_format(TextureID p_texture) { return DATA_FORMAT_MAX; }
+
+	// Converts readback data from GPU to engine format (independent of texture lifetime). Called for uncompressed
+	// textures when texture_get_gpu_format() returned a format other than DATA_FORMAT_MAX; drivers returning one must
+	// override it. Converts p_width pixels per row for p_height rows, from p_src (GPU stride) to p_dst (engine stride).
+	virtual void texture_readback_convert(DataFormat p_src_format, DataFormat p_dst_format,
 			const uint8_t *p_src, uint32_t p_src_pitch,
 			uint8_t *p_dst, uint32_t p_dst_pitch,
 			uint32_t p_width, uint32_t p_height) {}

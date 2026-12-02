@@ -1,4 +1,26 @@
 /**
+ * Forces the WebGL 2 Compatibility renderer, dropping earlier renderer arguments but keeping user args after `--`.
+ * @ignore
+ * @param {!Array<string>} args
+ * @return {!Array<string>}
+ */
+function webgpuFallbackArgs(args) {
+	const kept = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--' || args[i] === '++') {
+			kept.push.apply(kept, args.slice(i));
+			break;
+		}
+		if (args[i] === '--rendering-driver' || args[i] === '--rendering-method') {
+			i++;
+		} else {
+			kept.push(args[i]);
+		}
+	}
+	return ['--rendering-driver', 'opengl3', '--rendering-method', 'gl_compatibility'].concat(kept);
+}
+
+/**
  * Projects exported for the Web expose the :js:class:`Engine` class to the JavaScript environment, that allows
  * fine control over the engine's start-up process.
  *
@@ -192,6 +214,7 @@ const Engine = (function () {
 			start: function (override) {
 				this.config.update(override);
 				const me = this;
+				let releaseWorkerWebGPU;
 				return me.init().then(async function () {
 					if (!me.rtenv) {
 						return Promise.reject(new Error('The engine must be initialized before it can be started'));
@@ -202,11 +225,12 @@ const Engine = (function () {
 						return Promise.reject(new Error('WebGPU must be selected before init; set renderingDriver in the Engine constructor.'));
 					}
 					const config = me.config.getGodotConfig(function () {
+						releaseWorkerWebGPU?.();
 						me.rtenv = null;
 					});
 					if (workerWebGPU && me.config.renderingDriver === 'webgpu' && !me.config.preinitializedWebGPUDevice) {
 						try {
-							await Godot['prepareWorkerWebGPU'](me.rtenv, config['canvas']);
+							releaseWorkerWebGPU = await Godot['prepareWorkerWebGPU'](me.rtenv, config['canvas']);
 						} catch (err) {
 							if (me.rtenv['godotWebGPUSize']) {
 								throw err;
@@ -219,20 +243,7 @@ const Engine = (function () {
 					}
 					if (webgpuFallback) {
 						// Apply after start overrides too (e.g. the separate init/preload/start path).
-						const args = me.config.args;
-						const fallbackArgs = [];
-						for (let i = 0; i < args.length; i++) {
-							if (args[i] === '--' || args[i] === '++') {
-								fallbackArgs.push.apply(fallbackArgs, args.slice(i));
-								break;
-							}
-							if (args[i] === '--rendering-driver' || args[i] === '--rendering-method') {
-								i++;
-							} else {
-								fallbackArgs.push(args[i]);
-							}
-						}
-						me.config.args = ['--rendering-driver', 'opengl3', '--rendering-method', 'gl_compatibility'].concat(fallbackArgs);
+						me.config.args = webgpuFallbackArgs(me.config.args);
 					}
 					// Godot configuration.
 					me.rtenv['initConfig'](config);
@@ -263,6 +274,9 @@ const Engine = (function () {
 							reject(err);
 						});
 					});
+				}).catch(function (err) {
+					releaseWorkerWebGPU?.();
+					throw err;
 				});
 			},
 

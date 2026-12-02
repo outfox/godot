@@ -3,8 +3,8 @@
 
 // 2dog: load GDExtension side modules against the statically linked main module.
 // 2dog: the host must export their imports because Emscripten's dynamic linker requires relocatable builds.
-const GodotDylink = {
-	$GodotDylink__deps: ['$addFunction', '$updateTableMap', '$functionsInTableMap', '$wasmTable', '$alignMemory', '$zeroMemory', '$UTF8ArrayToString', 'malloc'],
+const GodotDylinkLibrary = {
+	$GodotDylink__deps: ['$addFunction', '$updateTableMap', '$functionsInTableMap', '$wasmTable', '$alignMemory', '$zeroMemory', '$UTF8ArrayToString', '$UTF8ToString', 'malloc'],
 	// 2dog: threaded builds: each pthread instantiates the loaded side modules before its entry point runs. The sync
 	// keeps thread-local state, so it runs after the thread's TLS setup; a tlsInitFunctions entry would run before it.
 	$GodotDylink__postset: 'if (typeof PThread !== "undefined") { const initTLS = PThread.threadInitTLS; PThread.threadInitTLS = () => { initTLS(); wasmExports["godot_web_sync_side_modules"](); }; }',
@@ -41,7 +41,7 @@ const GodotDylink = {
 				offset += len;
 				return UTF8ArrayToString(bytes, offset - len, len);
 			};
-			const meta = { memorySize: 0, memoryAlign: 0, tableSize: 0, needed: [], weak: new Set(), tls: new Set() };
+			const meta = { memorySize: 0, memoryAlign: 0, tableSize: 0, tableAlign: 0, needed: [], weak: new Set(), tls: new Set() };
 			while (offset < bytes.length) {
 				const type = bytes[offset++];
 				const size = leb();
@@ -50,6 +50,7 @@ const GodotDylink = {
 					meta.memorySize = leb();
 					meta.memoryAlign = leb();
 					meta.tableSize = leb();
+					meta.tableAlign = leb();
 				} else if (type === 2) { // 2dog: WASM_DYLINK_NEEDED
 					for (let n = leb(); n > 0; n--) {
 						meta.needed.push(str());
@@ -163,8 +164,19 @@ const GodotDylink = {
 			if (meta.tls.size > 0) {
 				throw new Error('thread-local exports are not supported (avoid exported thread_local variables)');
 			}
+			// 2dog: libraries are named by full path; NEEDED entries are usually file names. Prefer the dependent's
+			// directory, then an exact name or path, then a unique file name; same-named libraries elsewhere are ambiguous.
+			const dir = name.slice(0, name.lastIndexOf('/') + 1);
 			const needed = meta.needed.map((lib) => {
-				const found = GodotDylink.libs.find((l) => l && l.name === lib);
+				const loaded = GodotDylink.libs.filter((l) => l);
+				let found = loaded.find((l) => l.name === dir + lib) || loaded.find((l) => l.name === lib);
+				if (!found) {
+					const matches = loaded.filter((l) => l.name.split('/').pop() === lib);
+					if (matches.length > 1) {
+						throw new Error(`needs '${lib}', which is ambiguous: ${matches.map((l) => l.name).join(', ')}`);
+					}
+					found = matches[0];
+				}
 				if (!found) {
 					throw new Error(`needs '${lib}', which is not loaded (list it under [dependencies])`);
 				}
@@ -181,6 +193,7 @@ const GodotDylink = {
 
 			const layout = shared && shared.layout;
 			const memAlign = 2 ** meta.memoryAlign;
+			const tableAlign = 2 ** meta.tableAlign;
 			let memoryBase = 0;
 			if (layout) {
 				// 2dog: the first loader allocated the data in shared memory; its start function initialized it once.
@@ -203,6 +216,7 @@ const GodotDylink = {
 				} else {
 					// 2dog: the loader has every earlier library, so the next free slot follows the last of them.
 					tableBase = GodotDylink.libs.reduce((next, l) => (l ? Math.max(next, l.layout.tableBase + l.layout.tableSize) : next), 1);
+					tableBase = Math.ceil(tableBase / tableAlign) * tableAlign;
 				}
 				slots = GodotDylink.sharedSlots(module, tableBase + meta.tableSize);
 				tableSize += slots.size;
@@ -216,8 +230,8 @@ const GodotDylink = {
 					}
 				}
 			} else if (meta.tableSize) {
-				tableBase = wasmTable.length;
-				wasmTable.grow(meta.tableSize);
+				tableBase = Math.ceil(wasmTable.length / tableAlign) * tableAlign;
+				wasmTable.grow(tableBase + meta.tableSize - wasmTable.length);
 			}
 
 			let exports = null;
@@ -433,5 +447,13 @@ const GodotDylink = {
 	},
 };
 
-autoAddDeps(GodotDylink, '$GodotDylink');
-addToLibrary(GodotDylink);
+// 2dog: declare runtime symbols the loader reads when this Emscripten build provides them as library symbols.
+if (typeof LibraryManager !== 'undefined') {
+	for (const dep of ['$PThread', '$wasmMemory', '$wasmExports', '$wasmImports']) {
+		if (LibraryManager.library[dep]) {
+			GodotDylinkLibrary.$GodotDylink__deps.push(dep);
+		}
+	}
+}
+autoAddDeps(GodotDylinkLibrary, '$GodotDylink');
+addToLibrary(GodotDylinkLibrary);

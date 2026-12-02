@@ -1290,6 +1290,11 @@ void DisplayServerMacOS::set_confinement_window(DisplayServerEnums::WindowID p_w
 void DisplayServerMacOS::_mouse_apply_mode(DisplayServerEnums::MouseMode p_prev_mode, DisplayServerEnums::MouseMode p_new_mode) {
 	_THREAD_SAFE_METHOD_
 
+	// 2dog: an off-screen host owns the OS pointer; keep only Godot's logical mode.
+	if (OS::get_singleton()->is_hidden_window()) {
+		return;
+	}
+
 	DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();
 	if (!windows.has(window_id)) {
 		window_id = DisplayServerEnums::MAIN_WINDOW_ID;
@@ -1354,6 +1359,10 @@ void DisplayServerMacOS::_mouse_apply_mode(DisplayServerEnums::MouseMode p_prev_
 
 bool DisplayServerMacOS::update_mouse_wrap(WindowData &p_wd, NSPoint &r_delta, NSPoint &r_mpos, NSTimeInterval p_timestamp) {
 	_THREAD_SAFE_METHOD_
+
+	if (OS::get_singleton()->is_hidden_window()) {
+		return false;
+	}
 
 	if (ignore_warp) {
 		// Discard late events, before warp.
@@ -1424,6 +1433,10 @@ bool DisplayServerMacOS::update_mouse_wrap(WindowData &p_wd, NSPoint &r_delta, N
 
 void DisplayServerMacOS::warp_mouse(const Point2i &p_position) {
 	_THREAD_SAFE_METHOD_
+
+	if (OS::get_singleton()->is_hidden_window()) {
+		return;
+	}
 
 	if (mouse_mode != DisplayServerEnums::MOUSE_MODE_CAPTURED) {
 		DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();
@@ -2357,6 +2370,12 @@ void DisplayServerMacOS::window_set_mode(DisplayServerEnums::WindowMode p_mode, 
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND(!windows.has(p_window));
+
+	// Cocoa mode changes can order the hidden host window on screen.
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) {
+		hidden_main_window_mode = p_mode;
+		return;
+	}
 	WindowData &wd = windows[p_window];
 
 	DisplayServerEnums::WindowMode old_mode = window_get_mode(p_window);
@@ -2466,6 +2485,9 @@ DisplayServerEnums::WindowMode DisplayServerMacOS::window_get_mode(DisplayServer
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND_V(!windows.has(p_window), DisplayServerEnums::WINDOW_MODE_WINDOWED);
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) {
+		return hidden_main_window_mode;
+	}
 	const WindowData &wd = windows[p_window];
 
 	if (wd.fullscreen) { // If fullscreen, it's not in another mode.
@@ -2832,6 +2854,10 @@ void DisplayServerMacOS::window_move_to_foreground(DisplayServerEnums::WindowID 
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND(!windows.has(p_window));
+
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) { // 2dog
+		return;
+	}
 	const WindowData &wd = windows[p_window];
 
 	[[NSApplication sharedApplication] activateIgnoringOtherApps:YES];

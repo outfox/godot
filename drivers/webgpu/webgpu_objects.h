@@ -33,6 +33,7 @@
 #ifdef WEBGPU_ENABLED
 
 #include "core/templates/safe_refcount.h"
+#include "core/templates/self_list.h"
 #include "servers/rendering/rendering_device_driver.h"
 
 #include <webgpu/webgpu.h>
@@ -196,11 +197,18 @@ struct WGShader {
 
 	String name;
 
-	// True if the base shader modules were compiled with WGSL override
-	// declarations (spirv_to_wgsl_with_overrides). When set, specialization
-	// constants are passed as WGPUConstantEntry at pipeline creation time
-	// instead of patching SPIR-V + runtime Tint conversion.
-	bool has_override_declarations = false;
+	// Stages whose composite specialization expressions had to be frozen to their SPIR-V defaults.
+	HashMap<uint32_t, uint32_t> frozen_stages_by_spec_id;
+	uint32_t get_frozen_stages(VectorView<RDD::PipelineSpecializationConstant> p_constants) const {
+		uint32_t stages = 0;
+		for (uint32_t i = 0; i < p_constants.size(); i++) {
+			const uint32_t *mask = frozen_stages_by_spec_id.getptr(p_constants[i].constant_id);
+			if (mask) {
+				stages |= *mask;
+			}
+		}
+		return stages;
+	}
 
 	// Per-stage set of override constant IDs found in the WGSL output.
 	// Used to filter WGPUConstantEntry per stage — WebGPU requires that
@@ -253,7 +261,8 @@ struct WGPrewarm {
 	bool abandoned = false; // The pipeline was created synchronously or freed; later results are released on arrival.
 };
 
-struct WGPipelineWrapper {
+// Copyable pipeline state; deferred creation copies a built pipeline into its placeholder through this base.
+struct WGPipelineState {
 	enum Type { RENDER,
 		COMPUTE };
 	Type type = RENDER;
@@ -279,7 +288,14 @@ struct WGPipelineWrapper {
 	struct WGDeferredPipeline *deferred = nullptr;
 	WGPrewarm *prewarm = nullptr;
 
-	WGPipelineWrapper() : render_handle(nullptr) {}
+	WGPipelineState() : render_handle(nullptr) {}
+};
+
+struct WGPipelineWrapper : WGPipelineState {
+	SelfList<WGPipelineWrapper> prewarm_item;
+
+	WGPipelineWrapper() : prewarm_item(this) {}
+	WGPipelineWrapper(const WGPipelineWrapper &) = delete;
 };
 
 struct WGDeferredPipeline {

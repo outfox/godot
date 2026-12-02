@@ -30,8 +30,11 @@
 
 #pragma once
 
+#include "core/string/char_utils.h"
 #include "servers/rendering/rendering_device_commons.h"
 
+#include <string>
+#include <string_view>
 #include <webgpu/webgpu.h>
 
 // WebGPU's format table defines 4x support; 2x and 8x are never valid.
@@ -86,120 +89,106 @@ static inline bool wgpu_format_supports_multisampling(WGPUTextureFormat p_format
 	}
 }
 
-// Storage declarations use a format name followed by a comma.
+struct WGStorageFormat {
+	const char *name;
+	WGPUTextureFormat format;
+	WGPUTextureFormat promoted = WGPUTextureFormat_Undefined;
+	bool tier1_native = false;
+
+	WGPUTextureFormat storage_format(bool p_tier1) const {
+		return promoted != WGPUTextureFormat_Undefined && !(tier1_native && p_tier1) ? promoted : format;
+	}
+};
+
+static constexpr WGStorageFormat wg_storage_formats[] = {
+	{ "rgba8unorm", WGPUTextureFormat_RGBA8Unorm },
+	{ "rgba8snorm", WGPUTextureFormat_RGBA8Snorm },
+	{ "rgba8uint", WGPUTextureFormat_RGBA8Uint },
+	{ "rgba8sint", WGPUTextureFormat_RGBA8Sint },
+	{ "rgba16float", WGPUTextureFormat_RGBA16Float },
+	{ "rgba16uint", WGPUTextureFormat_RGBA16Uint },
+	{ "rgba16sint", WGPUTextureFormat_RGBA16Sint },
+	{ "rgba32float", WGPUTextureFormat_RGBA32Float },
+	{ "rgba32uint", WGPUTextureFormat_RGBA32Uint },
+	{ "rgba32sint", WGPUTextureFormat_RGBA32Sint },
+	{ "rg32float", WGPUTextureFormat_RG32Float },
+	{ "rg32uint", WGPUTextureFormat_RG32Uint },
+	{ "rg32sint", WGPUTextureFormat_RG32Sint },
+	{ "r32float", WGPUTextureFormat_R32Float },
+	{ "r32uint", WGPUTextureFormat_R32Uint },
+	{ "r32sint", WGPUTextureFormat_R32Sint },
+	{ "r16float", WGPUTextureFormat_R16Float, WGPUTextureFormat_R32Float, false },
+	{ "r16uint", WGPUTextureFormat_R16Uint, WGPUTextureFormat_R32Uint, false },
+	{ "r16sint", WGPUTextureFormat_R16Sint, WGPUTextureFormat_R32Sint, false },
+	{ "r16snorm", WGPUTextureFormat_R16Snorm, WGPUTextureFormat_R32Float, true },
+	{ "r16unorm", WGPUTextureFormat_R16Unorm, WGPUTextureFormat_R32Float, true },
+	{ "r8unorm", WGPUTextureFormat_R8Unorm, WGPUTextureFormat_R32Float, true },
+	{ "r8snorm", WGPUTextureFormat_R8Snorm, WGPUTextureFormat_R32Float, true },
+	{ "r8uint", WGPUTextureFormat_R8Uint, WGPUTextureFormat_R32Uint, true },
+	{ "r8sint", WGPUTextureFormat_R8Sint, WGPUTextureFormat_R32Sint, true },
+	{ "rg8unorm", WGPUTextureFormat_RG8Unorm, WGPUTextureFormat_RG32Float, true },
+	{ "rg8snorm", WGPUTextureFormat_RG8Snorm, WGPUTextureFormat_RG32Float, true },
+	{ "rg8uint", WGPUTextureFormat_RG8Uint, WGPUTextureFormat_RG32Uint, true },
+	{ "rg8sint", WGPUTextureFormat_RG8Sint, WGPUTextureFormat_RG32Sint, true },
+	{ "rg16float", WGPUTextureFormat_RG16Float, WGPUTextureFormat_RG32Float, false },
+	{ "rg16uint", WGPUTextureFormat_RG16Uint, WGPUTextureFormat_RG32Uint, false },
+	{ "rg16sint", WGPUTextureFormat_RG16Sint, WGPUTextureFormat_RG32Sint, false },
+	{ "rg16snorm", WGPUTextureFormat_RG16Snorm, WGPUTextureFormat_RG32Float, true },
+	{ "rg16unorm", WGPUTextureFormat_RG16Unorm, WGPUTextureFormat_RG32Float, true },
+	{ "rgba16snorm", WGPUTextureFormat_RGBA16Snorm, WGPUTextureFormat_RGBA16Float, true },
+	{ "rgba16unorm", WGPUTextureFormat_RGBA16Unorm, WGPUTextureFormat_RGBA16Float, true },
+	{ "bgra8unorm", WGPUTextureFormat_BGRA8Unorm },
+};
+
+static inline const WGStorageFormat *wgpu_find_storage_format(std::string_view p_name) {
+	for (const WGStorageFormat &entry : wg_storage_formats) {
+		if (p_name == entry.name) {
+			return &entry;
+		}
+	}
+	return nullptr;
+}
+
 static inline WGPUTextureFormat wgpu_storage_format_from_wgsl(const char *p_format) {
-	if (strncmp(p_format, "rgba8unorm,", 11) == 0) {
-		return WGPUTextureFormat_RGBA8Unorm;
+	const char *comma = strchr(p_format, ',');
+	const WGStorageFormat *entry = comma ? wgpu_find_storage_format(std::string_view(p_format, comma - p_format)) : nullptr;
+	return entry ? entry->format : WGPUTextureFormat_Undefined;
+}
+
+static inline WGPUTextureFormat wgpu_promote_storage_format(WGPUTextureFormat p_format, bool p_tier1) {
+	for (const WGStorageFormat &entry : wg_storage_formats) {
+		if (entry.format == p_format) {
+			return entry.storage_format(p_tier1);
+		}
 	}
-	if (strncmp(p_format, "rgba8snorm,", 11) == 0) {
-		return WGPUTextureFormat_RGBA8Snorm;
+	return p_format;
+}
+
+// Tint emits storage types as texture_storage_<dimension><format, access>.
+static inline std::string wgpu_promote_storage_declarations(std::string p_wgsl, bool p_tier1) {
+	size_t pos = 0;
+	while ((pos = p_wgsl.find("texture_storage_", pos)) != std::string::npos) {
+		pos += sizeof("texture_storage_") - 1;
+		size_t open = pos;
+		while (open < p_wgsl.size() && (is_ascii_alphanumeric_char(p_wgsl[open]) || p_wgsl[open] == '_')) {
+			open++;
+		}
+		if (open == p_wgsl.size() || p_wgsl[open] != '<') {
+			continue;
+		}
+		pos = open + 1;
+		const size_t comma = p_wgsl.find(',', pos);
+		const auto *entry = wgpu_find_storage_format(std::string_view(p_wgsl).substr(pos, comma - pos));
+		if (entry && entry->storage_format(p_tier1) != entry->format) {
+			for (const WGStorageFormat &target : wg_storage_formats) {
+				if (target.format == entry->promoted) {
+					p_wgsl.replace(pos, comma - pos, target.name);
+					break;
+				}
+			}
+		}
 	}
-	if (strncmp(p_format, "rgba8uint,", 10) == 0) {
-		return WGPUTextureFormat_RGBA8Uint;
-	}
-	if (strncmp(p_format, "rgba8sint,", 10) == 0) {
-		return WGPUTextureFormat_RGBA8Sint;
-	}
-	if (strncmp(p_format, "rgba16float,", 12) == 0) {
-		return WGPUTextureFormat_RGBA16Float;
-	}
-	if (strncmp(p_format, "rgba16uint,", 11) == 0) {
-		return WGPUTextureFormat_RGBA16Uint;
-	}
-	if (strncmp(p_format, "rgba16sint,", 11) == 0) {
-		return WGPUTextureFormat_RGBA16Sint;
-	}
-	if (strncmp(p_format, "rgba32float,", 12) == 0) {
-		return WGPUTextureFormat_RGBA32Float;
-	}
-	if (strncmp(p_format, "rgba32uint,", 11) == 0) {
-		return WGPUTextureFormat_RGBA32Uint;
-	}
-	if (strncmp(p_format, "rgba32sint,", 11) == 0) {
-		return WGPUTextureFormat_RGBA32Sint;
-	}
-	if (strncmp(p_format, "rg32float,", 10) == 0) {
-		return WGPUTextureFormat_RG32Float;
-	}
-	if (strncmp(p_format, "rg32uint,", 9) == 0) {
-		return WGPUTextureFormat_RG32Uint;
-	}
-	if (strncmp(p_format, "rg32sint,", 9) == 0) {
-		return WGPUTextureFormat_RG32Sint;
-	}
-	if (strncmp(p_format, "r32float,", 9) == 0) {
-		return WGPUTextureFormat_R32Float;
-	}
-	if (strncmp(p_format, "r32uint,", 8) == 0) {
-		return WGPUTextureFormat_R32Uint;
-	}
-	if (strncmp(p_format, "r32sint,", 8) == 0) {
-		return WGPUTextureFormat_R32Sint;
-	}
-	if (strncmp(p_format, "r16float,", 9) == 0) {
-		return WGPUTextureFormat_R16Float;
-	}
-	if (strncmp(p_format, "r16uint,", 8) == 0) {
-		return WGPUTextureFormat_R16Uint;
-	}
-	if (strncmp(p_format, "r16sint,", 8) == 0) {
-		return WGPUTextureFormat_R16Sint;
-	}
-	if (strncmp(p_format, "r16snorm,", 9) == 0) {
-		return WGPUTextureFormat_R16Snorm;
-	}
-	if (strncmp(p_format, "r16unorm,", 9) == 0) {
-		return WGPUTextureFormat_R16Unorm;
-	}
-	if (strncmp(p_format, "r8unorm,", 8) == 0) {
-		return WGPUTextureFormat_R8Unorm;
-	}
-	if (strncmp(p_format, "r8snorm,", 8) == 0) {
-		return WGPUTextureFormat_R8Snorm;
-	}
-	if (strncmp(p_format, "r8uint,", 7) == 0) {
-		return WGPUTextureFormat_R8Uint;
-	}
-	if (strncmp(p_format, "r8sint,", 7) == 0) {
-		return WGPUTextureFormat_R8Sint;
-	}
-	if (strncmp(p_format, "rg8unorm,", 9) == 0) {
-		return WGPUTextureFormat_RG8Unorm;
-	}
-	if (strncmp(p_format, "rg8snorm,", 9) == 0) {
-		return WGPUTextureFormat_RG8Snorm;
-	}
-	if (strncmp(p_format, "rg8uint,", 8) == 0) {
-		return WGPUTextureFormat_RG8Uint;
-	}
-	if (strncmp(p_format, "rg8sint,", 8) == 0) {
-		return WGPUTextureFormat_RG8Sint;
-	}
-	if (strncmp(p_format, "rg16float,", 10) == 0) {
-		return WGPUTextureFormat_RG16Float;
-	}
-	if (strncmp(p_format, "rg16uint,", 9) == 0) {
-		return WGPUTextureFormat_RG16Uint;
-	}
-	if (strncmp(p_format, "rg16sint,", 9) == 0) {
-		return WGPUTextureFormat_RG16Sint;
-	}
-	if (strncmp(p_format, "rg16snorm,", 10) == 0) {
-		return WGPUTextureFormat_RG16Snorm;
-	}
-	if (strncmp(p_format, "rg16unorm,", 10) == 0) {
-		return WGPUTextureFormat_RG16Unorm;
-	}
-	if (strncmp(p_format, "rgba16snorm,", 12) == 0) {
-		return WGPUTextureFormat_RGBA16Snorm;
-	}
-	if (strncmp(p_format, "rgba16unorm,", 12) == 0) {
-		return WGPUTextureFormat_RGBA16Unorm;
-	}
-	if (strncmp(p_format, "bgra8unorm,", 11) == 0) {
-		return WGPUTextureFormat_BGRA8Unorm;
-	}
-	return WGPUTextureFormat_Undefined;
+	return p_wgsl;
 }
 
 // The WGSL language feature alone only enables read/write access for R32 formats.
@@ -458,6 +447,113 @@ static inline WGPUTextureFormat data_format_to_wgpu(RenderingDeviceCommons::Data
 	}
 }
 
+// Inverse of data_format_to_wgpu() for the uncompressed formats a texture can be promoted or downgraded to.
+static inline RenderingDeviceCommons::DataFormat wgpu_format_to_data_format(WGPUTextureFormat p_format) {
+	using DF = RenderingDeviceCommons::DataFormat;
+	switch (p_format) {
+		case WGPUTextureFormat_R8Unorm:
+			return DF::DATA_FORMAT_R8_UNORM;
+		case WGPUTextureFormat_R8Snorm:
+			return DF::DATA_FORMAT_R8_SNORM;
+		case WGPUTextureFormat_R8Uint:
+			return DF::DATA_FORMAT_R8_UINT;
+		case WGPUTextureFormat_R8Sint:
+			return DF::DATA_FORMAT_R8_SINT;
+		case WGPUTextureFormat_RG8Unorm:
+			return DF::DATA_FORMAT_R8G8_UNORM;
+		case WGPUTextureFormat_RG8Snorm:
+			return DF::DATA_FORMAT_R8G8_SNORM;
+		case WGPUTextureFormat_RG8Uint:
+			return DF::DATA_FORMAT_R8G8_UINT;
+		case WGPUTextureFormat_RG8Sint:
+			return DF::DATA_FORMAT_R8G8_SINT;
+		case WGPUTextureFormat_RGBA8Unorm:
+			return DF::DATA_FORMAT_R8G8B8A8_UNORM;
+		case WGPUTextureFormat_RGBA8UnormSrgb:
+			return DF::DATA_FORMAT_R8G8B8A8_SRGB;
+		case WGPUTextureFormat_RGBA8Snorm:
+			return DF::DATA_FORMAT_R8G8B8A8_SNORM;
+		case WGPUTextureFormat_RGBA8Uint:
+			return DF::DATA_FORMAT_R8G8B8A8_UINT;
+		case WGPUTextureFormat_RGBA8Sint:
+			return DF::DATA_FORMAT_R8G8B8A8_SINT;
+		case WGPUTextureFormat_BGRA8Unorm:
+			return DF::DATA_FORMAT_B8G8R8A8_UNORM;
+		case WGPUTextureFormat_BGRA8UnormSrgb:
+			return DF::DATA_FORMAT_B8G8R8A8_SRGB;
+		case WGPUTextureFormat_RGB10A2Unorm:
+			return DF::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+		case WGPUTextureFormat_RGB10A2Uint:
+			return DF::DATA_FORMAT_A2B10G10R10_UINT_PACK32;
+		case WGPUTextureFormat_RG11B10Ufloat:
+			return DF::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
+		case WGPUTextureFormat_RGB9E5Ufloat:
+			return DF::DATA_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+		case WGPUTextureFormat_R16Unorm:
+			return DF::DATA_FORMAT_R16_UNORM;
+		case WGPUTextureFormat_R16Snorm:
+			return DF::DATA_FORMAT_R16_SNORM;
+		case WGPUTextureFormat_R16Uint:
+			return DF::DATA_FORMAT_R16_UINT;
+		case WGPUTextureFormat_R16Sint:
+			return DF::DATA_FORMAT_R16_SINT;
+		case WGPUTextureFormat_R16Float:
+			return DF::DATA_FORMAT_R16_SFLOAT;
+		case WGPUTextureFormat_RG16Unorm:
+			return DF::DATA_FORMAT_R16G16_UNORM;
+		case WGPUTextureFormat_RG16Snorm:
+			return DF::DATA_FORMAT_R16G16_SNORM;
+		case WGPUTextureFormat_RG16Uint:
+			return DF::DATA_FORMAT_R16G16_UINT;
+		case WGPUTextureFormat_RG16Sint:
+			return DF::DATA_FORMAT_R16G16_SINT;
+		case WGPUTextureFormat_RG16Float:
+			return DF::DATA_FORMAT_R16G16_SFLOAT;
+		case WGPUTextureFormat_RGBA16Unorm:
+			return DF::DATA_FORMAT_R16G16B16A16_UNORM;
+		case WGPUTextureFormat_RGBA16Snorm:
+			return DF::DATA_FORMAT_R16G16B16A16_SNORM;
+		case WGPUTextureFormat_RGBA16Uint:
+			return DF::DATA_FORMAT_R16G16B16A16_UINT;
+		case WGPUTextureFormat_RGBA16Sint:
+			return DF::DATA_FORMAT_R16G16B16A16_SINT;
+		case WGPUTextureFormat_RGBA16Float:
+			return DF::DATA_FORMAT_R16G16B16A16_SFLOAT;
+		case WGPUTextureFormat_R32Uint:
+			return DF::DATA_FORMAT_R32_UINT;
+		case WGPUTextureFormat_R32Sint:
+			return DF::DATA_FORMAT_R32_SINT;
+		case WGPUTextureFormat_R32Float:
+			return DF::DATA_FORMAT_R32_SFLOAT;
+		case WGPUTextureFormat_RG32Uint:
+			return DF::DATA_FORMAT_R32G32_UINT;
+		case WGPUTextureFormat_RG32Sint:
+			return DF::DATA_FORMAT_R32G32_SINT;
+		case WGPUTextureFormat_RG32Float:
+			return DF::DATA_FORMAT_R32G32_SFLOAT;
+		case WGPUTextureFormat_RGBA32Uint:
+			return DF::DATA_FORMAT_R32G32B32A32_UINT;
+		case WGPUTextureFormat_RGBA32Sint:
+			return DF::DATA_FORMAT_R32G32B32A32_SINT;
+		case WGPUTextureFormat_RGBA32Float:
+			return DF::DATA_FORMAT_R32G32B32A32_SFLOAT;
+		case WGPUTextureFormat_Depth16Unorm:
+			return DF::DATA_FORMAT_D16_UNORM;
+		case WGPUTextureFormat_Depth24Plus:
+			return DF::DATA_FORMAT_X8_D24_UNORM_PACK32;
+		case WGPUTextureFormat_Depth32Float:
+			return DF::DATA_FORMAT_D32_SFLOAT;
+		case WGPUTextureFormat_Stencil8:
+			return DF::DATA_FORMAT_S8_UINT;
+		case WGPUTextureFormat_Depth24PlusStencil8:
+			return DF::DATA_FORMAT_D24_UNORM_S8_UINT;
+		case WGPUTextureFormat_Depth32FloatStencil8:
+			return DF::DATA_FORMAT_D32_SFLOAT_S8_UINT;
+		default:
+			return DF::DATA_FORMAT_MAX;
+	}
+}
+
 // ============================================================================
 // DataFormat → WGPUVertexFormat mapping (for vertex buffers)
 // ============================================================================
@@ -668,6 +764,51 @@ static inline uint32_t wgpu_format_pixel_size(WGPUTextureFormat p_format) {
 		default:
 			return 0; // Compressed or unknown — use block size calculations instead
 	}
+}
+
+// ============================================================================
+// Buffer <-> texture copy layout (readback)
+// ============================================================================
+
+// Bytes per texel of the aspect a readback copies: the depth aspect of depth formats, the pixel otherwise.
+static inline uint32_t wgpu_format_readback_texel_size(WGPUTextureFormat p_format) {
+	switch (p_format) {
+		case WGPUTextureFormat_Depth32FloatStencil8:
+		case WGPUTextureFormat_Depth24PlusStencil8:
+			return 4;
+		default:
+			return wgpu_format_pixel_size(p_format);
+	}
+}
+
+// WebGPU cannot copy the depth aspect of depth24plus formats.
+static inline bool wgpu_format_depth_copyable(WGPUTextureFormat p_format) {
+	return p_format != WGPUTextureFormat_Depth24Plus && p_format != WGPUTextureFormat_Depth24PlusStencil8;
+}
+
+// A full-texel readback of a combined depth/stencil format would need both aspects, but WebGPU copies one at a time.
+static inline bool wgpu_format_full_readback_supported(WGPUTextureFormat p_format) {
+	return wgpu_format_depth_copyable(p_format) && p_format != WGPUTextureFormat_Depth32FloatStencil8;
+}
+
+struct WGCopyLayout {
+	uint32_t width = 0; ///< Copy extent, rounded up to whole blocks.
+	uint32_t height = 0;
+	uint32_t rows = 0; ///< Block rows per image.
+	uint32_t row_bytes = 0; ///< Tight bytes per block row.
+	uint32_t row_pitch = 0; ///< row_bytes rounded up to the 256 bytes WebGPU requires.
+	uint64_t size = 0; ///< Bytes for all `depth` images.
+};
+
+static inline WGCopyLayout wgpu_copy_layout(uint32_t p_width, uint32_t p_height, uint32_t p_depth, uint32_t p_block_w, uint32_t p_block_h, uint32_t p_block_bytes) {
+	WGCopyLayout layout;
+	layout.width = (p_width + p_block_w - 1) / p_block_w * p_block_w;
+	layout.height = (p_height + p_block_h - 1) / p_block_h * p_block_h;
+	layout.rows = layout.height / p_block_h;
+	layout.row_bytes = layout.width / p_block_w * p_block_bytes;
+	layout.row_pitch = (layout.row_bytes + 255) / 256 * 256;
+	layout.size = (uint64_t)layout.row_pitch * layout.rows * p_depth;
+	return layout;
 }
 
 // ============================================================================

@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  fuzz_spirv_to_wgsl.cpp                                                */
+/*  test_server_registration.cpp                                          */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,73 +28,42 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-// Fuzz the complete SPIR-V -> WGSL conversion pipeline.
-//
-// Exercises spirv_preprocess::run_pipeline() followed by Tint parsing,
-// validation, and WGSL code generation.
-//
-// Tint can abort() on malformed SPIR-V (TINT_UNIMPLEMENTED, TINT_ICE).
-// Fork isolation around the Tint call prevents one crash from killing the
-// fuzzer.
-// Crashes in the preprocessing passes (our code) are NOT fork-isolated
-// and will correctly terminate the fuzzer as bugs.
+#include "tests/test_macros.h"
 
-#include "drivers/webgpu/spirv_preprocess.h"
-#include "drivers/webgpu/tint_wrapper.h"
+TEST_FORCE_LINK(test_server_registration)
 
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "servers/display/accessibility_server.h"
+#include "servers/display/display_server.h"
 
-#include <cstddef>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
+namespace TestServerRegistration {
 
-static bool initialized = false;
-
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-	if (!initialized) {
-		tint_wrapper_initialize();
-		initialized = true;
-	}
-
-	// Skip inputs that are obviously not SPIR-V.
-	if (size < 20 || (size % 4) != 0) {
-		return 0;
-	}
-
-	Vector<uint8_t> spv;
-	spv.resize((int64_t)size);
-	memcpy(spv.ptrw(), data, size);
-
-	// The pipeline runs in-process (crashes here ARE bugs).
-	spv = spirv_preprocess::run_pipeline(spv);
-
-	// Tint conversion in a forked child — Tint may abort() on malformed SPIR-V.
-	size_t word_count = (size_t)spv.size() / 4;
-	const uint32_t *words = reinterpret_cast<const uint32_t *>(spv.ptr());
-
-	pid_t pid = fork();
-	if (pid == 0) {
-		// Child: suppress stdout/stderr, try conversion, exit.
-		int devnull = open("/dev/null", O_WRONLY);
-		if (devnull >= 0) {
-			dup2(devnull, STDOUT_FILENO);
-			dup2(devnull, STDERR_FILENO);
-			close(devnull);
-		}
-		char *error_msg = nullptr;
-		char *wgsl = tint_wrapper_spirv_to_wgsl(words, word_count, &error_msg);
-		free(wgsl);
-		free(error_msg);
-		_exit(0);
-	} else if (pid > 0) {
-		int status;
-		waitpid(pid, &status, 0);
-		// Parent continues regardless — Tint crashes are expected on random data.
-	}
-	// If fork() failed, skip Tint conversion (preprocessing was still tested).
-
-	return 0;
+static Vector<String> no_rendering_drivers() {
+	return Vector<String>();
 }
+
+// The registries have no unregister API, so the entries stay; a non-null factory keeps them safe to iterate.
+static DisplayServer *unavailable_display_server(const String &, DisplayServerEnums::WindowMode, DisplayServerEnums::VSyncMode, uint32_t, const Point2i *, const Size2i &, int, DisplayServerEnums::Context, int64_t, Error &r_error) {
+	r_error = ERR_UNAVAILABLE;
+	return nullptr;
+}
+
+static AccessibilityServer *unavailable_accessibility_server(Error &r_error) {
+	r_error = ERR_UNAVAILABLE;
+	return nullptr;
+}
+
+TEST_CASE("[DisplayServer] Registering the same driver twice keeps one entry") {
+	const int before = DisplayServer::get_create_function_count();
+	DisplayServer::register_create_function("registration_test", unavailable_display_server, no_rendering_drivers);
+	DisplayServer::register_create_function("registration_test", unavailable_display_server, no_rendering_drivers);
+	CHECK(DisplayServer::get_create_function_count() == before + 1);
+}
+
+TEST_CASE("[AccessibilityServer] Registering the same driver twice keeps one entry") {
+	const int before = AccessibilityServer::get_create_function_count();
+	AccessibilityServer::register_create_function("registration_test", unavailable_accessibility_server);
+	AccessibilityServer::register_create_function("registration_test", unavailable_accessibility_server);
+	CHECK(AccessibilityServer::get_create_function_count() == before + 1);
+}
+
+} // namespace TestServerRegistration

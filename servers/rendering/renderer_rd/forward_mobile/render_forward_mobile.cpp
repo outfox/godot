@@ -2848,8 +2848,8 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 						if (next_inst->mirror != inst->mirror) {
 							break;
 						}
-						// Same lightmap usage (affects pipeline version).
-						if (next_info.uses_lightmap != element_info.uses_lightmap) {
+						// Same lightmap usage and specular (affects pipeline version).
+						if (next_info.uses_lightmap != element_info.uses_lightmap || next_info.uses_lightmap_specular != element_info.uses_lightmap_specular) {
 							break;
 						}
 						// Same pipeline specialization (ubershader push constant must match).
@@ -3844,16 +3844,12 @@ RenderForwardMobile::RenderForwardMobile() {
 
 	{
 		//lightmaps
-		scene_state.max_lightmaps = MAX_LIGHTMAPS;
-		if (RD::get_singleton()->get_device_api_name() == "WebGPU") {
-			// Leave bindings for material textures, shadows and reflections on small adapters.
-			const uint32_t textures = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
-			scene_state.max_lightmaps = CLAMP(textures > 8 ? (textures - 8) / 4 : 1u, 1u, (uint32_t)MAX_LIGHTMAPS);
-		}
-		defines += "\n#define MAX_LIGHTMAP_TEXTURES " + itos(scene_state.max_lightmaps) + "\n";
-		defines += "\n#define MAX_LIGHTMAPS " + itos(scene_state.max_lightmaps) + "\n";
+		// On WebGPU the shader uses MAX_LIGHTMAP_TEXTURES_COMPACT slots; the defines stay constant like Forward+.
+		scene_state.max_lightmaps = RD::get_singleton()->get_driver_workarounds().compact_scene_bindings ? MAX_LIGHTMAPS_COMPACT : MAX_LIGHTMAPS;
+		defines += "\n#define MAX_LIGHTMAP_TEXTURES_COMPACT " + itos(MAX_LIGHTMAPS_COMPACT) + "\n";
+		defines += "\n#define MAX_LIGHTMAPS " + itos(MAX_LIGHTMAPS) + "\n";
 
-		scene_state.lightmap_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapData) * scene_state.max_lightmaps);
+		scene_state.lightmap_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapData) * MAX_LIGHTMAPS);
 	}
 	{
 		//captures

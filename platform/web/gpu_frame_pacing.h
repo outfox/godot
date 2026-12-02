@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  fuzz_preprocess_passes.cpp                                            */
+/*  gpu_frame_pacing.h                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,22 +28,42 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-// Fuzz spirv_preprocess::run_pipeline() without Tint.
-//
-// Catches crashes in the raw SPIR-V manipulation code (out-of-bounds, integer overflow, etc.).
+#pragma once
 
-#include "drivers/webgpu/spirv_preprocess.h"
-
-#include <cstddef>
 #include <cstdint>
-#include <cstring>
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-	Vector<uint8_t> spv;
-	spv.resize((int64_t)size);
-	if (size > 0) {
-		memcpy(spv.ptrw(), data, size);
+struct GpuFramePacing {
+	static constexpr uint32_t BOOT_FRAMES = 8;
+	bool waiting_for_pipelines = false;
+	uint32_t gpu_queue_skips = 0;
+	uint32_t complete_frames = 0;
+	uint64_t skipped_draws = 0;
+
+	bool begin_frame(bool p_automatic);
+	bool end_frame();
+
+	bool begin_frame(bool p_automatic, bool p_pending, bool p_full, uint64_t p_skipped_draws) {
+		waiting_for_pipelines = waiting_for_pipelines && p_pending;
+		if (p_automatic && waiting_for_pipelines) {
+			return false;
+		}
+		if (p_automatic && p_full) {
+			gpu_queue_skips++;
+			return false;
+		}
+		skipped_draws = p_skipped_draws;
+		return true;
 	}
-	spirv_preprocess::run_pipeline(spv);
-	return 0;
-}
+
+	bool end_frame(uint64_t p_skipped_draws, bool p_pending) {
+		if (complete_frames >= BOOT_FRAMES) {
+			return false;
+		}
+		if (skipped_draws == p_skipped_draws) {
+			complete_frames++;
+			return true;
+		}
+		waiting_for_pipelines = p_pending;
+		return false;
+	}
+};

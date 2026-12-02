@@ -47,10 +47,14 @@
 #include "scene/resources/image_texture.h"
 
 #include "modules/modules_enabled.gen.h" // IWYU pragma: keep. For mono.
-#ifdef MODULE_MONO_ENABLED
-#include "modules/mono/utils/path_utils.h"
-#endif
 #include "modules/svg/image_loader_svg.h"
+
+bool EditorExportPlatformWeb::is_safe_template_path(const String &p_path) {
+	if (p_path.is_empty() || p_path.is_absolute_path() || p_path.contains_char('\\')) {
+		return false;
+	}
+	return !p_path.split("/").has("..");
+}
 
 Error EditorExportPlatformWeb::_extract_template(const String &p_template, const String &p_dir, const String &p_name, bool pwa, bool &r_webgpu) {
 	Ref<FileAccess> io_fa;
@@ -68,13 +72,19 @@ Error EditorExportPlatformWeb::_extract_template(const String &p_template, const
 		return ERR_FILE_CORRUPT;
 	}
 
+	int next_entry;
 	do {
-		//get filename
-		unz_file_info info;
-		char fname[16384];
-		unzGetCurrentFileInfo(pkg, &info, fname, 16384, nullptr, 0, nullptr, 0);
-
-		String file = String::utf8(fname);
+		unz_file_info64 info = {};
+		String file;
+		if (godot_unzip_get_current_file_info(pkg, info, file) != UNZ_OK) {
+			unzClose(pkg);
+			return ERR_FILE_CORRUPT;
+		}
+		if (!is_safe_template_path(file)) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"), vformat(TTR("Invalid export template: \"%s\"."), p_template));
+			unzClose(pkg);
+			return ERR_FILE_CORRUPT;
+		}
 
 		// Skip folders.
 		if (file.ends_with("/")) {
@@ -94,16 +104,35 @@ Error EditorExportPlatformWeb::_extract_template(const String &p_template, const
 		if (file.begins_with("libgodot/")) {
 			continue;
 		}
+		const String relative = file.replace("godot", p_name);
+		if (!is_safe_template_path(relative)) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"), vformat(TTR("Invalid export template: \"%s\"."), p_template));
+			unzClose(pkg);
+			return ERR_FILE_CORRUPT;
+		}
 		Vector<uint8_t> data;
-		data.resize(info.uncompressed_size);
+		if (info.uncompressed_size > INT64_MAX || data.resize(info.uncompressed_size) != OK) {
+			unzClose(pkg);
+			return ERR_OUT_OF_MEMORY;
+		}
+		if (unzOpenCurrentFile(pkg) != UNZ_OK) {
+			unzClose(pkg);
+			return ERR_FILE_CORRUPT;
+		}
+		int64_t offset = 0;
+		while (offset < data.size()) {
+			int count = unzReadCurrentFile(pkg, data.ptrw() + offset, MIN(data.size() - offset, int64_t(INT32_MAX)));
+			if (count <= 0) {
+				break;
+			}
+			offset += count;
+		}
+		if (unzCloseCurrentFile(pkg) != UNZ_OK || offset != data.size()) {
+			unzClose(pkg);
+			return ERR_FILE_CORRUPT;
+		}
 
-		//read
-		unzOpenCurrentFile(pkg);
-		unzReadCurrentFile(pkg, data.ptrw(), data.size());
-		unzCloseCurrentFile(pkg);
-
-		//write
-		String dst = p_dir.path_join(file.replace("godot", p_name));
+		String dst = p_dir.path_join(relative);
 		String dst_dir = dst.get_base_dir();
 		if (!DirAccess::exists(dst_dir)) {
 			Error err = DirAccess::make_dir_recursive_absolute(dst_dir);
@@ -120,11 +149,13 @@ Error EditorExportPlatformWeb::_extract_template(const String &p_template, const
 			unzClose(pkg);
 			return ERR_FILE_CANT_WRITE;
 		}
-		f->store_buffer(data.ptr(), data.size());
-
-	} while (unzGoToNextFile(pkg) == UNZ_OK);
+		if (!f->store_buffer(data)) {
+			unzClose(pkg);
+			return ERR_FILE_CANT_WRITE;
+		}
+	} while ((next_entry = unzGoToNextFile(pkg)) == UNZ_OK);
 	unzClose(pkg);
-	return OK;
+	return next_entry == UNZ_END_OF_LIST_OF_FILE ? OK : ERR_FILE_CORRUPT;
 }
 
 Error EditorExportPlatformWeb::_write_or_error(const uint8_t *p_content, int p_size, String p_path) {
@@ -461,19 +492,17 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
 
 #ifdef MODULE_MONO_ENABLED
 	// 2dog: mirrors the managed ExportPlugin, which rejects playable C# web exports outside libgodot hosts.
-	// Pack exports do not pass through here, so the PCK/ZIP workflow stays available.
-	String sln_dir = GLOBAL_GET("dotnet/project/solution_directory");
-	sln_dir = sln_dir.begins_with("res://") ? sln_dir : "res://" + sln_dir;
-	if (!CoreGlobals::libgodot_host_instance && !OS::get_singleton()->get_cmdline_user_args().find("--2dog-host-pack") &&
-			FileAccess::exists(sln_dir.path_join(Path::get_csharp_project_name() + ".sln"))) {
-		r_error += TTR("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.") + "\n";
-		return false;
-	}
-	// 2dog: .NET web export remains experimental.
-	err += TTR("Exporting to Web when using C#/.NET is experimental.") + "\n";
-	if (extensions) {
-		r_error += TTR("Exporting C#/.NET with GDExtensions is currently not supported.") + "\n";
-		return false;
+	// Pack and ZIP exports, including patches, are checked in the export_pack*() and export_zip*() overrides.
+	if (_has_dotnet_feature(p_preset, p_debug)) {
+		if (!CoreGlobals::libgodot_host_instance && !EditorExport::is_host_pack()) {
+			r_error += TTR("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.") + "\n";
+			return false;
+		}
+		if (extensions) {
+			r_error += TTR("Exporting C#/.NET with GDExtensions is currently not supported.") + "\n";
+			return false;
+		}
+		err += TTR("Exporting to Web when using C#/.NET is experimental.") + "\n";
 	}
 #endif
 
@@ -537,6 +566,51 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
 	return list;
 }
 
+bool EditorExportPlatformWeb::_has_dotnet_feature(const Ref<EditorExportPreset> &p_preset, bool p_debug) const {
+	for (const Ref<EditorExportPlugin> &plugin : EditorExport::get_singleton()->get_export_plugins()) {
+		if (plugin->get_export_features(p_preset, p_debug).has("dotnet")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool EditorExportPlatformWeb::_rejects_csharp_pack(const Ref<EditorExportPreset> &p_preset, bool p_debug) {
+	if (EditorExport::is_full_export_blocked() || EditorExport::is_host_pack() || !_has_dotnet_feature(p_preset, p_debug)) {
+		return false;
+	}
+	add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), TTR("C# web packs can only be exported by a 2dog host; publish a 2dog web host instead."));
+	return true;
+}
+
+Error EditorExportPlatformWeb::export_pack(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+	if (_rejects_csharp_pack(p_preset, p_debug)) {
+		return ERR_UNAVAILABLE;
+	}
+	return EditorExportPlatform::export_pack(p_preset, p_debug, p_path, p_flags);
+}
+
+Error EditorExportPlatformWeb::export_zip(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+	if (_rejects_csharp_pack(p_preset, p_debug)) {
+		return ERR_UNAVAILABLE;
+	}
+	return EditorExportPlatform::export_zip(p_preset, p_debug, p_path, p_flags);
+}
+
+Error EditorExportPlatformWeb::export_pack_patch(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, const Vector<String> &p_patches, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+	if (_rejects_csharp_pack(p_preset, p_debug)) {
+		return ERR_UNAVAILABLE;
+	}
+	return EditorExportPlatform::export_pack_patch(p_preset, p_debug, p_path, p_patches, p_flags);
+}
+
+Error EditorExportPlatformWeb::export_zip_patch(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, const Vector<String> &p_patches, BitField<EditorExportPlatform::DebugFlags> p_flags) {
+	if (_rejects_csharp_pack(p_preset, p_debug)) {
+		return ERR_UNAVAILABLE;
+	}
+	return EditorExportPlatform::export_zip_patch(p_preset, p_debug, p_path, p_patches, p_flags);
+}
+
 Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_notify) {
 	const String custom_debug = p_preset->get("custom_template/debug");
 	const String custom_release = p_preset->get("custom_template/release");
@@ -567,6 +641,13 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 		return ERR_FILE_NOT_FOUND;
 	}
 
+	ExportNotifier notifier(*this, p_preset, p_debug, p_path, p_flags, p_notify);
+
+	// Check if any export plugin failed.
+	if (get_worst_message_type() == EXPORT_MESSAGE_ERROR) {
+		return ERR_SCRIPT_FAILED;
+	}
+
 	// Extract templates.
 	bool webgpu = false;
 	Error error = _extract_template(template_path, base_dir, base_name, pwa, webgpu);
@@ -577,13 +658,6 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
 	const String rendering_method = get_project_setting(p_preset, "rendering/renderer/rendering_method.web");
 	if (!webgpu && (rendering_method == "forward_plus" || rendering_method == "mobile")) {
 		add_message(EXPORT_MESSAGE_WARNING, TTR("Export"), TTR("The Forward+ and Mobile renderers require a Web export template built with WebGPU support (webgpu=yes)."));
-	}
-
-	ExportNotifier notifier(*this, p_preset, p_debug, p_path, p_flags, p_notify);
-
-	// Check if any export plugin failed.
-	if (get_worst_message_type() == EXPORT_MESSAGE_ERROR) {
-		return ERR_SCRIPT_FAILED;
 	}
 
 	// Export pck and shared objects

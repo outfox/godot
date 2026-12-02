@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  fuzz_split_samplers.cpp                                               */
+/*  test_main_timer_sync.cpp                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,24 +28,37 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-// Fuzz split_combined_samplers in isolation.
-//
-// The split allocates new IDs, rewrites entry points, manipulates bindings
-// and injects new instructions, so it is fuzzed on its own as well.
+#include "tests/test_macros.h"
 
-#include "drivers/webgpu/spirv_preprocess.h"
+TEST_FORCE_LINK(test_main_timer_sync)
 
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
+#include "main/main_timer_sync.h"
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-	Vector<uint8_t> spv;
-	spv.resize((int64_t)size);
-	if (size > 0) {
-		memcpy(spv.ptrw(), data, size);
-	}
+namespace TestMainTimerSync {
 
-	spirv_preprocess::split_combined_samplers(spv);
-	return 0;
+TEST_CASE("[MainTimerSync] advance_with_delta accumulates sub-tick deltas into whole physics steps") {
+	MainTimerSync sync;
+	const double delta = 0.0075; // 0.45 ticks at 60 Hz.
+
+	MainFrameTime frame = sync.advance_with_delta(delta, 60, 8);
+	CHECK(frame.process_step == doctest::Approx(delta));
+	CHECK(frame.physics_steps == 0);
+	CHECK(frame.interpolation_fraction == doctest::Approx(0.45));
+
+	frame = sync.advance_with_delta(delta, 60, 8);
+	CHECK(frame.physics_steps == 0);
+	CHECK(frame.interpolation_fraction == doctest::Approx(0.9));
+
+	frame = sync.advance_with_delta(delta, 60, 8);
+	CHECK(frame.physics_steps == 1);
+	CHECK(frame.interpolation_fraction == doctest::Approx(0.35));
 }
+
+TEST_CASE("[MainTimerSync] advance_with_delta caps the physics steps of a long stall") {
+	MainTimerSync sync;
+	const MainFrameTime frame = sync.advance_with_delta(2.0, 60, 8);
+	CHECK(frame.process_step == doctest::Approx(2.0));
+	CHECK(frame.physics_steps == 8);
+}
+
+} // namespace TestMainTimerSync

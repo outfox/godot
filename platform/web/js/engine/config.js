@@ -358,10 +358,27 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 	 * @return {!Object}
 	 */
 	Config.prototype.getModuleConfig = function (loadPath, response) {
-		const dirPath = loadPath.split('/').slice(0, -1).join('/');
+		const dirPath = loadPath.slice(0, loadPath.lastIndexOf('/') + 1);
 
 		let r = response;
 		const gdext = this.gdextensionLibs;
+		// 2dog: .NET binaries load like the engine's own files (precompressed siblings, HTML fallback, progress).
+		let loadDotnetResource = null;
+		if (this.precompressedSuffix || this.onDotnetProgress) {
+			const preloader = new Preloader();
+			const suffix = this.precompressedSuffix;
+			const onProgress = this.onDotnetProgress;
+			let loaded = 0;
+			const onBytes = onProgress
+				? function (count) {
+					loaded += count;
+					onProgress(loaded);
+				}
+				: null;
+			loadDotnetResource = function (url) {
+				return preloader.loadPromise(url, 0, true, suffix, onBytes);
+			};
+		}
 		return {
 			'print': this.onPrint,
 			'printErr': this.onPrintError,
@@ -405,7 +422,7 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 					if (path === 'dotnet.native.wasm') {
 						return `${loadPath}.wasm`;
 					}
-					return `${dirPath}/_framework/${path}`;
+					return `${dirPath}_framework/${path}`;
 				}
 				return path;
 			},
@@ -415,8 +432,7 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 				return tempResponse;
 			},
 			'godotSharpImports': this.dotnetModuleImports,
-			'godotPrecompressedSuffix': this.precompressedSuffix,
-			'godotOnDotnetProgress': this.onDotnetProgress,
+			'godotLoadResource': loadDotnetResource,
 		};
 	};
 

@@ -52,7 +52,7 @@ LIBGODOT_API int libgodot_ios_create(int p_argc, char *p_argv[], GDExtensionInit
 LIBGODOT_API void *libgodot_ios_view_controller(void);
 
 // p_started runs on the main thread after the main loop initialized (the scene tree exists); p_quit_requested
-// runs once when the main loop asks to quit. Either may be null.
+// runs once when the main loop asks to quit, or when starting fails (no started callback follows). Either may be null.
 LIBGODOT_API void libgodot_ios_set_callbacks(libgodot_ios_callback p_started, libgodot_ios_callback p_quit_requested, void *p_userdata);
 
 LIBGODOT_API bool libgodot_ios_is_created(void);
@@ -70,7 +70,8 @@ LIBGODOT_API void libgodot_ios_on_enter_background(void);
 LIBGODOT_API void libgodot_ios_on_exit_background(void);
 LIBGODOT_API void libgodot_ios_on_memory_warning(void);
 
-// Main::cleanup and OS teardown; also run from UIApplicationWillTerminateNotification.
+// Main::cleanup and OS teardown; also run from UIApplicationWillTerminateNotification. Clears the callbacks and
+// userdata, so a host that creates Godot again calls libgodot_ios_set_callbacks again.
 LIBGODOT_API void libgodot_ios_terminate(void);
 
 #ifdef __cplusplus

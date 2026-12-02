@@ -1589,11 +1589,10 @@ void RenderingDevice::_texture_download_copy_region(const TextureGetDataRequest 
 
 	write_ptr += ((p_region.texture_offset.y / block_h) * (w / block_w) + (p_region.texture_offset.x / block_w)) * unit_size;
 
-	if (p_request.gpu_pixel_size > 0 && block_w == 1 && block_h == 1) {
-		// Driver promoted the format (e.g. R8→R32Float). The staging
-		// buffer holds GPU-format data that must be converted back.
+	if (p_request.gpu_format != RDD::DATA_FORMAT_MAX && block_w == 1 && block_h == 1) {
+		// Driver promoted or downgraded the format; convert using stored formats (texture may already be freed).
 		uint32_t dst_pitch = (w / block_w) * unit_size;
-		driver->texture_readback_convert(p_request.driver_texture_id,
+		driver->texture_readback_convert(p_request.gpu_format, p_request.format,
 				read_ptr, p_region.row_pitch,
 				write_ptr, dst_pitch,
 				region_w, region_h);
@@ -2172,6 +2171,12 @@ RID RenderingDevice::external_texture_create(ExternalTextureShareHandleType p_ha
 	ERR_FAIL_UNSIGNED_INDEX_V(uint32_t(p_handle_type), 32u, RID());
 	ERR_FAIL_COND_V_MSG(!(driver->external_texture_supported_handle_types() & (1u << p_handle_type)), RID(),
 			"The rendering driver does not support this external texture handle type.");
+	ERR_FAIL_COND_V_MSG(format_has_depth(p_format) || format_has_stencil(p_format), RID(), "External textures cannot use depth or stencil formats.");
+	uint32_t block_w = 0, block_h = 0;
+	get_compressed_image_format_block_dimensions(p_format, block_w, block_h);
+	ERR_FAIL_COND_V_MSG(block_w != 1 || block_h != 1, RID(), "External textures cannot use compressed formats.");
+	const bool importing = p_handle_type == EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_D3D11_KMT_KEYED_MUTEX || p_handle_type == EXTERNAL_TEXTURE_SHARE_HANDLE_TYPE_D3D11_NT_KEYED_MUTEX;
+	ERR_FAIL_COND_V_MSG(importing && p_import_handle == 0, RID(), "Importing an external texture requires a non-zero import handle.");
 
 	uint64_t export_handle = 0;
 	RDD::TextureID driver_id = driver->external_texture_create(p_handle_type, p_format, p_width, p_height, p_import_handle, &export_handle);
@@ -2229,6 +2234,7 @@ Error RenderingDevice::external_texture_present(RID p_from_texture, RID p_to_ext
 			"The destination is not an external texture (see external_texture_create).");
 	Texture *from = texture_owner.get_or_null(p_from_texture);
 	ERR_FAIL_NULL_V(from, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(from->format != to->format, ERR_INVALID_PARAMETER, "The source and the external texture must have the same format.");
 
 	Error err = texture_copy(p_from_texture, p_to_external_texture, Vector3(), Vector3(),
 			Vector3(MIN(from->width, to->width), MIN(from->height, to->height), 1), 0, 0, 0, 0);
@@ -3106,6 +3112,7 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), Vector<uint8_t>(),
 			"Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 
+	ERR_FAIL_COND_V_MSG(!driver->texture_supports_full_readback(tex->driver_id), Vector<uint8_t>(), "The rendering driver cannot read back all aspects of this texture format.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, Vector<uint8_t>());
 
 	// Clear the texture if the driver requires it during its first use.
@@ -3176,7 +3183,7 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 		buffer_data.resize(tight_buffer_size);
 
 		uint8_t *write_ptr = buffer_data.ptrw();
-		const uint32_t gpu_pixel_size = driver->texture_get_gpu_pixel_size(tex->driver_id);
+		const RDD::DataFormat gpu_format = driver->texture_get_gpu_format(tex->driver_id);
 
 		for (uint32_t i = 0; i < tex->mipmaps; i++) {
 			uint32_t width = 0, height = 0, depth = 0;
@@ -3197,8 +3204,8 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 			const uint8_t *rp = read_ptr + copy_regions[i].buffer_offset;
 			uint32_t row_pitch = mip_layouts[i].row_pitch;
 
-			if (gpu_pixel_size > 0 && block_w == 1 && block_h == 1) {
-				driver->texture_readback_convert(tex->driver_id, rp, row_pitch, write_ptr, tight_row_pitch, width, height * depth);
+			if (gpu_format != RDD::DATA_FORMAT_MAX && block_w == 1 && block_h == 1) {
+				driver->texture_readback_convert(gpu_format, tex->format, rp, row_pitch, write_ptr, tight_row_pitch, width, height * depth);
 				write_ptr += tight_mip_size;
 			} else if (tight_row_pitch == row_pitch) {
 				// Same row pitch, we can copy directly.
@@ -3229,6 +3236,7 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 
 	ERR_FAIL_COND_V_MSG(tex->bound, ERR_INVALID_PARAMETER, "Texture can't be retrieved while a draw list that uses it as part of a framebuffer is being created. Ensure the draw list is finalized (and that the color/depth texture using it is not set to `RenderingDevice.FINAL_ACTION_CONTINUE`) to retrieve this texture.");
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER, "Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
+	ERR_FAIL_COND_V_MSG(!driver->texture_supports_full_readback(tex->driver_id), ERR_UNAVAILABLE, "The rendering driver cannot read back all aspects of this texture format.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, ERR_INVALID_PARAMETER);
 
 	// Clear the texture if the driver requires it during its first use.
@@ -3250,7 +3258,7 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	get_data_request.format = tex->format;
 	get_data_request.mipmaps = tex->mipmaps;
 	get_data_request.gpu_pixel_size = driver->texture_get_gpu_pixel_size(tex->driver_id);
-	get_data_request.driver_texture_id = tex->driver_id;
+	get_data_request.gpu_format = driver->texture_get_gpu_format(tex->driver_id);
 
 	uint32_t block_w, block_h;
 	get_compressed_image_format_block_dimensions(tex->format, block_w, block_h);
@@ -3267,7 +3275,7 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	uint32_t logic_h = tex->height;
 	uint32_t mipmap_offset = 0;
 	uint32_t block_write_offset;
-	uint32_t block_write_amount;
+	uint32_t block_write_amount = 0;
 	StagingRequiredAction required_action;
 
 	// 2dog: Pending downloads use one dedicated staging buffer sized for all regions instead of the pooled blocks.
@@ -4711,7 +4719,7 @@ Vector<uint8_t> RenderingDevice::shader_compile_binary_from_spirv(const Vector<S
 	Ref<RenderingShaderContainer> shader_container = container_format.create_container();
 	ERR_FAIL_COND_V(shader_container.is_null(), Vector<uint8_t>());
 
-#ifdef DEV_ENABLED
+#if defined(DEV_ENABLED) || defined(TOOLS_ENABLED)
 	// For drivers/webgpu/tests/shader_corpus/validate_spirv_dump.mjs. The hash keeps versions with equal names apart.
 	static const String dump_dir = OS::get_singleton()->get_environment("GODOT_DUMP_SPIRV");
 	if (!dump_dir.is_empty()) {
@@ -9742,6 +9750,14 @@ void RenderingDevice::finalize() {
 	// Erase the transfer workers after all resources have been freed.
 	_free_transfer_workers();
 
+	// 2dog: Drop pending downloads without calling back; their callbacks are never delivered.
+	for (const PendingDownload &download : pending_downloads) {
+		if (download.owns_staging) {
+			driver->buffer_free(download.staging);
+		}
+	}
+	pending_downloads.clear();
+
 	// Free everything pending.
 	for (uint32_t i = 0; i < frames.size(); i++) {
 		int f = (frame + i) % frames.size();
@@ -9778,13 +9794,6 @@ void RenderingDevice::finalize() {
 		driver->buffer_free(download_staging_buffers.blocks[i].driver_id);
 	}
 
-	// 2dog: Drop pending downloads without calling back; their callbacks are never delivered.
-	for (const PendingDownload &download : pending_downloads) {
-		if (download.owns_staging) {
-			driver->buffer_free(download.staging);
-		}
-	}
-	pending_downloads.clear();
 	for (const KeyValue<RID, BufferReadback> &E : buffer_readbacks) {
 		if (E.value.staging) {
 			driver->buffer_free(E.value.staging);
