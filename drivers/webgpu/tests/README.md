@@ -50,7 +50,8 @@ through the actual shader, layout and uniform-set paths:
 ```
 
 `scaled_aa.gd` checks FXAA and SMAA with 3D scaling; run it with `--rendering-method mobile` too, whose
-RGB10A2 intermediates cannot be WebGPU storage textures.
+RGB10A2 intermediates cannot be WebGPU storage textures. `readback.gd` reads back one layer of a mipmapped
+texture array and the depth aspect of a cleared depth texture.
 
 `web_readback/` checks asynchronous readback in a browser, where downloads complete only after a map: the
 synchronous getters lag one request behind, callbacks arrive in request order, and a texture freed while its
