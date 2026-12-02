@@ -7,7 +7,7 @@ Import("env")
 Import("env_modules")
 
 if env["platform"] == "web":
-    env.AddJSLibraries(["web/setjmp_stub.js"])
+    env.AddJSLibraries(["web/wasm_setjmp.js"])
     env.AddJSPre(["web/callMain_stub.js"])
     env["CUSTOM_GODOT_JS"] = env.File("web/mono_bridge.js")
 
