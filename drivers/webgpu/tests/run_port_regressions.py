@@ -74,18 +74,18 @@ subprocess.run(
 subprocess.run(["node", str(target)], check=True)
 
 # Header-only driver helpers build against the real engine headers instead of the converter shims. The engine
-# headers include gdextension_interface.gen.h, which only an engine build generates.
+# headers include gdextension_interface.gen.h, which only an engine build generates. Regenerate it on every run, so a
+# reused output directory never shadows the current interface.
 generated = output / "gen"
-if not (root / "core/extension/gdextension_interface.gen.h").is_file():
-    sys.path[:0] = [str(root), str(root / "core/extension")]
-    import make_interface_header
+sys.path[:0] = [str(root), str(root / "core/extension")]
+import make_interface_header
 
-    (generated / "core/extension").mkdir(parents=True, exist_ok=True)
-    make_interface_header.run(
-        [str(generated / "core/extension/gdextension_interface.gen.h")],
-        [str(root / "core/extension/gdextension_interface.json")],
-        None,
-    )
+(generated / "core/extension").mkdir(parents=True, exist_ok=True)
+make_interface_header.run(
+    [str(generated / "core/extension/gdextension_interface.gen.h")],
+    [str(root / "core/extension/gdextension_interface.json")],
+    None,
+)
 target = output / "texel_convert.js"
 port = root / "thirdparty/emdawnwebgpu/emdawnwebgpu.port.py"
 subprocess.run(
