@@ -79,5 +79,6 @@ public:
 	virtual bool has_library_changed() const override;
 	virtual bool library_exists() const override;
 
+	void get_library_paths(const String &p_host_dir, String &r_library, Vector<String> &r_dependencies) const;
 	Error parse_gdextension_file(const String &p_path);
 };

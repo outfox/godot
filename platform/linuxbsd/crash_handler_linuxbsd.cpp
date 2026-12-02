@@ -387,7 +387,7 @@ static void handle_crash(int sig) {
 // Never replace a handler the host or runtime installed (e.g. libgodot hosts, .NET).
 static void install_handler(int p_signal) {
 	struct sigaction current;
-	if (sigaction(p_signal, nullptr, &current) == 0 && !(current.sa_flags & SA_SIGINFO) && current.sa_handler == SIG_DFL) {
+	if (sigaction(p_signal, nullptr, &current) == 0 && current.sa_handler == SIG_DFL) {
 		signal(p_signal, handle_crash);
 	}
 }

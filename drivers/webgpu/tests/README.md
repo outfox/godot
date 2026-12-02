@@ -59,6 +59,9 @@ For release Web exports, set the project main loop to `WebGPUReadbackProbe` and 
 `native_smoke/strip_rollover.gd` checks the final pixel from direct and indirect 16-bit strips after the
 8192nd push-constant slot. Run it with the same native WebGPU options and `--script res://strip_rollover.gd`.
 
+Run `--script res://specialization.gd` with the same options to check a frozen vertex specialization alongside a fragment WGSL override.
+`--script res://lightmap_batch.gd` compares a directional lightmap’s specular highlight alone and beside an opaque draw with specular disabled.
+
 `native_smoke/msaa.gd` checks effective root/SubViewport sample counts, 2D HDR and
 SDR pixels, runtime MSAA switching, direct texture sample-count fallback,
 and rejection of unsupported pipeline requests. From the outer 2dog checkout, run it against a rebuilt

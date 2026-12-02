@@ -215,3 +215,14 @@ test('$GodotDylink__deps includes UTF8ToString and conditional Emscripten librar
 	assert.ok(mtDeps.includes('$wasmExports'));
 	assert.ok(mtDeps.includes('$wasmImports'));
 });
+
+test('thread loads align each shared library and reuse the published bases on another worker', () => {
+	const loader = runtime();
+	const worker = runtime();
+	const bytes = sideModule({ mem: [0, 0, 1, 3] });
+	for (const [index, name, base] of [[0, 'a.wasm', 8], [1, 'b.wasm', 16]]) {
+		const layout = loader.threadLoad(index, name, bytes, null);
+		assert.equal(JSON.parse(layout).tableBase, base);
+		assert.equal(worker.threadLoad(index, name, bytes, layout), layout);
+	}
+});

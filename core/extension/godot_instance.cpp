@@ -239,6 +239,7 @@ int libgodot_desktop_import_project(const char *p_project_path, int p_extra_argc
 	return -1;
 #else
 	ERR_FAIL_NULL_V(p_project_path, EXIT_FAILURE);
+	ERR_FAIL_COND_V(p_extra_argc < 0 || (p_extra_argc > 0 && !p_extra_argv), EXIT_FAILURE);
 	ERR_FAIL_COND_V_MSG(embedded_instance != nullptr || embedded_os != nullptr, EXIT_FAILURE,
 			"libgodot_import_project cannot run while a Godot instance exists in this process.");
 
@@ -246,6 +247,7 @@ int libgodot_desktop_import_project(const char *p_project_path, int p_extra_argc
 
 	Vector<char *> argv = { const_cast<char *>("--headless"), const_cast<char *>("--import"), const_cast<char *>("--path"), const_cast<char *>(p_project_path) };
 	for (int i = 0; i < p_extra_argc; i++) {
+		ERR_FAIL_NULL_V(p_extra_argv[i], EXIT_FAILURE);
 		argv.push_back(const_cast<char *>(p_extra_argv[i]));
 	}
 	return p_run(argv.size(), argv.ptrw());
@@ -257,6 +259,7 @@ int libgodot_desktop_export_pack(const char *p_project_path, const char *p_prese
 	return -1;
 #else
 	ERR_FAIL_NULL_V(p_project_path, EXIT_FAILURE);
+	ERR_FAIL_COND_V(p_extra_argc < 0 || (p_extra_argc > 0 && !p_extra_argv), EXIT_FAILURE);
 	ERR_FAIL_NULL_V(p_preset, EXIT_FAILURE);
 	ERR_FAIL_NULL_V(p_output_path, EXIT_FAILURE);
 	ERR_FAIL_COND_V_MSG(embedded_instance != nullptr || embedded_os != nullptr, EXIT_FAILURE,
@@ -269,6 +272,7 @@ int libgodot_desktop_export_pack(const char *p_project_path, const char *p_prese
 	Vector<char *> argv = { const_cast<char *>("--headless"), const_cast<char *>("--export-pack"), const_cast<char *>(p_preset),
 		const_cast<char *>(p_output_path), const_cast<char *>("--path"), const_cast<char *>(p_project_path) };
 	for (int i = 0; i < p_extra_argc; i++) {
+		ERR_FAIL_NULL_V(p_extra_argv[i], EXIT_FAILURE);
 		argv.push_back(const_cast<char *>(p_extra_argv[i]));
 	}
 	// 2dog: the single writer of the host pack flag; EditorExport::is_host_pack() and GodotTools' ExportPlugin read it.

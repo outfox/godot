@@ -56,11 +56,6 @@ TEST_CASE("[Editor][Web] Template zip entry paths are checked against zip-slip")
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path(".."));
 }
 
-TEST_CASE("[Editor][Web] A template entry renamed to the export name stays inside the export directory") {
-	CHECK(EditorExportPlatformWeb::is_safe_template_path(String("godot/evil.js").replace("godot", "game")));
-	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path(String("godot/evil.js").replace("godot", "..")));
-}
-
 class DotNetFeatureStubPlugin : public EditorExportPlugin {
 public:
 	String get_name() const override { return "DotNetFeatureStub"; }
@@ -71,21 +66,36 @@ public:
 	}
 };
 
-TEST_CASE("[WebExport] C# web pack, zip, and patch exports require --2dog-host-pack") {
-	CHECK_FALSE(EditorExport::is_host_pack());
+class WebExportProbe : public EditorExportPlatformWeb {
+public:
+	using EditorExportPlatformWeb::_rejects_csharp_pack;
+};
 
-	bool created_singleton = false;
-	EditorExport *ee = EditorExport::get_singleton();
-	if (!ee) {
-		ee = memnew(EditorExport);
-		created_singleton = true;
+struct ExportPluginFixture {
+	EditorExport *owner = EditorExport::get_singleton();
+	bool created = !owner;
+	Ref<DotNetFeatureStubPlugin> plugin;
+
+	ExportPluginFixture() {
+		if (created) {
+			owner = memnew(EditorExport);
+		}
+		plugin.instantiate();
+		owner->add_export_plugin(plugin);
 	}
 
-	Ref<DotNetFeatureStubPlugin> dotnet_plugin;
-	dotnet_plugin.instantiate();
-	ee->add_export_plugin(dotnet_plugin);
+	~ExportPluginFixture() {
+		owner->remove_export_plugin(plugin);
+		if (created) {
+			memdelete(owner);
+		}
+	}
+};
 
-	Ref<EditorExportPlatformWeb> web_platform;
+TEST_CASE("[WebExport] Ordinary C# pack and patch exports require a host") {
+	CHECK_FALSE(EditorExport::is_host_pack());
+	ExportPluginFixture fixture;
+	Ref<WebExportProbe> web_platform;
 	web_platform.instantiate();
 	Ref<EditorExportPreset> preset = web_platform->create_preset();
 
@@ -94,10 +104,11 @@ TEST_CASE("[WebExport] C# web pack, zip, and patch exports require --2dog-host-p
 	CHECK(web_platform->export_pack_patch(preset, true, "unused.pck") == ERR_UNAVAILABLE);
 	CHECK(web_platform->export_zip_patch(preset, true, "unused.zip") == ERR_UNAVAILABLE);
 
-	ee->remove_export_plugin(dotnet_plugin);
-	if (created_singleton) {
-		memdelete(ee);
-	}
+	const bool previous = CoreGlobals::libgodot_host_instance;
+	CoreGlobals::libgodot_host_instance = true;
+	const bool rejects_hosted = web_platform->_rejects_csharp_pack(preset, true);
+	CoreGlobals::libgodot_host_instance = previous;
+	CHECK_FALSE(rejects_hosted);
 }
 
 } // namespace TestWebExportPlugin

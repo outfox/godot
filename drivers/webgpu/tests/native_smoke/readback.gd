@@ -3,6 +3,7 @@ extends SceneTree
 
 var buffer: RID
 var buffer_complete := false
+var failed := false
 var next_callback := 0
 var remaining_frames := 300
 
@@ -88,6 +89,8 @@ func _buffer_delivered() -> void:
 	_finish_if_ready()
 
 func _finish_if_ready() -> void:
+	if failed:
+		return
 	if next_callback == 2 and (buffer_complete or not OS.has_feature("web")):
 		print("WEBGPU_READBACK_PASSED")
 		quit()
@@ -101,5 +104,6 @@ func _process(_delta: float) -> bool:
 	return false
 
 func _fail(message: String) -> void:
+	failed = true
 	push_error(message)
 	quit(1)

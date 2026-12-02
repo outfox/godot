@@ -6,9 +6,12 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	if RenderingServer.get_current_rendering_driver_name() != "webgpu":
+		push_error("Strip rollover requires the WebGPU rendering driver")
+		quit(1)
+		return
 	for indirect in [false, true]:
 		if not _draw_strip(indirect):
-			push_error("16-bit strip lost its pipeline on push-constant page rollover (indirect=%s)" % indirect)
 			quit(1)
 			return
 	print("WEBGPU_STRIP_ROLLOVER_PASSED")
@@ -17,7 +20,8 @@ func _run() -> void:
 
 func _draw_strip(indirect: bool) -> bool:
 	var rd := RenderingServer.create_local_rendering_device()
-	if rd == null or RenderingServer.get_current_rendering_driver_name() != "webgpu":
+	if rd == null:
+		push_error("Could not create a local WebGPU device for strip rollover")
 		return false
 	var source := RDShaderSource.new()
 	source.source_vertex = """#version 450
@@ -67,4 +71,7 @@ void main() { color = pc.color; }"""
 	for rid in [command, index_array, indices, pipeline, framebuffer, target, shader]:
 		rd.free_rid(rid)
 	rd.free()
-	return result == PackedByteArray([0, 255, 0, 255])
+	if result != PackedByteArray([0, 255, 0, 255]):
+		push_error("Expected a green pixel after strip rollover (indirect=%s), received %s" % [indirect, result])
+		return false
+	return true

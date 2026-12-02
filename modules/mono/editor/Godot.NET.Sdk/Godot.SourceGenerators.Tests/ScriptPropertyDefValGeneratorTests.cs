@@ -1,3 +1,4 @@
+using System.IO;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -42,9 +43,16 @@ public class ScriptPropertyDefValGeneratorTests
     [Fact]
     public async Task Inheritance()
     {
-        await CSharpSourceGeneratorVerifier<ScriptPropertyDefValGenerator>.VerifyNoCompilerDiagnostics(
-            new string[] { "Inheritance.cs" },
-            new string[] { "InheritanceBase_ScriptPropertyDefVal.generated.cs", "InheritanceChild_ScriptPropertyDefVal.generated.cs" }
+        var test = CSharpSourceGeneratorVerifier<ScriptPropertyDefValGenerator>.MakeVerifier(
+            new[] { "Inheritance.cs" },
+            new[] { "InheritanceBase_ScriptPropertyDefVal.generated.cs", "InheritanceChild_ScriptPropertyDefVal.generated.cs" }
         );
+        // PropertyName is supplied by the companion ScriptPropertiesGenerator.
+        foreach (string type in new[] { "InheritanceBase", "InheritanceChild" })
+        {
+            string file = $"{type}_ScriptProperties.generated.cs";
+            test.TestState.Sources.Add((file, File.ReadAllText(Path.Combine(Constants.GeneratedSourceFolderPath, file))));
+        }
+        await test.RunAsync();
     }
 }

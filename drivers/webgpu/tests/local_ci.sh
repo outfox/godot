@@ -8,7 +8,7 @@ for tool in uv node; do
 done
 
 uv run --no-project python -m unittest discover -s drivers/webgpu/tests -p 'test_*.py' -v
-node --test drivers/webgpu/tests/engine_boot.test.mjs drivers/webgpu/tests/shader_corpus/validate_spirv_dump.test.mjs
+node --test platform/web/tests/*.test.mjs drivers/webgpu/tests/engine_boot.test.mjs drivers/webgpu/tests/shader_corpus/validate_spirv_dump.test.mjs
 node drivers/webgpu/tests/preprocessing_tests/run_tests.mjs
 
 if command -v glslangValidator >/dev/null; then
@@ -20,7 +20,11 @@ fi
 # Needs an Emscripten SDK; the archive checks (storage_access, shader_edge_cases, ...) also need a built web archive.
 if [[ -n "${WEBGPU_EMSCRIPTEN:-}" ]]; then
     archive_args=()
-    [[ -n "${WEBGPU_PORT_ARCHIVE:-}" ]] && archive_args=(--archive "$WEBGPU_PORT_ARCHIVE")
+    if [[ -n "${WEBGPU_PORT_ARCHIVE:-}" ]]; then
+        archive_args=(--archive "$WEBGPU_PORT_ARCHIVE")
+    else
+        echo "Skipping archive-linked WebGPU regressions: set WEBGPU_PORT_ARCHIVE to the built web archive."
+    fi
     uv run --no-project python drivers/webgpu/tests/run_port_regressions.py --emscripten "$WEBGPU_EMSCRIPTEN" \
         ${archive_args[@]+"${archive_args[@]}"} --output "$(mktemp -d)"
 else

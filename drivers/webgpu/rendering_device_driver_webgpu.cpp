@@ -1266,8 +1266,7 @@ void RenderingDeviceDriverWebGPU::_readback_map_cb(WGPUMapAsyncStatus p_status, 
 	}
 	entry->callback_pending = false;
 
-	// Source was freed while the async map was in flight. Clean up the
-	// orphaned entry that was kept alive specifically for this callback.
+	// The entry was released while the map was pending. This callback owns its remaining resources.
 	if (entry->cancelled) {
 		if (entry->staging) {
 			// map_complete: texture_get_data already unmapped via the map-state probe.
@@ -3408,7 +3407,6 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 	HashSet<uint32_t> wgsl_read_storage_to_sampled;
 
 	// --- Create one WGPUShaderModule per stage ---
-	bool detected_override_declarations = false;
 	Vector<RenderingShaderContainer::Shader> &stage_shaders = p_shader_container->shaders;
 	// Translate every stage first: fragment storage rewrites depend on what the vertex stage declares.
 	LocalVector<CharString> stage_wgsl;
@@ -3421,7 +3419,15 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 			error_text = "WebGPU: failed to load baked shader stage.";
 			break;
 		}
-		shader->stage_spirv[(int)s.shader_stage] = spv_bytes;
+		if (!shader_refl.specialization_constants.is_empty() && spirv_preprocess::requires_specialization_freeze(spv_bytes)) {
+			const uint32_t stage_bit = 1U << s.shader_stage;
+			for (const ShaderSpecializationConstant &constant : shader_refl.specialization_constants) {
+				if (constant.stages.has_flag(stage_bit)) {
+					shader->frozen_stages_by_spec_id[constant.constant_id] |= stage_bit;
+					shader->stage_spirv[s.shader_stage] = spv_bytes;
+				}
+			}
+		}
 		if (s.shader_stage == SHADER_STAGE_VERTEX) {
 			if (!_collect_storage_buffer_bindings(stage_wgsl[i].get_data(), shader->vertex_storage_buffers)) {
 				error_text = "WebGPU: invalid vertex resource metadata.";
@@ -3452,7 +3458,6 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 			error_text = "WebGPU: invalid shader resource metadata.";
 			break;
 		}
-		detected_override_declarations |= reflection_info.has_overrides;
 		for (uint32_t id : reflection_info.overrides) {
 			shader->stage_override_ids[s.shader_stage].insert(id);
 		}
@@ -3528,15 +3533,6 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 
 		if (s.shader_stage < 6) {
 			shader->stage_wgsl[s.shader_stage] = wgsl_cs;
-		}
-	}
-
-	shader->has_override_declarations = detected_override_declarations;
-	if (detected_override_declarations) {
-		print_verbose(vformat("WebGPU: shader '%s' has override declarations - will use pipeline constants for specialization.", shader->name));
-		// Only the legacy specialization path patches SPIR-V.
-		for (PackedByteArray &spirv : shader->stage_spirv) {
-			spirv = PackedByteArray();
 		}
 	}
 
@@ -4892,6 +4888,14 @@ void RenderingDeviceDriverWebGPU::command_clear_buffer(CommandBufferID p_cmd_buf
 	wgpuCommandEncoderClearBuffer(cmd->encoder, buf->handle, p_offset, size);
 }
 
+static constexpr bool _copy_ends_at_slice_boundary(uint64_t p_offset, uint64_t p_size, uint64_t p_requested_size, uint64_t p_slice_stride) {
+	const uint64_t offset_in_slice = p_slice_stride ? p_offset % p_slice_stride : p_offset;
+	return offset_in_slice <= p_requested_size && p_size == p_requested_size - offset_in_slice;
+}
+
+static_assert(_copy_ends_at_slice_boundary(256 + 12, 3, 15, 256));
+static_assert(!_copy_ends_at_slice_boundary(256 + 8, 3, 15, 256));
+
 void RenderingDeviceDriverWebGPU::command_copy_buffer(CommandBufferID p_cmd_buffer, BufferID p_src_buffer, BufferID p_dst_buffer, VectorView<BufferCopyRegion> p_regions) {
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	WGBuffer *src = (WGBuffer *)(p_src_buffer.id);
@@ -4909,15 +4913,20 @@ void RenderingDeviceDriverWebGPU::command_copy_buffer(CommandBufferID p_cmd_buff
 	// the last-written value rather than the per-canvas value.  Using the
 	// encoder copy preserves the staging→dst copy order relative to draws.
 	// 2dog: the staging upload below must skip invalid regions too, so a skipped region submits no GPU work at all.
-	const auto region_valid = [dst](const BufferCopyRegion &p_region, bool p_report) {
+	const auto region_valid = [src, dst](const BufferCopyRegion &p_region, bool p_report) {
 		// 2dog: WebGPU copies need 4-byte offsets; an invalid one would drop the whole command buffer.
 		if ((p_region.src_offset | p_region.dst_offset) & 3ULL) {
 			ERR_FAIL_COND_V_MSG(p_report, false, vformat("WebGPU: buffer copy offsets must be multiples of 4 (src %d, dst %d); region skipped.", (int64_t)p_region.src_offset, (int64_t)p_region.dst_offset));
 			return false;
 		}
+		if (p_region.src_offset > src->size || p_region.size > src->size - p_region.src_offset ||
+				p_region.dst_offset > dst->size || p_region.size > dst->size - p_region.dst_offset) {
+			ERR_FAIL_COND_V_MSG(p_report, false, "WebGPU: buffer copy region exceeds the allocation.");
+			return false;
+		}
 		// 2dog: sizes are rounded up to 4 bytes. That is harmless in staging memory and in the padding at a buffer's
 		// end; anywhere else it would overwrite the bytes after the range, which no CPU copy could restore.
-		if ((p_region.size & 3ULL) && !dst->is_readback && !dst->shadow_map && p_region.dst_offset + p_region.size < dst->requested_size) {
+		if ((p_region.size & 3ULL) && !dst->is_readback && !_copy_ends_at_slice_boundary(p_region.dst_offset, p_region.size, dst->requested_size, dst->per_frame_size)) {
 			ERR_FAIL_COND_V_MSG(p_report, false, vformat("WebGPU: buffer copy of %d bytes at offset %d is not a multiple of 4 bytes; region skipped.", (int64_t)p_region.size, (int64_t)p_region.dst_offset));
 			return false;
 		}
@@ -7122,7 +7131,7 @@ void RenderingDeviceDriverWebGPU::_prewarm_pipeline(WGPipelineWrapper *p_pw) {
 #endif
 	const WGDeferredPipeline *d = p_pw->deferred;
 	// Legacy SPIR-V specialization creates per-pipeline modules that prewarm would leak on early return.
-	if (!d || (!p_pw->shader->has_override_declarations && !d->specialization_constants.is_empty())) {
+	if (!d || p_pw->shader->get_frozen_stages(d->specialization_constants) != 0) {
 		return;
 	}
 	WGPrewarm *prewarm = memnew(WGPrewarm);
@@ -7275,60 +7284,38 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_render_pipeline_create_now(
 	ERR_FAIL_COND_V(p_render_subpass >= (uint32_t)rp->subpasses.size(), PipelineID());
 	const WGRenderPass::SubpassInfo &subpass = rp->subpasses[p_render_subpass];
 
-	// --- Specialization constants ---
-	// If the base shader modules were compiled with WGSL override declarations
-	// (spirv_to_wgsl_with_overrides), we can pass specialization values as
-	// pipeline constants instead of creating specialized shader modules.
-	// This eliminates all runtime SPIR-V patching and Tint conversion.
 	WGPUShaderModule vertex_module = _stage_module(shader, SHADER_STAGE_VERTEX);
 	WGPUShaderModule fragment_module = _stage_module(shader, SHADER_STAGE_FRAGMENT);
 	WGPUShaderModule specialized_vertex = nullptr;
 	WGPUShaderModule specialized_fragment = nullptr;
 
-	// Build per-stage WGPUConstantEntry arrays from specialization constants.
-	// WebGPU requires that every constant key passed to a stage actually exists
-	// as an @id(N) override in that stage's module — unlike Vulkan which silently
-	// ignores unknown spec constant IDs. So we filter by stage_override_ids.
+	const uint32_t frozen_stages = shader->get_frozen_stages(p_specialization_constants);
+	if (frozen_stages & SHADER_STAGE_VERTEX_BIT) {
+		specialized_vertex = _create_module_with_spec_constants(shader->stage_spirv[SHADER_STAGE_VERTEX], p_specialization_constants, SHADER_STAGE_VERTEX, shader);
+		ERR_FAIL_NULL_V(specialized_vertex, PipelineID());
+		vertex_module = specialized_vertex;
+	}
+	if (frozen_stages & SHADER_STAGE_FRAGMENT_BIT) {
+		specialized_fragment = _create_module_with_spec_constants(shader->stage_spirv[SHADER_STAGE_FRAGMENT], p_specialization_constants, SHADER_STAGE_FRAGMENT, shader);
+		if (!specialized_fragment) {
+			if (specialized_vertex) {
+				wgpuShaderModuleRelease(specialized_vertex);
+			}
+			return PipelineID();
+		}
+		fragment_module = specialized_fragment;
+	}
+
 	LocalVector<WGPUConstantEntry> vertex_constants;
 	LocalVector<WGPUConstantEntry> frag_constants;
-	LocalVector<CharString> constant_key_storage; // keep key strings alive
-	bool use_override_path = shader->has_override_declarations;
-	if (p_specialization_constants.size() > 0) {
-		if (use_override_path) {
-			// Override path: pass constants at pipeline creation, reuse base modules.
-			const HashSet<uint32_t> &vtx_ids = shader->stage_override_ids[SHADER_STAGE_VERTEX];
-			const HashSet<uint32_t> &frg_ids = shader->stage_override_ids[SHADER_STAGE_FRAGMENT];
-			for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
-				const PipelineSpecializationConstant &sc = p_specialization_constants[i];
-				bool in_vtx = vtx_ids.has(sc.constant_id);
-				bool in_frg = frg_ids.has(sc.constant_id);
-				if (!in_vtx && !in_frg) {
-					continue; // This constant ID doesn't exist in any stage's WGSL.
-				}
-				const WGPUConstantEntry entry = _spec_constant_entry(sc, constant_key_storage);
-				if (in_vtx) {
-					vertex_constants.push_back(entry);
-				}
-				if (in_frg) {
-					frag_constants.push_back(entry);
-				}
-			}
-		} else {
-			// Legacy path: patch SPIR-V and create specialized modules via Tint.
-			if (!shader->stage_spirv[SHADER_STAGE_VERTEX].is_empty()) {
-				specialized_vertex = _create_module_with_spec_constants(
-						shader->stage_spirv[SHADER_STAGE_VERTEX], p_specialization_constants, SHADER_STAGE_VERTEX, shader);
-				if (specialized_vertex) {
-					vertex_module = specialized_vertex;
-				}
-			}
-			if (!shader->stage_spirv[SHADER_STAGE_FRAGMENT].is_empty()) {
-				specialized_fragment = _create_module_with_spec_constants(
-						shader->stage_spirv[SHADER_STAGE_FRAGMENT], p_specialization_constants, SHADER_STAGE_FRAGMENT, shader);
-				if (specialized_fragment) {
-					fragment_module = specialized_fragment;
-				}
-			}
+	LocalVector<CharString> constant_key_storage;
+	for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
+		const PipelineSpecializationConstant &constant = p_specialization_constants[i];
+		if (shader->stage_override_ids[SHADER_STAGE_VERTEX].has(constant.constant_id)) {
+			vertex_constants.push_back(_spec_constant_entry(constant, constant_key_storage));
+		}
+		if (shader->stage_override_ids[SHADER_STAGE_FRAGMENT].has(constant.constant_id)) {
+			frag_constants.push_back(_spec_constant_entry(constant, constant_key_storage));
 		}
 	}
 
@@ -7384,7 +7371,7 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_render_pipeline_create_now(
 	vertex_state.entryPoint = { "main", WGPU_STRLEN };
 	vertex_state.bufferCount = vb_layouts.size();
 	vertex_state.buffers = vb_layouts.ptr();
-	if (use_override_path && !vertex_constants.is_empty()) {
+	if (!vertex_constants.is_empty()) {
 		vertex_state.constantCount = vertex_constants.size();
 		vertex_state.constants = vertex_constants.ptr();
 	}
@@ -7694,7 +7681,7 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_render_pipeline_create_now(
 	frag.entryPoint = { "main", WGPU_STRLEN };
 	frag.targetCount = color_target_count;
 	frag.targets = color_targets.ptr();
-	if (use_override_path && !frag_constants.is_empty()) {
+	if (!frag_constants.is_empty()) {
 		frag.constantCount = frag_constants.size();
 		frag.constants = frag_constants.ptr();
 	}
@@ -7950,24 +7937,15 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_compute_pipeline_create_now(Shader
 	WGPUShaderModule specialized_compute = nullptr;
 	LocalVector<WGPUConstantEntry> compute_constants;
 	LocalVector<CharString> compute_key_storage;
-	bool use_override_path = shader->has_override_declarations;
-	if (p_specialization_constants.size() > 0) {
-		if (use_override_path) {
-			const HashSet<uint32_t> &cmp_ids = shader->stage_override_ids[SHADER_STAGE_COMPUTE];
-			for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
-				const PipelineSpecializationConstant &sc = p_specialization_constants[i];
-				if (!cmp_ids.has(sc.constant_id)) {
-					continue; // This constant ID doesn't exist in the compute stage's WGSL.
-				}
-				const WGPUConstantEntry entry = _spec_constant_entry(sc, compute_key_storage);
-				compute_constants.push_back(entry);
-			}
-		} else if (!shader->stage_spirv[SHADER_STAGE_COMPUTE].is_empty()) {
-			specialized_compute = _create_module_with_spec_constants(
-					shader->stage_spirv[SHADER_STAGE_COMPUTE], p_specialization_constants, SHADER_STAGE_COMPUTE, shader);
-			if (specialized_compute) {
-				compute_module = specialized_compute;
-			}
+	if (shader->get_frozen_stages(p_specialization_constants) & SHADER_STAGE_COMPUTE_BIT) {
+		specialized_compute = _create_module_with_spec_constants(shader->stage_spirv[SHADER_STAGE_COMPUTE], p_specialization_constants, SHADER_STAGE_COMPUTE, shader);
+		ERR_FAIL_NULL_V(specialized_compute, PipelineID());
+		compute_module = specialized_compute;
+	}
+	for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
+		const PipelineSpecializationConstant &constant = p_specialization_constants[i];
+		if (shader->stage_override_ids[SHADER_STAGE_COMPUTE].has(constant.constant_id)) {
+			compute_constants.push_back(_spec_constant_entry(constant, compute_key_storage));
 		}
 	}
 
@@ -7977,7 +7955,7 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_compute_pipeline_create_now(Shader
 	desc.compute.entryPoint = { "main", WGPU_STRLEN };
 	CharString label = shader->name.utf8();
 	desc.label = { label.get_data(), WGPU_STRLEN };
-	if (use_override_path && !compute_constants.is_empty()) {
+	if (!compute_constants.is_empty()) {
 		desc.compute.constantCount = compute_constants.size();
 		desc.compute.constants = compute_constants.ptr();
 	}

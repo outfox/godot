@@ -67,7 +67,7 @@ int main() {
 	assert(wgpu_storage_format_from_wgsl("rgba16sint, read_write>") == WGPUTextureFormat_RGBA16Sint);
 	assert(wgpu_storage_format_from_wgsl("r32uint,read_write>") == WGPUTextureFormat_R32Uint);
 	assert(wgpu_storage_format_from_wgsl("rgba16sint_extra, read_write>") == WGPUTextureFormat_Undefined);
-	// Formats the read-only to sampled rewrite once mapped to RGBA8Unorm.
+	// The read-only storage rewrite passes the format token with a trailing comma.
 	assert(wgpu_storage_format_from_wgsl("r16float,") == WGPUTextureFormat_R16Float);
 	assert(wgpu_storage_format_from_wgsl("rg16unorm,") == WGPUTextureFormat_RG16Unorm);
 	assert(wgpu_storage_format_from_wgsl("rgba16snorm,") == WGPUTextureFormat_RGBA16Snorm);

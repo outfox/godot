@@ -33,6 +33,7 @@ web_files = [
     "audio_driver_web.cpp",
     "webmidi_driver.cpp",
     "display_server_web.cpp",
+    "gpu_frame_pacing.cpp",
     "http_client_web.cpp",
     "javascript_bridge_singleton.cpp",
     "remote_debugger_peer_messageport.cpp",

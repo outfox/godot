@@ -493,15 +493,16 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
 #ifdef MODULE_MONO_ENABLED
 	// 2dog: mirrors the managed ExportPlugin, which rejects playable C# web exports outside libgodot hosts.
 	// Pack and ZIP exports, including patches, are checked in the export_pack*() and export_zip*() overrides.
-	if (!CoreGlobals::libgodot_host_instance && !EditorExport::is_host_pack() && _has_dotnet_feature(p_preset, p_debug)) {
-		r_error += TTR("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.") + "\n";
-		return false;
-	}
-	// 2dog: .NET web export remains experimental.
-	err += TTR("Exporting to Web when using C#/.NET is experimental.") + "\n";
-	if (extensions) {
-		r_error += TTR("Exporting C#/.NET with GDExtensions is currently not supported.") + "\n";
-		return false;
+	if (_has_dotnet_feature(p_preset, p_debug)) {
+		if (!CoreGlobals::libgodot_host_instance && !EditorExport::is_host_pack()) {
+			r_error += TTR("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.") + "\n";
+			return false;
+		}
+		if (extensions) {
+			r_error += TTR("Exporting C#/.NET with GDExtensions is currently not supported.") + "\n";
+			return false;
+		}
+		err += TTR("Exporting to Web when using C#/.NET is experimental.") + "\n";
 	}
 #endif
 
@@ -575,7 +576,7 @@ bool EditorExportPlatformWeb::_has_dotnet_feature(const Ref<EditorExportPreset> 
 }
 
 bool EditorExportPlatformWeb::_rejects_csharp_pack(const Ref<EditorExportPreset> &p_preset, bool p_debug) {
-	if (EditorExport::is_host_pack() || !_has_dotnet_feature(p_preset, p_debug)) {
+	if (EditorExport::is_full_export_blocked() || EditorExport::is_host_pack() || !_has_dotnet_feature(p_preset, p_debug)) {
 		return false;
 	}
 	add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), TTR("C# web packs can only be exported by a 2dog host; publish a 2dog web host instead."));

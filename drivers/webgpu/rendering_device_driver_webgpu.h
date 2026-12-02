@@ -330,7 +330,7 @@ public:
 		bool map_complete = false; ///< Set by async map callback.
 		bool map_pending = false; ///< True while mapAsync is in flight (not yet completed).
 		bool has_data = false; ///< True after first successful readback.
-		bool cancelled = false; ///< Source freed while map pending; callback will clean up.
+		bool cancelled = false; ///< Entry released while its map is pending. The callback will clean up.
 		bool callback_pending = false; ///< mapAsync callback not delivered yet; it still holds this entry.
 	};
 	HashMap<uint64_t, ReadbackEntry *> _readback_cache; ///< Keyed by source texture pointer and layer.

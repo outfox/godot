@@ -110,13 +110,16 @@ class DependencyTests(unittest.TestCase):
         lock = self.root / "drivers/webgpu/dependencies.json"
         headers = {**self.entry, "revision": "headers"}
         lock.write_text(json.dumps({"spirv-tools": self.entry, "spirv-headers-webgpu": headers}), encoding="utf-8")
-        with patch.object(dependencies, "generate_spirv_tables"):
+        with patch.object(dependencies, "generate_spirv_tables") as generate:
             self.prepare()
             self.prepare(verify=True)
             headers["revision"] = "headers-2"
             lock.write_text(json.dumps({"spirv-tools": self.entry, "spirv-headers-webgpu": headers}), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "spirv-tools"):
                 self.prepare(verify=True)
+            self.prepare()
+            self.prepare(verify=True)
+            self.assertEqual(generate.call_count, 2)
 
     def test_platform_prepares_only_the_dependencies_it_uses(self):
         self.entry["platforms"] = ["web"]

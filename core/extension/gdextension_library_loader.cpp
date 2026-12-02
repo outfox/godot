@@ -185,33 +185,36 @@ String GDExtensionLibraryLoader::find_extension_library(const String &p_path, Re
 	return String();
 }
 
+void GDExtensionLibraryLoader::get_library_paths(const String &p_host_dir, String &r_library, Vector<String> &r_dependencies) const {
+	auto resolve = [&p_host_dir](const String &p_path) {
+		const String project_path = ProjectSettings::get_singleton()->globalize_path(p_path);
+		if (!p_host_dir.is_empty() && !FileAccess::exists(project_path)) {
+			const String host_path = p_host_dir.path_join(project_path.get_file());
+			if (FileAccess::exists(host_path)) {
+				return host_path;
+			}
+		}
+		return project_path;
+	};
+
+	r_library = resolve(library_path);
+	r_dependencies.clear();
+	for (const SharedObject &dependency : library_dependencies) {
+		r_dependencies.push_back(resolve(dependency.path));
+	}
+}
+
 Error GDExtensionLibraryLoader::open_library(const String &p_path) {
 	RETURN_IF_ERROR(parse_gdextension_file(p_path));
 
-	String abs_path = ProjectSettings::get_singleton()->globalize_path(library_path);
-
+	String host_dir;
 #ifdef LIBGODOT_ENABLED
-	// 2dog: single-file hosts unpack GDExtension libraries next to libgodot, away from the executable's directory.
-	const String host_dir = OS::get_singleton()->get_environment("GODOT_GDEXTENSION_DIR");
-	auto with_host_fallback = [&host_dir](const String &p_candidate) {
-		if (!host_dir.is_empty() && !FileAccess::exists(p_candidate) && FileAccess::exists(host_dir.path_join(p_candidate.get_file()))) {
-			return host_dir.path_join(p_candidate.get_file());
-		}
-		return p_candidate;
-	};
-	abs_path = with_host_fallback(abs_path);
+	// Single-file hosts unpack GDExtension libraries next to libgodot.
+	host_dir = OS::get_singleton()->get_environment("GODOT_GDEXTENSION_DIR");
 #endif
-
+	String abs_path;
 	Vector<String> abs_dependencies_paths;
-	if (!library_dependencies.is_empty()) {
-		for (const SharedObject &dependency : library_dependencies) {
-			String dependency_path = ProjectSettings::get_singleton()->globalize_path(dependency.path);
-#ifdef LIBGODOT_ENABLED
-			dependency_path = with_host_fallback(dependency_path);
-#endif
-			abs_dependencies_paths.push_back(dependency_path);
-		}
-	}
+	get_library_paths(host_dir, abs_path, abs_dependencies_paths);
 
 	OS::GDExtensionData data = {
 		true, // also_set_library_path

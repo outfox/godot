@@ -41,63 +41,89 @@ TEST_FORCE_LINK(test_crash_handler)
 #endif
 
 #include <csignal>
+#include <iterator>
 
 namespace TestCrashHandler {
 
 static void host_handler(int) {}
+static void host_siginfo_handler(int, siginfo_t *, void *) {}
 
-TEST_CASE("[CrashHandler] Keeps a signal handler installed by the host") {
-	// The test process may already run its own crash handler, so save and restore every signal.
-	const int signals[] = { SIGSEGV, SIGFPE, SIGILL };
-	struct sigaction saved[3];
-	for (int i = 0; i < 3; i++) {
-		REQUIRE(sigaction(signals[i], nullptr, &saved[i]) == 0);
+struct SavedDispositions {
+	static constexpr int signals[] = {
+		SIGSEGV,
+		SIGFPE,
+		SIGILL,
+#ifdef MACOS_ENABLED
+		SIGTRAP,
+#endif
+	};
+	struct sigaction saved[std::size(signals)];
+
+	SavedDispositions() {
+		for (size_t i = 0; i < std::size(signals); i++) {
+			REQUIRE(sigaction(signals[i], nullptr, &saved[i]) == 0);
+		}
 	}
 
+	~SavedDispositions() {
+		for (size_t i = 0; i < std::size(signals); i++) {
+			CHECK(sigaction(signals[i], &saved[i], nullptr) == 0);
+		}
+	}
+};
+
+TEST_CASE("[CrashHandler] Keeps a signal disposition installed by the host") {
+	SavedDispositions dispositions;
 	struct sigaction host = {};
-	host.sa_handler = host_handler;
 	sigemptyset(&host.sa_mask);
+	SUBCASE("One-argument handler") {
+		host.sa_handler = host_handler;
+	}
+	SUBCASE("Three-argument handler") {
+		host.sa_flags = SA_SIGINFO;
+		host.sa_sigaction = host_siginfo_handler;
+	}
+	SUBCASE("Ignored signal") {
+		host.sa_handler = SIG_IGN;
+	}
 	REQUIRE(sigaction(SIGILL, &host, nullptr) == 0);
 
-	{
-		CrashHandler handler;
-		handler.initialize();
-
+	CrashHandler handler;
+	handler.initialize();
+	for (int i = 0; i < 2; i++) {
 		struct sigaction current;
 		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
-		CHECK(current.sa_handler == host_handler);
-
+		if (host.sa_flags & SA_SIGINFO) {
+			CHECK((current.sa_flags & SA_SIGINFO) != 0);
+			CHECK(current.sa_sigaction == host.sa_sigaction);
+		} else {
+			CHECK(current.sa_handler == host.sa_handler);
+		}
 		handler.disable();
-		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
-		CHECK(current.sa_handler == host_handler);
-	}
-
-	for (int i = 0; i < 3; i++) {
-		sigaction(signals[i], &saved[i], nullptr);
 	}
 }
 
-// Linux defines CRASH_HANDLER_ENABLED in detect.py; macOS enables it in every debug build.
 #if (defined(MACOS_ENABLED) || defined(CRASH_HANDLER_ENABLED)) && !defined(DISABLE_CRASH_HANDLER)
 TEST_CASE("[CrashHandler] Installs over a default disposition and restores it") {
-	struct sigaction saved;
-	REQUIRE(sigaction(SIGILL, nullptr, &saved) == 0);
-	signal(SIGILL, SIG_DFL);
-
-	{
-		CrashHandler handler;
-		handler.initialize();
-
-		struct sigaction current;
-		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
-		CHECK(current.sa_handler != SIG_DFL);
-
-		handler.disable();
-		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
-		CHECK(current.sa_handler == SIG_DFL);
+	SavedDispositions dispositions;
+	struct sigaction action = {};
+	sigemptyset(&action.sa_mask);
+	action.sa_handler = SIG_DFL;
+	SUBCASE("Default flags") {}
+	SUBCASE("SA_SIGINFO retained on default disposition") {
+		action.sa_flags = SA_SIGINFO;
 	}
+	REQUIRE(sigaction(SIGILL, &action, nullptr) == 0);
 
-	sigaction(SIGILL, &saved, nullptr);
+	CrashHandler handler;
+	handler.initialize();
+	struct sigaction current;
+	REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
+	CHECK(current.sa_handler != SIG_DFL);
+
+	handler.disable();
+	REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
+	CHECK(current.sa_handler == SIG_DFL);
 }
 #endif
 
