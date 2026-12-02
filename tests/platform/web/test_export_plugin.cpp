@@ -100,6 +100,9 @@ struct ExportPluginFixture {
 		CoreGlobals::libgodot_host_instance = was_host_instance;
 		owner->remove_export_plugin(plugin);
 		if (created) {
+			if (owner->get_parent()) {
+				owner->get_parent()->remove_child(owner);
+			}
 			memdelete(owner);
 		}
 	}

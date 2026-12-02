@@ -272,6 +272,9 @@ void libgodot_ios_on_memory_warning(void) {
 
 void libgodot_ios_terminate(void) {
 	if (!os) {
+		started_callback = nullptr;
+		quit_callback = nullptr;
+		callback_userdata = nullptr;
 		return;
 	}
 	remove_observers();

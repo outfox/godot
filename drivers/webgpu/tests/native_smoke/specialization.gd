@@ -26,7 +26,17 @@ layout(constant_id = 1) const float GREEN = 0.0;
 layout(location = 0) in float red;
 layout(location = 0) out vec4 color;
 void main() { color = vec4(red, GREEN, 0, 1); }"""
-	var shader := rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(source))
+	var spirv := rd.shader_compile_spirv_from_source(source)
+	for stage in [RenderingDevice.SHADER_STAGE_VERTEX, RenderingDevice.SHADER_STAGE_FRAGMENT]:
+		if not spirv.get_stage_compile_error(stage).is_empty():
+			push_error("Shader stage %d failed to compile: %s" % [stage, spirv.get_stage_compile_error(stage)])
+			quit(1)
+			return
+	var shader := rd.shader_create_from_spirv(spirv)
+	if not shader.is_valid():
+		push_error("Could not create the shader from SPIR-V")
+		quit(1)
+		return
 	var format := RDTextureFormat.new()
 	format.width = 1
 	format.height = 1

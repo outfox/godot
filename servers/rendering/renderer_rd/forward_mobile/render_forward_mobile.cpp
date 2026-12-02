@@ -3844,7 +3844,7 @@ RenderForwardMobile::RenderForwardMobile() {
 
 	{
 		//lightmaps
-		// The shader halves its lightmap texture slots on WebGPU, so the defines stay constant like Forward+.
+		// On WebGPU the shader uses MAX_LIGHTMAP_TEXTURES_COMPACT slots; the defines stay constant like Forward+.
 		scene_state.max_lightmaps = RD::get_singleton()->get_driver_workarounds().compact_scene_bindings ? MAX_LIGHTMAPS_COMPACT : MAX_LIGHTMAPS;
 		defines += "\n#define MAX_LIGHTMAP_TEXTURES_COMPACT " + itos(MAX_LIGHTMAPS_COMPACT) + "\n";
 		defines += "\n#define MAX_LIGHTMAPS " + itos(MAX_LIGHTMAPS) + "\n";

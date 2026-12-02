@@ -1,6 +1,7 @@
 // Exports this project, serves it with an unpacked web template and runs it in headless Chrome with WebGPU.
 // node run.mjs --editor <Godot editor> --template <directory with godot.js and godot.wasm>
 // Set CHROME to the browser executable when it is not in the default location.
+// Requires Node 26 (LTS) for the global WebSocket client.
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -18,6 +19,8 @@ const chromePath = process.env.CHROME || {
 	win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
 	darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 }[process.platform] || 'google-chrome';
+// Read the template before creating the temporary directory, so a bad path leaves nothing behind.
+const templateFiles = readdirSync(args.template).filter((n) => /^godot\..*(js|wasm)$/.test(n));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Export from a copy, so the editor's import cache stays out of the checkout.
@@ -35,7 +38,7 @@ if (exported.status !== 0) {
 	rmSync(work, { recursive: true, force: true, maxRetries: 5 });
 	process.exit(1);
 }
-for (const name of readdirSync(args.template).filter((n) => /^godot\..*(js|wasm)$/.test(n))) {
+for (const name of templateFiles) {
 	copyFileSync(join(args.template, name), join(site, name));
 }
 copyFileSync(join(here, 'index.html'), join(site, 'index.html'));
@@ -81,7 +84,14 @@ if (!page) {
 	process.exit(1);
 }
 const socket = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((resolve) => socket.addEventListener('open', resolve));
+await new Promise((resolve, reject) => {
+	socket.addEventListener('open', resolve);
+	socket.addEventListener('error', () => reject(new Error(`Could not connect to ${page.webSocketDebuggerUrl}`)));
+}).catch(async (err) => {
+	console.error(err.message);
+	await cleanUp();
+	process.exit(1);
+});
 let nextId = 0;
 const pending = new Map();
 socket.addEventListener('message', (event) => {

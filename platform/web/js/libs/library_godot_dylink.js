@@ -164,12 +164,12 @@ const GodotDylinkLibrary = {
 			if (meta.tls.size > 0) {
 				throw new Error('thread-local exports are not supported (avoid exported thread_local variables)');
 			}
-			// 2dog: libraries are named by full path; NEEDED entries are usually file names. Prefer an exact path, then the
-			// dependent's directory, then a unique file name; same-named libraries elsewhere are ambiguous.
+			// 2dog: libraries are named by full path; NEEDED entries are usually file names. Prefer the dependent's
+			// directory, then an exact name or path, then a unique file name; same-named libraries elsewhere are ambiguous.
 			const dir = name.slice(0, name.lastIndexOf('/') + 1);
 			const needed = meta.needed.map((lib) => {
 				const loaded = GodotDylink.libs.filter((l) => l);
-				let found = loaded.find((l) => l.name === lib) || loaded.find((l) => l.name === dir + lib);
+				let found = loaded.find((l) => l.name === dir + lib) || loaded.find((l) => l.name === lib);
 				if (!found) {
 					const matches = loaded.filter((l) => l.name.split('/').pop() === lib);
 					if (matches.length > 1) {

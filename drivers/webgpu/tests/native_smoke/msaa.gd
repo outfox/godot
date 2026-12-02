@@ -111,10 +111,10 @@ func _check_direct_requests() -> void:
 			var expected := RenderingDevice.TEXTURE_SAMPLES_1
 			if samples >= RenderingDevice.TEXTURE_SAMPLES_4 and data_format != RenderingDevice.DATA_FORMAT_R32G32_SFLOAT:
 				expected = RenderingDevice.TEXTURE_SAMPLES_4
-			_check(rd.texture_get_nearest_supported_samples(format) == expected, "Wrong nearest sample count")
-			_check(texture.is_valid(), "Direct texture request failed")
+			_check(rd.texture_get_nearest_supported_samples(format) == expected, "Wrong nearest sample count for data_format %d, samples %d" % [data_format, samples])
+			_check(texture.is_valid(), "Direct texture request failed for data_format %d, samples %d" % [data_format, samples])
 			if texture.is_valid():
-				_check(rd.texture_get_format(texture).samples == expected, "Allocated texture has the wrong sample count")
+				_check(rd.texture_get_format(texture).samples == expected, "Allocated texture has the wrong sample count for data_format %d, samples %d" % [data_format, samples])
 				rd.free_rid(texture)
 	_check_integer_storage(rd)
 	_check_pipeline_requests(rd)

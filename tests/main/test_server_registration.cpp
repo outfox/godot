@@ -41,17 +41,28 @@ static Vector<String> no_rendering_drivers() {
 	return Vector<String>();
 }
 
+// The registries have no unregister API, so the entries stay; a non-null factory keeps them safe to iterate.
+static DisplayServer *unavailable_display_server(const String &, DisplayServerEnums::WindowMode, DisplayServerEnums::VSyncMode, uint32_t, const Point2i *, const Size2i &, int, DisplayServerEnums::Context, int64_t, Error &r_error) {
+	r_error = ERR_UNAVAILABLE;
+	return nullptr;
+}
+
+static AccessibilityServer *unavailable_accessibility_server(Error &r_error) {
+	r_error = ERR_UNAVAILABLE;
+	return nullptr;
+}
+
 TEST_CASE("[DisplayServer] Registering the same driver twice keeps one entry") {
 	const int before = DisplayServer::get_create_function_count();
-	DisplayServer::register_create_function("registration_test", nullptr, no_rendering_drivers);
-	DisplayServer::register_create_function("registration_test", nullptr, no_rendering_drivers);
+	DisplayServer::register_create_function("registration_test", unavailable_display_server, no_rendering_drivers);
+	DisplayServer::register_create_function("registration_test", unavailable_display_server, no_rendering_drivers);
 	CHECK(DisplayServer::get_create_function_count() == before + 1);
 }
 
 TEST_CASE("[AccessibilityServer] Registering the same driver twice keeps one entry") {
 	const int before = AccessibilityServer::get_create_function_count();
-	AccessibilityServer::register_create_function("registration_test", nullptr);
-	AccessibilityServer::register_create_function("registration_test", nullptr);
+	AccessibilityServer::register_create_function("registration_test", unavailable_accessibility_server);
+	AccessibilityServer::register_create_function("registration_test", unavailable_accessibility_server);
 	CHECK(AccessibilityServer::get_create_function_count() == before + 1);
 }
 

@@ -431,6 +431,7 @@
 /platform/web/doc_classes/                    @godotengine/web @godotengine/documentation
 /platform/web/editor/                         @godotengine/web @godotengine/editor
 /platform/web/tests/                          @godotengine/web @godotengine/tests
+/platform/web/tests/**/*.py                   @godotengine/web @godotengine/tests @godotengine/buildsystem
 /platform/windows/                            @godotengine/windows
 /platform/windows/**/*.py                     @godotengine/windows @godotengine/buildsystem
 /platform/windows/**/SCsub                    @godotengine/windows @godotengine/buildsystem

@@ -197,6 +197,9 @@ static void set_embedded_globals(GDExtensionInitializationFunction p_init_func, 
 GDExtensionObjectPtr libgodot_desktop_create(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LibGodotCreateOS p_create_os) {
 	ERR_FAIL_COND_V_MSG(embedded_instance != nullptr, nullptr, "Only one Godot Instance may be created at a time.");
 	ERR_FAIL_COND_V_MSG(p_argc < 1 || p_argv == nullptr || p_argv[0] == nullptr, nullptr, "libgodot_create_godot_instance needs at least the program name in argv.");
+	for (int i = 1; i < p_argc; i++) {
+		ERR_FAIL_NULL_V_MSG(p_argv[i], nullptr, "libgodot_create_godot_instance needs non-null argv entries.");
+	}
 
 	godot_init_profiler();
 	set_embedded_globals(p_init_func, true);

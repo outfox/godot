@@ -29,7 +29,7 @@ function sideModule({ needed = [], exports = [], dylink = true, mem = [0, 0, 0, 
 	]);
 }
 
-function runtime(malloc = () => 1024) {
+function runtime(malloc = () => 1024, occupied = []) {
 	const library = {};
 	const logged = [];
 	const grown = [];
@@ -43,7 +43,7 @@ function runtime(malloc = () => 1024) {
 		addFunction: (fn) => 100 + functions.push(fn) - 1,
 		updateTableMap() {}, alignMemory: (p) => p, zeroMemory() {}, _malloc: malloc,
 		err: (msg) => logged.push(msg),
-		wasmTable: { length: 65, get: () => null, set() {}, grow(n) { grown.push(n); this.length += n; } },
+		wasmTable: { length: 65, get: (i) => (occupied.includes(i) ? {} : null), set() {}, grow(n) { grown.push(n); this.length += n; } },
 		wasmMemory: new WebAssembly.Memory({ initial: 1 }),
 	});
 	context.HEAPU8 = vm.runInContext('new Uint8Array(4096)', context);
@@ -185,6 +185,14 @@ test('a needed file name with a single match in another directory still resolves
 	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(2, 'g') - 100](), 7);
 });
 
+test('a bare needed file name prefers the dependent\'s directory over a library with exactly that name', () => {
+	const rt = runtime();
+	rt.open('base.wasm', sideModule({ value: 1 }));
+	rt.open('res://b/base.wasm', sideModule({ value: 2 }));
+	assert.equal(rt.open('res://b/app.wasm', importer(['base.wasm'])), 3);
+	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(3, 'g') - 100](), 2);
+});
+
 test('open pads the function table to the module table alignment', () => {
 	const rt = runtime();
 	assert.equal(rt.open('a.wasm', sideModule({ mem: [0, 0, 2, 3] })), 1);
@@ -214,6 +222,16 @@ test('$GodotDylink__deps includes UTF8ToString and conditional Emscripten librar
 	assert.ok(mtDeps.includes('$wasmMemory'));
 	assert.ok(mtDeps.includes('$wasmExports'));
 	assert.ok(mtDeps.includes('$wasmImports'));
+});
+
+test('thread loads refuse a layout that overflows the reserved table or lands on an occupied slot', () => {
+	const layout = (tableEnd) => JSON.stringify({ memoryBase: 0, tableBase: 1, tableSize: 1, tableEnd });
+	const small = runtime();
+	assert.equal(small.threadLoad(0, 'a.wasm', sideModule(), layout(1)), 0);
+	assert.match(small.error(), /needs 1 function table slots, but 0 of those reserved for side modules are free/);
+	const taken = runtime(undefined, [1]);
+	assert.equal(taken.threadLoad(0, 'a.wasm', sideModule(), layout(65)), 0);
+	assert.match(taken.error(), /function table slot 1 is already in use on this thread/);
 });
 
 test('thread loads align each shared library and reuse the published bases on another worker', () => {

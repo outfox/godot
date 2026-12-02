@@ -8,6 +8,8 @@ uv run --no-project python -m unittest discover -s drivers/webgpu/tests -p "test
 node --test drivers/webgpu/tests/engine_boot.test.mjs
 ```
 
+The Node scripts need Node 26 (LTS); `web_readback/run.mjs` relies on its global `WebSocket`.
+
 `drivers/webgpu/tint_cli/build.sh` builds a host converter that runs the driver's
 SPIR-V pipeline and Tint from the same compiler sources as SCons. It runs on Linux,
 macOS and Git Bash with MinGW (`CXX=g++`). The preprocessing suite exercises that

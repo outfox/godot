@@ -46,13 +46,25 @@ namespace TestCrashHandler {
 
 static void host_handler(int) {}
 
-TEST_CASE("[CrashHandler] Keeps a signal handler installed by the host") {
-	// The test process may already run its own crash handler, so save and restore every signal.
-	const int signals[] = { SIGSEGV, SIGFPE, SIGILL };
+// The test process may already run its own crash handler; restore every signal even if a REQUIRE aborts.
+struct SignalGuard {
+	const int signals[3] = { SIGSEGV, SIGFPE, SIGILL };
 	struct sigaction saved[3];
-	for (int i = 0; i < 3; i++) {
-		REQUIRE(sigaction(signals[i], nullptr, &saved[i]) == 0);
+
+	SignalGuard() {
+		for (int i = 0; i < 3; i++) {
+			sigaction(signals[i], nullptr, &saved[i]);
+		}
 	}
+	~SignalGuard() {
+		for (int i = 0; i < 3; i++) {
+			sigaction(signals[i], &saved[i], nullptr);
+		}
+	}
+};
+
+TEST_CASE("[CrashHandler] Keeps a signal handler installed by the host") {
+	SignalGuard guard;
 
 	struct sigaction host = {};
 	host.sa_handler = host_handler;
@@ -71,17 +83,12 @@ TEST_CASE("[CrashHandler] Keeps a signal handler installed by the host") {
 		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
 		CHECK(current.sa_handler == host_handler);
 	}
-
-	for (int i = 0; i < 3; i++) {
-		sigaction(signals[i], &saved[i], nullptr);
-	}
 }
 
 // Linux defines CRASH_HANDLER_ENABLED in detect.py; macOS enables it in every debug build.
 #if (defined(MACOS_ENABLED) || defined(CRASH_HANDLER_ENABLED)) && !defined(DISABLE_CRASH_HANDLER)
 TEST_CASE("[CrashHandler] Installs over a default disposition and restores it") {
-	struct sigaction saved;
-	REQUIRE(sigaction(SIGILL, nullptr, &saved) == 0);
+	SignalGuard guard;
 	signal(SIGILL, SIG_DFL);
 
 	{
@@ -96,13 +103,10 @@ TEST_CASE("[CrashHandler] Installs over a default disposition and restores it") 
 		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
 		CHECK(current.sa_handler == SIG_DFL);
 	}
-
-	sigaction(SIGILL, &saved, nullptr);
 }
 
 TEST_CASE("[CrashHandler] Keeps a host handler installed after initialize()") {
-	struct sigaction saved;
-	REQUIRE(sigaction(SIGILL, nullptr, &saved) == 0);
+	SignalGuard guard;
 	signal(SIGILL, SIG_DFL);
 
 	{
@@ -119,8 +123,6 @@ TEST_CASE("[CrashHandler] Keeps a host handler installed after initialize()") {
 		REQUIRE(sigaction(SIGILL, nullptr, &current) == 0);
 		CHECK(current.sa_handler == host_handler);
 	}
-
-	sigaction(SIGILL, &saved, nullptr);
 }
 #endif
 

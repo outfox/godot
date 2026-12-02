@@ -229,7 +229,9 @@ public:
 	// Returns the GPU format when it differs from the engine format, or DATA_FORMAT_MAX if unchanged.
 	virtual DataFormat texture_get_gpu_format(TextureID p_texture) { return DATA_FORMAT_MAX; }
 
-	// Converts readback data from GPU format to engine format (independent of texture lifetime).
+	// Converts readback data from GPU to engine format (independent of texture lifetime). Called for uncompressed
+	// textures when texture_get_gpu_format() returned a format other than DATA_FORMAT_MAX; drivers returning one must
+	// override it. Converts p_width pixels per row for p_height rows, from p_src (GPU stride) to p_dst (engine stride).
 	virtual void texture_readback_convert(DataFormat p_src_format, DataFormat p_dst_format,
 			const uint8_t *p_src, uint32_t p_src_pitch,
 			uint8_t *p_dst, uint32_t p_dst_pitch,

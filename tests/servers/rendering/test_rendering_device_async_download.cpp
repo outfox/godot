@@ -283,7 +283,14 @@ TEST_CASE("[RenderingDevice] Async downloads preserve FIFO order, survive source
 	Vector<uint8_t> tex1_gpu;
 	tex1_gpu.resize(sizeof(f32_pixels));
 	memcpy(tex1_gpu.ptrw(), f32_pixels, sizeof(f32_pixels));
-	drv->set_texture_gpu_bytes(RDD::TextureID(drv->textures.begin()->key), tex1_gpu);
+	uint64_t tex1_drv_id = 0;
+	for (const KeyValue<uint64_t, MockAsyncRDD::MockTexture> &E : drv->textures) {
+		if (E.value.format == RD::DATA_FORMAT_R8_UNORM) {
+			tex1_drv_id = E.key;
+		}
+	}
+	REQUIRE(tex1_drv_id != 0);
+	drv->set_texture_gpu_bytes(RDD::TextureID(tex1_drv_id), tex1_gpu);
 
 	// Texture 2: plain RGBA8_UNORM.
 	RD::TextureFormat tf2;

@@ -1,7 +1,7 @@
 // Runs validate_spirv_dump.mjs on dumps named like GODOT_DUMP_SPIRV output; needs bin/tint_convert_cli.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,12 +10,16 @@ import { fileURLToPath } from 'node:url';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const fixture = join(here, 'fixtures', 'basic_fragment.spv');
 
-// Copies a converting fixture under each dump name and runs the validator against the committed baseline.
-function validate(names) {
+// Copies a converting fixture under each dump name, writes unconvertible dumps for the names in `broken`, and runs
+// the validator against the committed baseline.
+function validate(names, broken = []) {
 	const dir = mkdtempSync(join(tmpdir(), 'spirv-dump-'));
 	try {
 		for (const name of names) {
 			copyFileSync(fixture, join(dir, name));
+		}
+		for (const name of broken) {
+			writeFileSync(join(dir, name), 'not SPIR-V');
 		}
 		return spawnSync(process.execPath, [join(here, 'validate_spirv_dump.mjs'), dir], { encoding: 'utf8' });
 	} finally {
@@ -28,8 +32,18 @@ test('dumps of shaders outside the baseline pass', () => {
 	assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
-test('a baselined shader whose dumps all convert is reported as XPASS', () => {
+test('a dump outside the baseline that fails to convert is reported as a regression', () => {
+	const result = validate([], ['CopyShaderRD_3.0a1b2c3d.Fragment.spv']);
+	assert.equal(result.status, 1, result.stdout + result.stderr);
+	assert.match(result.stdout, /REGRESSIONS \(1 new failures\):\s+- CopyShaderRD_3\.0a1b2c3d\.Fragment\.spv/);
+});
+
+test('a baselined shader whose dumps all convert is reported as XPASS', (t) => {
 	const [expected] = JSON.parse(readFileSync(join(here, 'expected_failures.json'), 'utf8')).expected_failures;
+	if (!expected) {
+		t.skip('expected_failures.json has no entries, so no XPASS can occur');
+		return;
+	}
 	const match = /^(.+):(\d+)\.(\w+)\.spv$/.exec(expected);
 	const stage = { vert: 'Vertex', frag: 'Fragment', tesc: 'TesselationControl', tese: 'TesselationEvaluation', comp: 'Compute' }[match[3]];
 	const result = validate([`${match[1]}_${match[2]}.deadbeef.${stage}.spv`, `${match[1]}_${match[2]}.cafe.${stage}.spv`]);

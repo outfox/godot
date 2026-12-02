@@ -333,6 +333,9 @@ int main(int p_argc, char **p_argv) {
 	// Invalid arguments fail without touching the engine.
 	CHECK(libgodot_create_godot_instance(0, argv, init_a) == NULL);
 	CHECK(libgodot_create_godot_instance(1, NULL, init_a) == NULL);
+	char *null_entry_argv[] = { "libgodot_host", NULL };
+	CHECK(libgodot_create_godot_instance(2, null_entry_argv, init_a) == NULL);
+	CHECK(init_calls[0] == 0);
 
 	// A failed setup (--path without a value) must leave the process able to create an instance.
 	char *bad_argv[] = { "libgodot_host", "--headless", "--path" };

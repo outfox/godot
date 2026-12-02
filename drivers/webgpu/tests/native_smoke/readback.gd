@@ -42,6 +42,8 @@ func _queue_downloads() -> void:
 		if not bytes.is_empty() or err != ERR_UNAVAILABLE:
 			_fail.call_deferred("Incomplete depth/stencil readback was accepted")
 			return
+	else:
+		print("Skipping the depth/stencil rejection check: D32_SFLOAT_S8_UINT is unsupported for this usage")
 	for i in 2:
 		var bytes := PackedByteArray()
 		bytes.resize(24)

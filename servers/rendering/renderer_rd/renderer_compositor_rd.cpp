@@ -380,13 +380,13 @@ RendererCompositorRD::RendererCompositorRD() {
 		String missing;
 		// The clustered scene shader's fragment stage samples 48 textures with 8 lightmaps and 8 VoxelGIs, 34 with the
 		// compact bindings of RenderForwardClustered, plus the material's textures. Only the compact (WebGPU) bindings
-		// check storage buffers: 10 with the lightmaps in a uniform buffer, native drivers keep upstream's behavior.
+		// check storage buffers: 10 with the lightmaps in a uniform buffer. Native drivers have no storage buffer check.
 		const bool compact_bindings = RD::get_singleton()->get_driver_workarounds().compact_scene_bindings;
 		const uint64_t textures_needed = compact_bindings ? 40 : 48;
 		const uint64_t storage_buffers_needed = compact_bindings ? 10 : 0;
 		if (RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE) < textures_needed) {
 			missing = vformat("%d textures per stage", textures_needed);
-		} else if (RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) < storage_buffers_needed) {
+		} else if (compact_bindings && RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) < storage_buffers_needed) {
 			missing = vformat("%d storage buffers per stage", storage_buffers_needed);
 		}
 		if (!missing.is_empty()) {

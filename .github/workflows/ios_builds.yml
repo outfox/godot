@@ -64,6 +64,10 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        continue-on-error: true
+
       - uses: ./.github/actions/godot-deps
 
       - uses: ./.github/actions/godot-build
@@ -74,6 +78,10 @@ jobs:
             arch=arm64 simulator=yes library_type=static_library disable_path_overrides=no
             debug_symbols=no modules_enabled_by_default=no module_text_server_fb_enabled=yes
             accesskit=no vulkan=no metal=no sdl=no
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        continue-on-error: true
 
       - name: Run simulator host
         run: |

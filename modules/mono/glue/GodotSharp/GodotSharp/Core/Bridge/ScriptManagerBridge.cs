@@ -24,7 +24,8 @@ namespace Godot.Bridge
         private static void OnAlcUnloading(AssemblyLoadContext alc)
         {
             // 2dog: never keep an unloading context alive for engine restarts.
-            _scriptAssemblies.RemoveWhere(assembly => AssemblyLoadContext.GetLoadContext(assembly) == alc);
+            lock (_scriptAssemblies)
+                _scriptAssemblies.RemoveWhere(assembly => AssemblyLoadContext.GetLoadContext(assembly) == alc);
 
             if (_alcData.TryRemove(alc, out var typesInAlc))
             {
@@ -90,7 +91,10 @@ namespace Godot.Bridge
             _pathTypeBiMap = new();
             _scriptDataForReload = new();
             // 2dog: managed assemblies survive native lifetimes; replay their script registrations.
-            foreach (var assembly in _scriptAssemblies.ToArray())
+            Assembly[] assemblies;
+            lock (_scriptAssemblies)
+                assemblies = _scriptAssemblies.ToArray();
+            foreach (var assembly in assemblies)
                 LookupScriptsInAssembly(assembly);
         }
 
@@ -326,7 +330,8 @@ namespace Godot.Bridge
             Justification = "Assembly.GetTypes() only runs for assemblies carrying AssemblyHasScriptsAttribute. " + TrimJustifications.ScriptTypesAreRooted)]
         public static void LookupScriptsInAssembly(Assembly assembly)
         {
-            _scriptAssemblies.Add(assembly);
+            lock (_scriptAssemblies)
+                _scriptAssemblies.Add(assembly);
             if (assembly.IsCollectible && AssemblyLoadContext.GetLoadContext(assembly) is { } assemblyAlc)
                 TrackAlcForUnloading(assemblyAlc);
 

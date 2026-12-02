@@ -24,5 +24,5 @@ if [[ -n "${WEBGPU_EMSCRIPTEN:-}" ]]; then
     uv run --no-project python drivers/webgpu/tests/run_port_regressions.py --emscripten "$WEBGPU_EMSCRIPTEN" \
         ${archive_args[@]+"${archive_args[@]}"} --output "$(mktemp -d)"
 else
-    echo "Skipping texel_convert_test and shader_portability_test: set WEBGPU_EMSCRIPTEN."
+    echo "Skipping run_port_regressions.py (texel_convert_test, shader_portability_test and the archive checks): set WEBGPU_EMSCRIPTEN."
 fi

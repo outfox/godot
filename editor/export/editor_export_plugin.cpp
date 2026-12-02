@@ -248,6 +248,7 @@ bool EditorExportPlugin::supports_platform(const Ref<EditorExportPlatform> &p_ex
 }
 
 PackedStringArray EditorExportPlugin::get_export_features(const Ref<EditorExportPreset> &p_preset, bool p_debug) {
+	ERR_FAIL_COND_V(p_preset.is_null(), PackedStringArray());
 	Ref<EditorExportPreset> previous = export_preset;
 	export_preset = p_preset;
 	PackedStringArray features = _get_export_features(p_preset->get_platform(), p_debug);
