@@ -10,12 +10,17 @@ const bridgeSource = read('../../../modules/mono/web/mono_bridge.js')
 const engineSources = `${read('../js/engine/preloader.js')}\n${read('../js/engine/config.js')}`;
 
 // Starts the bridge with the module config the engine builds, and returns the resource loader .NET receives.
+// A file entry may be a function returning the entry or a rejected promise; retries run without their 1 s delay.
 async function bridgeResourceLoader(config, files, requested) {
 	const engine = vm.createContext({
-		Response, ReadableStream, DecompressionStream, setTimeout, requestAnimationFrame() {},
+		Response, ReadableStream, DecompressionStream, setTimeout: (fn) => setTimeout(fn, 0), requestAnimationFrame() {},
 		fetch(url) {
 			requested.push(url);
-			const [body, headers] = [files[url]].flat();
+			const entry = typeof files[url] === 'function' ? files[url]() : files[url];
+			if (entry instanceof Promise) {
+				return entry;
+			}
+			const [body, headers] = [entry].flat();
 			return Promise.resolve(body ? new Response(body, { headers }) : new Response(null, { status: 404 }));
 		},
 	});
@@ -61,6 +66,20 @@ test('the bridge loads .NET binaries through the preloader: decoded, inflated, H
 	assert.equal(load('js-module-runtime', 'dotnet.runtime.js', '_framework/dotnet.runtime.js'), null);
 	assert.deepEqual(requested, ['_framework/Decoded.wasm.gz', '_framework/Data.dat.gz', '_framework/Spa.wasm.gz', '_framework/Spa.wasm']);
 	assert.equal(progress.at(-1), 7);
+});
+
+test('the bridge retries a failed download and rejects a file that never arrives', async () => {
+	const requested = [];
+	let failures = 1;
+	const load = await bridgeResourceLoader({ precompressedSuffix: '.gz' }, {
+		'_framework/Flaky.wasm.gz': () => (failures-- > 0 ? Promise.reject(new TypeError('network')) : [Uint8Array.of(8), { 'Content-Encoding': 'gzip' }]),
+	}, requested);
+
+	assert.deepEqual(await bytes(load('assembly', 'Flaky.wasm', '_framework/Flaky.wasm')), [8]);
+	assert.deepEqual(requested, ['_framework/Flaky.wasm.gz', '_framework/Flaky.wasm', '_framework/Flaky.wasm.gz']);
+	requested.length = 0;
+	await assert.rejects(load('assembly', 'Missing.wasm', '_framework/Missing.wasm'), /Failed loading file '_framework\/Missing.wasm'/);
+	assert.equal(requested.length, 8);
 });
 
 test('without compression or progress the bridge leaves .NET binaries to the runtime', async () => {
