@@ -162,12 +162,6 @@
     <Compile Include="DisableRuntimeMarshalling.cs" />
   </ItemGroup>
 
-  <!-- 2dog: the web trampoline list stays an unpacked reference; 2dog tests it against NativeFuncs. -->
-  <ItemGroup>
-    <Compile Remove="SourceFiles\**\*.cs" />
-    <None Include="SourceFiles\**\*.cs" />
-  </ItemGroup>
-
   <!--
   We import a props file with auto-generated includes. This works well with Rider.
   However, Visual Studio and MonoDevelop won't list them in the solution explorer.
