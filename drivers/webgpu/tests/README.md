@@ -51,9 +51,17 @@ through the actual shader, layout and uniform-set paths:
 
 See [the driver notes](../README.md) for build and renderer selection.
 
+`native_smoke/readback.gd` queues two distinct RGBA textures, frees both handles, and checks callback order and
+bytes. It also checks depth/stencil readback rejection where supported and the one-request buffer lag on Web. Run it with
+`--rendering-driver webgpu --audio-driver Dummy --path drivers/webgpu/tests/native_smoke --script res://readback.gd`.
+For release Web exports, set the project main loop to `WebGPUReadbackProbe` and use an empty main scene. The probe prints `WEBGPU_READBACK_PASSED` after the payload checks finish.
+
+`native_smoke/strip_rollover.gd` checks the final pixel from direct and indirect 16-bit strips after the
+8192nd push-constant slot. Run it with the same native WebGPU options and `--script res://strip_rollover.gd`.
+
 `native_smoke/msaa.gd` checks effective root/SubViewport sample counts, 2D HDR and
-SDR pixels, runtime MSAA switching, and rejection of unsupported direct texture
-and pipeline requests. From the outer 2dog checkout, run it against a rebuilt
+SDR pixels, runtime MSAA switching, direct texture sample-count fallback,
+and rejection of unsupported pipeline requests. From the outer 2dog checkout, run it against a rebuilt
 native engine with:
 
 ```text

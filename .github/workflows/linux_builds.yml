@@ -314,7 +314,7 @@ jobs:
       - name: Compilation
         uses: ./.github/actions/godot-build
         with:
-          scons-flags: ${{ env.SCONS_FLAGS }} library_type=shared_library accesskit=no
+          scons-flags: ${{ env.SCONS_FLAGS }} library_type=shared_library disable_path_overrides=no accesskit=no
           platform: linuxbsd
           target: template_debug
 

@@ -3,10 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../js/libs/library_godot_dylink.js', import.meta.url), 'utf8')
-	// The library object must not shadow the $GodotDylink helper global that Emscripten emits for its functions.
-	.replace(/^const GodotDylink = /m, 'const Library = ')
-	.replace(/\(GodotDylink([,)])/g, '(Library$1');
+const source = readFileSync(new URL('../js/libs/library_godot_dylink.js', import.meta.url), 'utf8');
 
 const leb = (n) => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...leb(n >> 7)]);
 const str = (s) => [s.length, ...Buffer.from(s)];
@@ -192,4 +189,29 @@ test('open pads the function table to the module table alignment', () => {
 	const rt = runtime();
 	assert.equal(rt.open('a.wasm', sideModule({ mem: [0, 0, 2, 3] })), 1);
 	assert.deepEqual(rt.grown, [9]);
+});
+
+test('$GodotDylink__deps includes UTF8ToString and conditional Emscripten library symbols', () => {
+	const loadLib = (systemSyms) => {
+		const library = {};
+		vm.runInNewContext(source, {
+			autoAddDeps() {},
+			addToLibrary(obj) {
+				Object.assign(library, obj);
+			},
+			LibraryManager: { library: { ...systemSyms } },
+		});
+		return library.$GodotDylink__deps;
+	};
+
+	const stDeps = loadLib({ $wasmMemory: 'memory' });
+	assert.ok(stDeps.includes('$UTF8ToString'));
+	assert.ok(stDeps.includes('$wasmMemory'));
+	assert.ok(!stDeps.includes('$PThread'));
+
+	const mtDeps = loadLib({ $PThread: {}, $wasmMemory: 'memory', $wasmExports: {}, $wasmImports: {} });
+	assert.ok(mtDeps.includes('$PThread'));
+	assert.ok(mtDeps.includes('$wasmMemory'));
+	assert.ok(mtDeps.includes('$wasmExports'));
+	assert.ok(mtDeps.includes('$wasmImports'));
 });

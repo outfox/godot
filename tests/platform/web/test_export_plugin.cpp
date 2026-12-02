@@ -34,6 +34,8 @@ TEST_FORCE_LINK(test_export_plugin)
 
 #ifdef TOOLS_ENABLED
 
+#include "editor/export/editor_export.h"
+#include "editor/export/editor_export_plugin.h"
 #include "platform/web/export/export_plugin.h"
 
 namespace TestWebExportPlugin {
@@ -43,6 +45,8 @@ TEST_CASE("[Editor][Web] Template zip entry paths are checked against zip-slip")
 	CHECK(EditorExportPlatformWeb::is_safe_template_path("libgodot/godot.wasm"));
 	CHECK(EditorExportPlatformWeb::is_safe_template_path("dir/..name/a..b"));
 
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path(""));
+	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path("C:/godot.js"));
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path("/etc/passwd"));
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path("..\\evil.js"));
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path("a\\b.js"));
@@ -55,6 +59,45 @@ TEST_CASE("[Editor][Web] Template zip entry paths are checked against zip-slip")
 TEST_CASE("[Editor][Web] A template entry renamed to the export name stays inside the export directory") {
 	CHECK(EditorExportPlatformWeb::is_safe_template_path(String("godot/evil.js").replace("godot", "game")));
 	CHECK_FALSE(EditorExportPlatformWeb::is_safe_template_path(String("godot/evil.js").replace("godot", "..")));
+}
+
+class DotNetFeatureStubPlugin : public EditorExportPlugin {
+public:
+	String get_name() const override { return "DotNetFeatureStub"; }
+	PackedStringArray _get_export_features(const Ref<EditorExportPlatform> &p_platform, bool p_debug) const override {
+		REQUIRE(get_export_preset().is_valid());
+		CHECK(get_export_preset()->get_platform() == p_platform);
+		return PackedStringArray({ "dotnet" });
+	}
+};
+
+TEST_CASE("[WebExport] C# web pack, zip, and patch exports require --2dog-host-pack") {
+	CHECK_FALSE(EditorExport::is_host_pack());
+
+	bool created_singleton = false;
+	EditorExport *ee = EditorExport::get_singleton();
+	if (!ee) {
+		ee = memnew(EditorExport);
+		created_singleton = true;
+	}
+
+	Ref<DotNetFeatureStubPlugin> dotnet_plugin;
+	dotnet_plugin.instantiate();
+	ee->add_export_plugin(dotnet_plugin);
+
+	Ref<EditorExportPlatformWeb> web_platform;
+	web_platform.instantiate();
+	Ref<EditorExportPreset> preset = web_platform->create_preset();
+
+	CHECK(web_platform->export_pack(preset, true, "unused.pck") == ERR_UNAVAILABLE);
+	CHECK(web_platform->export_zip(preset, true, "unused.zip") == ERR_UNAVAILABLE);
+	CHECK(web_platform->export_pack_patch(preset, true, "unused.pck") == ERR_UNAVAILABLE);
+	CHECK(web_platform->export_zip_patch(preset, true, "unused.zip") == ERR_UNAVAILABLE);
+
+	ee->remove_export_plugin(dotnet_plugin);
+	if (created_singleton) {
+		memdelete(ee);
+	}
 }
 
 } // namespace TestWebExportPlugin

@@ -26,11 +26,10 @@
     <_GodotJsLibraries Include="$(_BaseLibGodotPath)\js_library\**\*.js" />
     <_GodotPreJs Include="$(_BaseLibGodotPath)\pre_js\**\*.js" />
     <_GodotPostJs Include="$(_BaseLibGodotPath)\post_js\**\*.js" />
-  </ItemGroup>
 
-  <ItemGroup Condition=" '$(WasmEnableThreads)' == 'true' ">
-    <!-- 2dog: os_web.cpp defines the futex wait wrapper only in threaded builds. -->
-    <GodotEmccExtraLDFlag Include="-Wl,--wrap=emscripten_futex_wait" />
+    <!-- 2dog: match libgodot's wasm SjLj lowering and wrap futex waits on threaded hosts. -->
+    <GodotEmccExtraLDFlag Include="-sSUPPORT_LONGJMP=wasm" />
+    <GodotEmccExtraLDFlag Include="-Wl,--wrap=emscripten_futex_wait" Condition=" '$(WasmEnableThreads)' == 'true' " />
   </ItemGroup>
 
   <Choose>

@@ -115,5 +115,18 @@ int main() {
 	assert(wgpu_format_full_readback_supported(WGPUTextureFormat_Depth32Float) && wgpu_format_full_readback_supported(WGPUTextureFormat_RGBA8Unorm));
 	assert(!wgpu_format_full_readback_supported(WGPUTextureFormat_Depth32FloatStencil8) && !wgpu_format_full_readback_supported(WGPUTextureFormat_Depth24Plus));
 
+	for (const WGStorageFormat &entry : wg_storage_formats) {
+		for (bool tier1 : { false, true }) {
+			const std::string wgsl = wgpu_promote_storage_declarations(std::string("texture_storage_2d<") + entry.name + ", write>", tier1);
+			assert(wgpu_storage_format_from_wgsl(wgsl.c_str() + wgsl.find('<') + 1) == wgpu_promote_storage_format(entry.format, tier1));
+		}
+	}
+	const std::string source = "var data_r8uint: texture_storage_2d<r8uint, write>; var rg16float_id: f32;";
+	assert(wgpu_promote_storage_declarations(source, true) == source);
+	assert(wgpu_promote_storage_declarations(source, false) ==
+			"var data_r8uint: texture_storage_2d<r32uint, write>; var rg16float_id: f32;");
+	assert(wgpu_promote_storage_declarations("texture_storage_2d_array<rg16unorm, write>", false) ==
+			"texture_storage_2d_array<rg32float, write>");
+
 	std::puts("PASS: multisample/storage format capabilities, texel layout and readback copy layouts");
 }
