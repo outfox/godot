@@ -162,7 +162,7 @@
     <Compile Include="DisableRuntimeMarshalling.cs" />
   </ItemGroup>
 
-  <!-- 2dog: keep upstream host bridge sources as unpacked references; twodog owns the implementation. -->
+  <!-- 2dog: the web trampoline list stays an unpacked reference; 2dog tests it against NativeFuncs. -->
   <ItemGroup>
     <Compile Remove="SourceFiles\**\*.cs" />
     <None Include="SourceFiles\**\*.cs" />
