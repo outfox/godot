@@ -41,6 +41,11 @@
 #include "drivers/webgpu/native/dawn_loader.gen.h"
 #include "drivers/webgpu/rendering_context_driver_webgpu.h"
 
+#include <cstdio>
+#ifdef WINDOWS_ENABLED
+#include <share.h>
+#endif
+
 namespace {
 String webgpu_message(WGPUStringView p_message) {
 	return p_message.data ? String::utf8(p_message.data, p_message.length == WGPU_STRLEN ? -1 : int(p_message.length)) : String();
@@ -69,20 +74,19 @@ void dawn_cache_store(size_t p_key_size, const uint8_t *p_key, size_t p_value_si
 	const String path = dawn_cache_path(*static_cast<const String *>(p_dir), p_key, p_key_size);
 	// Store beside the entry, then rename, so a concurrent load never sees a partial entry.
 	const String temp_path = path + "." + itos(Thread::get_caller_id()) + ".tmp";
-	{
-		Ref<FileAccess> file = FileAccess::open(temp_path, FileAccess::WRITE);
-		if (file.is_null()) {
-			return;
-		}
-		const bool stored = file->store_buffer(p_value, p_value_size);
-		file->flush();
-		file->close();
-		const bool ok = stored && file->get_error() == OK;
-		file.unref();
-		if (!ok) {
-			DirAccess::remove_absolute(temp_path);
-			return;
-		}
+#ifdef WINDOWS_ENABLED
+	FILE *f = _wfsopen(reinterpret_cast<const wchar_t *>(temp_path.utf16().get_data()), L"wb", _SH_DENYNO);
+#else
+	FILE *f = fopen(temp_path.utf8().get_data(), "wb");
+#endif
+	if (!f) {
+		return;
+	}
+	const bool written = (p_value_size == 0 || fwrite(p_value, 1, p_value_size, f) == p_value_size) && fflush(f) == 0;
+	const bool closed = fclose(f) == 0;
+	if (!written || !closed) {
+		DirAccess::remove_absolute(temp_path);
+		return;
 	}
 	if (DirAccess::create(DirAccess::ACCESS_FILESYSTEM)->rename(temp_path, path) != OK) {
 		DirAccess::remove_absolute(temp_path);

@@ -239,9 +239,7 @@ void FileAccessWindows::_close() {
 		return;
 	}
 
-	if (fclose(f) != 0 && last_error == OK) {
-		last_error = (flags == READ) ? ERR_FILE_CANT_READ : ERR_FILE_CANT_WRITE;
-	}
+	fclose(f);
 	f = nullptr;
 
 	if (!save_path.is_empty()) {
@@ -377,9 +375,7 @@ Error FileAccessWindows::resize(int64_t p_length) {
 void FileAccessWindows::flush() {
 	ERR_FAIL_NULL(f);
 
-	if (fflush(f) != 0) {
-		last_error = (flags == READ) ? ERR_FILE_CANT_READ : ERR_FILE_CANT_WRITE;
-	}
+	fflush(f);
 	if (prev_op == WRITE) {
 		prev_op = 0;
 	}
