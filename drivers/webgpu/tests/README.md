@@ -52,6 +52,14 @@ through the actual shader, layout and uniform-set paths:
 `scaled_aa.gd` checks FXAA and SMAA with 3D scaling; run it with `--rendering-method mobile` too, whose
 RGB10A2 intermediates cannot be WebGPU storage textures.
 
+`web_readback/` checks asynchronous readback in a browser, where downloads complete only after a map: the
+synchronous getters lag one request behind, callbacks arrive in request order, and a texture freed while its
+download is pending still delivers its data. It exports the project, serves it and drives headless Chrome:
+
+```text
+node drivers/webgpu/tests/web_readback/run.mjs --editor <godot editor> --template <unpacked web template>
+```
+
 See [the driver notes](../README.md) for build and renderer selection.
 
 `native_smoke/msaa.gd` checks effective root/SubViewport sample counts, 2D HDR and
