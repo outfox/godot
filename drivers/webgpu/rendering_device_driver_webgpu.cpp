@@ -3693,6 +3693,9 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 		const uint32_t set_count = (uint32_t)shader_refl.uniform_sets.size();
 		shader->bind_group_infos.resize(set_count);
 		shader->bind_group_layouts.resize(set_count);
+		const bool has_pc = wg_container->has_push_constants();
+		const uint32_t pc_group = has_pc ? wg_container->get_push_constant_bind_group() : UINT32_MAX;
+		LocalVector<WGPUBindGroupLayoutEntry> pc_group_entries;
 
 		for (uint32_t set = 0; set < set_count; set++) {
 			const Vector<RenderingDeviceCommons::ShaderUniform> &set_uniforms = shader_refl.uniform_sets[set];
@@ -4009,6 +4012,10 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 				}
 			}
 
+			if (set == pc_group) {
+				pc_group_entries = entries; // Merged with the push-constant ring entry below.
+			}
+
 			WGPUBindGroupLayoutDescriptor layout_desc = {};
 			layout_desc.entryCount = entries.size();
 			layout_desc.entries = entries.size() > 0 ? entries.ptr() : nullptr;
@@ -4034,8 +4041,6 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 		// The number of bind groups in the pipeline layout must cover:
 		//   - All descriptor sets (0 .. set_count - 1)
 		//   - The push constant bind group slot (if any)
-		const bool has_pc = wg_container->has_push_constants();
-		const uint32_t pc_group = has_pc ? wg_container->get_push_constant_bind_group() : UINT32_MAX;
 		const uint32_t total_groups = has_pc ? MAX(set_count, pc_group + 1) : set_count;
 
 		LocalVector<WGPUBindGroupLayout> all_layouts;
@@ -4052,51 +4057,7 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 				bool has_existing = (i < set_count && i < (uint32_t)shader->bind_group_infos.size() &&
 						!shader->bind_group_infos[i].entries.is_empty());
 				if (has_existing) {
-					// Rebuild all layout entries for this group (both sampler AND texture for
-					// combined types — bge.layout_entry only stores the texture entry).
-					LocalVector<WGPUBindGroupLayoutEntry> merged_entries;
-					const Vector<RenderingDeviceCommons::ShaderUniform> &pc_uniforms = shader_refl.uniform_sets[i];
-					for (int u_idx2 = 0; u_idx2 < pc_uniforms.size(); u_idx2++) {
-						const RenderingDeviceCommons::ShaderUniform &pu = pc_uniforms[u_idx2];
-						WGPUShaderStage pvis = _stages_to_wgpu_visibility((uint32_t)pu.stages);
-						// A multisampled combined sampler has only its texture entry, copied below.
-						if (pu.type == RDD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE && !wgsl_tex_dims.has(((uint32_t)i << 16) | (pu.binding * 2))) {
-							WGPUBindGroupLayoutEntry se = {}, te = {};
-							se.binding = pu.binding * 2 + 0;
-							se.visibility = pvis;
-							{
-								uint32_t k = ((uint32_t)i << 16) | (pu.binding * 2 + 0);
-								se.sampler.type = (wgsl_is_comparison_sampler.has(k) && wgsl_is_comparison_sampler[k])
-										? WGPUSamplerBindingType_Comparison
-										: WGPUSamplerBindingType_Filtering;
-							}
-							te.binding = pu.binding * 2 + 1;
-							te.visibility = pvis;
-							if (has_resource_usage) {
-								uint32_t sampler_key = (i << 16) | se.binding;
-								uint32_t texture_key = (i << 16) | te.binding;
-								se.visibility = (WGPUShaderStage)(wgsl_resource_stages.has(sampler_key) ? wgsl_resource_stages[sampler_key] : 0);
-								te.visibility = (WGPUShaderStage)(wgsl_resource_stages.has(texture_key) ? wgsl_resource_stages[texture_key] : 0);
-							}
-							{
-								uint32_t k = ((uint32_t)i << 16) | (pu.binding * 2 + 1);
-								bool is_ms = wgsl_is_multisampled_texture.has(k) && wgsl_is_multisampled_texture[k];
-								bool is_depth = wgsl_is_depth_texture.has(k) && wgsl_is_depth_texture[k];
-								const WGPUTextureSampleType *wgsl_type = wgsl_tex_sample_type.getptr(k);
-								te.texture.sampleType = _bgl_texture_sample_type(is_depth, is_ms, wgsl_type ? *wgsl_type : WGPUTextureSampleType_Float);
-								te.texture.viewDimension = wgsl_tex_dims.has(k) ? wgsl_tex_dims[k] : WGPUTextureViewDimension_2D;
-								te.texture.multisampled = is_ms;
-								if (is_ms && !is_depth) {
-									se.sampler.type = WGPUSamplerBindingType_NonFiltering;
-								}
-							}
-							merged_entries.push_back(se);
-							merged_entries.push_back(te);
-						} else {
-							// For all other types, just copy the existing bge.layout_entry.
-							merged_entries.push_back(shader->bind_group_infos[i].entries[u_idx2].layout_entry);
-						}
-					}
+					LocalVector<WGPUBindGroupLayoutEntry> merged_entries(pc_group_entries);
 					// Add the PC ring-buffer entry: PUSH_CONSTANT_RING_BINDING, read-only storage, hasDynamicOffset=true.
 					// Safety: skip if any existing entry is already at PUSH_CONSTANT_RING_BINDING.
 					bool has_pc_binding = false;
@@ -4116,21 +4077,6 @@ RDD::ShaderID RenderingDeviceDriverWebGPU::shader_create_from_container(const Re
 						merged_entries.push_back(pc_entry);
 					}
 
-					// Add depth alias entries to the merged layout.
-					for (const KeyValue<uint32_t, uint32_t> &kv : wgsl_depth_alias_bindings) {
-						uint32_t alias_grp = kv.key >> 16;
-						uint32_t alias_bnd = kv.key & 0xFFFF;
-						if (alias_grp != i) {
-							continue;
-						}
-						WGPUBindGroupLayoutEntry ae = {};
-						ae.binding = alias_bnd;
-						ae.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-						ae.texture.sampleType = WGPUTextureSampleType_Float;
-						ae.texture.viewDimension = wgsl_tex_dims.has(kv.key) ? wgsl_tex_dims[kv.key] : WGPUTextureViewDimension_2D;
-						ae.texture.multisampled = false;
-						merged_entries.push_back(ae);
-					}
 					// Firefox/wgpu DX12 fails PSO creation (E_INVALIDARG) when a merged PC group mixes a vertex-visible
 					// dynamic storage buffer with fragment-only table entries. Share vertex visibility on one eligible entry.
 					if (!shader->stage_wgsl[SHADER_STAGE_VERTEX].is_empty() &&
