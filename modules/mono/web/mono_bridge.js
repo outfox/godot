@@ -104,6 +104,9 @@ const Godot = async (moduleConfig) => {
 	return Module;
 };
 
+// Page-wide, so a restarted engine's new module replaces the previous worker's listener.
+let webGPUPageHide = null;
+
 Godot['prepareWorkerWebGPU'] = async (module, canvas) => {
 	const worker = Object.values(module['PThread']['pthreads']).find((thread) => thread['info']?.['isDeputy']);
 	if (!worker || !canvas.transferControlToOffscreen) {
@@ -134,10 +137,9 @@ Godot['prepareWorkerWebGPU'] = async (module, canvas) => {
 		const attached = reply();
 		port1.postMessage(offscreen, [offscreen]);
 		await Promise.race([attached, failed]);
-		// Replace the previous listener so repeated preparations do not accumulate them.
-		globalThis.window?.removeEventListener('pagehide', module['godotWebGPUPageHide']);
-		module['godotWebGPUPageHide'] = () => worker.postMessage({ 'godotWebGPUDestroy': true });
-		globalThis.window?.addEventListener('pagehide', module['godotWebGPUPageHide'], { once: true });
+		globalThis.window?.removeEventListener('pagehide', webGPUPageHide);
+		webGPUPageHide = () => worker.postMessage({ 'godotWebGPUDestroy': true });
+		globalThis.window?.addEventListener('pagehide', webGPUPageHide, { once: true });
 	} catch (err) {
 		port1.postMessage(null);
 		throw err;

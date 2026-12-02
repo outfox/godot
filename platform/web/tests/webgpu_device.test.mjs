@@ -234,3 +234,61 @@ test('godotRequestWebGPUDevice destroys device if pagehide fires during pending 
 	await assert.rejects(pending, /Device destroyed/);
 	assert.equal(listeners.size, 0);
 });
+
+// A device whose self-test readback yields the given [hi, lo] pair for the input sum.
+function selfTestDevice(result) {
+	let destroyed = 0;
+	const buffer = () => ({
+		mapAsync() {
+			return Promise.resolve();
+		},
+		getMappedRange() {
+			const out = new Float32Array(7);
+			out[5] = this.hi;
+			out[6] = this.lo;
+			return out.buffer;
+		},
+		unmap() {},
+		destroy() {},
+	});
+	const device = {
+		lost: new Promise(() => {}),
+		addEventListener() {},
+		destroy() {
+			destroyed++;
+		},
+		queue: {
+			writeBuffer(target, offset, input) {
+				target.input = input;
+			},
+			submit() {},
+		},
+		createBuffer: () => buffer(),
+		createShaderModule: () => ({}),
+		createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+		createBindGroup: () => ({}),
+		createCommandEncoder: () => ({
+			beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+			copyBufferToBuffer(src, srcOffset, dst) {
+				const sum = src.input[0] + src.input[1] + src.input[2] + src.input[3];
+				[dst.hi, dst.lo] = result(sum);
+			},
+			finish: () => ({}),
+		}),
+	};
+	return { device, destroyed: () => destroyed };
+}
+
+test('godotRequestWebGPUDevice returns the device when the double-precision self-test passes', async () => {
+	const { device, destroyed } = selfTestDevice((sum) => [Math.fround(sum), sum - Math.fround(sum)]);
+	const { requestDevice } = createHarness({ features: new Set(), limits: {}, requestDevice: () => Promise.resolve(device) });
+	assert.equal(await requestDevice(undefined, undefined, true), device);
+	assert.equal(destroyed(), 0);
+});
+
+test('godotRequestWebGPUDevice rejects a compiler that folds away the two-sum error term', async () => {
+	const { device, destroyed } = selfTestDevice((sum) => [Math.fround(sum), 0]);
+	const { requestDevice } = createHarness({ features: new Set(), limits: {}, requestDevice: () => Promise.resolve(device) });
+	await assert.rejects(requestDevice(undefined, undefined, true), /double-precision self-test/);
+	assert.equal(destroyed(), 1);
+});

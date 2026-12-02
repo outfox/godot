@@ -29,15 +29,15 @@ through the pinned .NET Emscripten SDK:
 uv run python drivers/webgpu/tests/run_port_regressions.py --emscripten <emsdk>/upstream/emscripten --archive <built-libgodot.a> --output <scratch-directory>
 ```
 
-Without `--archive`, only the header-only `shader_portability_test` and `texel_convert_test` run; they need no
-engine build, since the script generates `gdextension_interface.gen.h` into the output directory. `local_ci.sh`
-runs these checks when `WEBGPU_EMSCRIPTEN` (and, for the archive checks, `WEBGPU_PORT_ARCHIVE`) is set.
-`local_ci.sh` also runs `shader_corpus/compile_fixtures.sh --check` when `glslangValidator` is installed.
-
 These cover storage access and read-only inference, resource IDs colliding with
 literal operands, typed resource reflection, varying compaction, malformed
 metadata and old-libc++ float parsing. The metadata checks compile the current
 Tint wrapper against the archive's compiler dependencies.
+
+Without `--archive`, only the header-only `shader_portability_test` and `texel_convert_test` run; they need no
+engine build, since the script generates `gdextension_interface.gen.h` into the output directory. `local_ci.sh`
+runs these checks when `WEBGPU_EMSCRIPTEN` (and, for the archive checks, `WEBGPU_PORT_ARCHIVE`) is set.
+`local_ci.sh` also runs `shader_corpus/compile_fixtures.sh --check` when `glslangValidator` is installed.
 Compiler edge cases cover PointCoord (whole vectors, components and unused
 interfaces), loop exits across switches, typed and hinted depth textures,
 scalar WGSL overrides and repeated internal-error recovery in one Wasm process.

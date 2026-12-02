@@ -123,7 +123,7 @@ test('a new worker receives the messages posted before it loaded, in order, then
 	assert.deepEqual(worker.sent, ['run', 'second', 'after']);
 });
 
-test('preparing the WebGPU worker again replaces its pagehide listener', async () => {
+test('preparing the WebGPU worker again, also for a new module, replaces its pagehide listener', async () => {
 	const pagehide = new Set();
 	const window = {
 		addEventListener: (type, fn) => type === 'pagehide' && pagehide.add(fn),
@@ -146,6 +146,8 @@ test('preparing the WebGPU worker again replaces its pagehide listener', async (
 
 	await Godot.prepareWorkerWebGPU(module, canvas);
 	await Godot.prepareWorkerWebGPU(module, canvas);
+	// A restarted engine brings a new module.
+	await Godot.prepareWorkerWebGPU({ ...module }, canvas);
 	assert.equal(pagehide.size, 1);
 	[...pagehide][0]();
 	assert.equal(JSON.stringify(worker.sent), '[{"godotWebGPUDestroy":true}]');

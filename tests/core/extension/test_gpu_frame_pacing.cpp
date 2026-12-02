@@ -39,7 +39,11 @@ namespace TestGpuFramePacing {
 
 TEST_CASE("[Main] GPU frame pacing counts only frames without skipped draws during boot") {
 	GpuFramePacing pacing;
-	const uint64_t saved_skipped_draws = RSG::pipeline_skipped_draws;
+	// Restores the global counter even when a REQUIRE aborts the test case.
+	struct RestoreSkippedDraws {
+		uint64_t saved = RSG::pipeline_skipped_draws;
+		~RestoreSkippedDraws() { RSG::pipeline_skipped_draws = saved; }
+	} restore_skipped_draws;
 
 	// The test harness has no RenderingDevice, so no frame is paced away.
 	REQUIRE(pacing.begin_frame(true));
@@ -60,8 +64,6 @@ TEST_CASE("[Main] GPU frame pacing counts only frames without skipped draws duri
 	REQUIRE(pacing.begin_frame(false));
 	CHECK_FALSE(pacing.end_frame());
 	CHECK(pacing.complete_frames == GpuFramePacing::BOOT_FRAMES);
-
-	RSG::pipeline_skipped_draws = saved_skipped_draws;
 }
 
 } // namespace TestGpuFramePacing

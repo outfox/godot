@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace Godot.SourceGenerators.Tests;
@@ -105,14 +106,17 @@ public class GodotPluginsInitializerGeneratorTests
     {
         var (_, output) = await RunAsync(allowUnsafe: false);
 
-        var source = output.SyntaxTrees
+        var root = output.SyntaxTrees
             .Single(tree => tree.FilePath.EndsWith("GodotPlugins.Game.generated.cs"))
-            .ToString();
-        var guard = source.IndexOf("if (_scriptsRegistered)", System.StringComparison.Ordinal);
-        var reset = source.IndexOf("ScriptManagerBridge.ResetForEngineReinitialization();", System.StringComparison.Ordinal);
-        var lookup = source.IndexOf("ScriptManagerBridge.LookupScriptsInAssembly(", System.StringComparison.Ordinal);
-        Assert.InRange(guard, 0, reset - 1);
-        Assert.InRange(reset, guard + 1, lookup - 1);
+            .GetRoot();
+        // The reset runs only on restart, and the first initialization looks the scripts up instead.
+        var guard = root.DescendantNodes().OfType<IfStatementSyntax>()
+            .Single(statement => statement.Condition.ToString() == "_scriptsRegistered");
+        Assert.Contains("ScriptManagerBridge.ResetForEngineReinitialization();", guard.Statement.ToString());
+        Assert.DoesNotContain("LookupScriptsInAssembly", guard.Statement.ToString());
+        Assert.NotNull(guard.Else);
+        Assert.Contains("ScriptManagerBridge.LookupScriptsInAssembly(", guard.Else!.Statement.ToString());
+        Assert.DoesNotContain("ResetForEngineReinitialization", guard.Else.Statement.ToString());
         AssertNoErrors(output);
     }
 }

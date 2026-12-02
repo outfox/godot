@@ -41,8 +41,9 @@ func _texture(color: Color) -> RID:
 
 
 func _run() -> void:
-	if rd == null or RenderingServer.get_current_rendering_driver_name() != "webgpu":
-		print("READBACK_TEST_FAILED: not running on WebGPU")
+	# Native Dawn reads back synchronously, so the lag checks below hold only on the web.
+	if rd == null or RenderingServer.get_current_rendering_driver_name() != "webgpu" or not OS.has_feature("web"):
+		print("READBACK_TEST_SKIPPED: needs WebGPU in a web build")
 		return
 	await _frames(2)
 

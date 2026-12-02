@@ -40,6 +40,8 @@ archive_tests = (
     "tint_legacy_parse",
     "shader_edge_cases",
 )
+if not args.archive:
+    print(f"Skipping the archive regressions without --archive: {', '.join(archive_tests)}")
 for name in archive_tests if args.archive else ():
     sources = [str(root / f"drivers/webgpu/tests/{name}_test.cpp")]
     if name != "tint_legacy_parse":
@@ -78,7 +80,7 @@ subprocess.run(["node", str(target)], check=True)
 # reused output directory never shadows the current interface.
 generated = output / "gen"
 sys.path[:0] = [str(root), str(root / "core/extension")]
-import make_interface_header
+import make_interface_header  # noqa: E402 (needs the sys.path entries above)
 
 (generated / "core/extension").mkdir(parents=True, exist_ok=True)
 make_interface_header.run(

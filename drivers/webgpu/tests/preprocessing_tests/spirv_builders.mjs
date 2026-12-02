@@ -279,10 +279,6 @@ export function buildComputeWithStridedUboArray({ arrayStride, useSpecCount = fa
     ...encodeInst(Op.TypeStruct, 6, 5, 5), // 32-byte element
     ...encodeInst(Op.Constant, 3, 7, 0),
     ...encodeInst(useSpecCount ? Op.SpecConstant : Op.Constant, 3, 8, 2),
-    ...(useSpecCount ? [
-      ...encodeInst(Op.TypeVector, 20, 3, 2),
-      ...encodeInst(Op.SpecConstantComposite, 20, 21, 8, 8),
-    ] : []),
     ...encodeInst(Op.TypeArray, 9, 6, 8),
     ...encodeInst(Op.TypeStruct, 10, 9),
     ...encodeInst(Op.TypePointer, 11, SC.Uniform, 10),

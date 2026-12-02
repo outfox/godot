@@ -130,3 +130,17 @@ test('WebXR exit hook persists across restarts and resets only when XR was used'
 	assert.equal(h.counts().pauseCalls, 2);
 	assert.equal(h.timers.length, 0);
 });
+
+test('WebXR exit hook restores rAF after a failed session request', async () => {
+	const h = createHarness();
+	// requestSession patched rAF, then failed before a session existed.
+	h.GodotWebXR.monkeyPatchRequestAnimationFrame(true);
+	assert.equal(h.GodotWebXR.session, null);
+
+	await h.runFinishAsync();
+	assert.equal(h.GodotWebXR.orig_requestAnimationFrame, null);
+	assert.equal(h.mainLoop.raf.requestAnimationFrame, h.origRaf);
+	assert.equal(h.counts().pauseCalls, 1);
+	h.timers.pop()();
+	assert.equal(h.counts().resumeCalls, 1);
+});

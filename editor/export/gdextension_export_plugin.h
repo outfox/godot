@@ -144,7 +144,8 @@ void GDExtensionExportPlugin::_export_file(const String &p_path, const String &p
 			libs_added.insert(library_path);
 			add_shared_object(library_path, tags);
 			if (p_features.has("web") && EditorExport::is_host_pack()) {
-				// 2dog: host packs embed side modules (OS_Web::open_dynamic_library); else the web plugin ships them.
+				// 2dog: host packs embed side modules (OS_Web::open_dynamic_library). Full web exports copy them beside the
+				// pack; PCK/ZIP exports leave them out, as upstream does.
 				add_file(library_path, FileAccess::get_file_as_bytes(library_path), false);
 			}
 

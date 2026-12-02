@@ -29,9 +29,10 @@ mkdirSync(site);
 for (const name of ['project.godot', 'main.tscn', 'readback.gd', 'export_presets.cfg']) {
 	copyFileSync(join(here, name), join(project, name));
 }
-const exported = spawnSync(args.editor, ['--headless', '--path', project, '--export-pack', 'Web', join(site, 'readback.pck')], { stdio: 'ignore' });
+const exported = spawnSync(args.editor, ['--headless', '--path', project, '--export-pack', 'Web', join(site, 'readback.pck')], { stdio: 'inherit' });
 if (exported.status !== 0) {
-	console.error(`Export failed with status ${exported.status}`);
+	console.error(`Export failed with status ${exported.status}${exported.error ? `: ${exported.error.message}` : ''}`);
+	rmSync(work, { recursive: true, force: true, maxRetries: 5 });
 	process.exit(1);
 }
 for (const name of readdirSync(args.template).filter((n) => /^godot\..*(js|wasm)$/.test(n))) {
@@ -85,21 +86,36 @@ let nextId = 0;
 const pending = new Map();
 socket.addEventListener('message', (event) => {
 	const message = JSON.parse(event.data);
-	pending.get(message.id)?.(message.result);
+	const request = pending.get(message.id);
 	pending.delete(message.id);
+	if (message.error) {
+		request?.reject(new Error(`${message.error.message} (${message.error.code})`));
+	} else {
+		request?.resolve(message.result);
+	}
 });
-const send = (method, params) => new Promise((resolve) => {
-	pending.set(++nextId, resolve);
+socket.addEventListener('close', () => {
+	for (const request of pending.values()) {
+		request.reject(new Error('Chrome closed the debugging connection'));
+	}
+	pending.clear();
+});
+const send = (method, params) => new Promise((resolve, reject) => {
+	pending.set(++nextId, { resolve, reject });
 	socket.send(JSON.stringify({ id: nextId, method, params }));
 });
-await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
-
 let log = [];
-for (const start = Date.now(); Date.now() - start < 120000 && !log.some((l) => /READBACK_TEST_|START_FAILED/.test(l));) {
-	await sleep(500);
-	log = (await send('Runtime.evaluate', { expression: 'window.godotLog || []', returnByValue: true })).result.value;
+try {
+	await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+	for (const start = Date.now(); Date.now() - start < 120000 && !log.some((l) => /READBACK_TEST_|START_FAILED/.test(l));) {
+		await sleep(500);
+		log = (await send('Runtime.evaluate', { expression: 'window.godotLog || []', returnByValue: true })).result?.value ?? [];
+	}
+} catch (err) {
+	log.push(`READBACK_TEST_FAILED: ${err.message}`);
+} finally {
+	socket.close();
+	await cleanUp();
 }
 console.log(log.join('\n'));
-socket.close();
-await cleanUp();
 process.exit(log.includes('READBACK_TEST_PASSED') ? 0 : 1);

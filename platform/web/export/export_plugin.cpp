@@ -556,10 +556,10 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
 }
 
 bool EditorExportPlatformWeb::_rejects_csharp_pack(bool p_debug) {
-	if (EditorExport::is_host_pack()) {
+	// 2dog: a C# web pack needs the host-published runtime, from libgodot_export_pack or a host-embedded editor.
+	if (EditorExport::is_host_pack() || EditorExport::is_full_export_blocked()) {
 		return false;
 	}
-	// 2dog: a C# web pack needs the host-published runtime; only libgodot_export_pack provides it.
 	for (const Ref<EditorExportPlugin> &plugin : EditorExport::get_singleton()->get_export_plugins()) {
 		if (plugin->get_export_features(Ref<EditorExportPlatform>(this), p_debug).has("dotnet")) {
 			add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), TTR("C# web packs can only be exported by a 2dog host; publish a 2dog web host instead."));

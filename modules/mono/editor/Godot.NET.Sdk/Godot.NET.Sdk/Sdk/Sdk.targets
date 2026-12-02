@@ -53,6 +53,10 @@
   <ItemGroup Condition=" '$(GodotDisableRuntimeMarshalling)' == 'true' ">
     <AssemblyAttribute Include="System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute" />
   </ItemGroup>
+  <Target Name="GodotWarnRuntimeMarshallingNotApplied" BeforeTargets="CoreCompile"
+          Condition=" '$(GodotDisableRuntimeMarshalling)' == 'true' And '$(GenerateAssemblyInfo)' == 'false' ">
+    <Warning Text="GenerateAssemblyInfo is false, so Godot.NET.Sdk cannot add [assembly: DisableRuntimeMarshalling]. Declare the attribute in the project instead." />
+  </Target>
 
   <!-- 2dog: platform-specific build targets. -->
   <Import Project="$(MSBuildThisFileDirectory)\Android.targets" Condition=" '$(GodotTargetPlatform)' == 'android' " />

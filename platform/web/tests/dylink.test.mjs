@@ -11,10 +11,12 @@ const source = readFileSync(new URL('../js/libs/library_godot_dylink.js', import
 const leb = (n) => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...leb(n >> 7)]);
 const str = (s) => [s.length, ...Buffer.from(s)];
 const section = (id, body) => [id, body.length, ...body];
+const sub = (type, body) => [type, body.length, ...body];
+// The mock addFunction hands out table indices from here.
+const FUNCTION_BASE = 100;
 
 // A side module exporting `f() -> value` (42 by default), with a dylink.0 section built from the given subsections.
 function sideModule({ needed = [], exports = [], dylink = true, mem = [0, 0, 0, 0], value = 42 } = {}) {
-	const sub = (type, body) => [type, body.length, ...body];
 	const meta = [...sub(1, mem)];
 	if (needed.length) {
 		meta.push(...sub(2, [needed.length, ...needed.flatMap(str)]));
@@ -43,7 +45,7 @@ function runtime() {
 		wasmExports: {}, wasmImports: {}, Module: {}, functionsInTableMap: null,
 		UTF8ToString: (s) => s, stringToNewUTF8: (s) => s,
 		UTF8ArrayToString: (bytes, at, len) => Buffer.from(bytes.subarray(at, at + len)).toString(),
-		addFunction: (fn) => 100 + functions.push(fn) - 1,
+		addFunction: (fn) => FUNCTION_BASE + functions.push(fn) - 1,
 		updateTableMap() {}, alignMemory: (p) => p, zeroMemory() {}, _malloc: () => 1024,
 		err: (msg) => logged.push(msg),
 		wasmTable: { length: 65, get: () => null, set() {}, grow(n) { grown.push(n); this.length += n; } },
@@ -55,6 +57,7 @@ function runtime() {
 	const put = (bytes) => context.HEAPU8.set(bytes, 0);
 	return {
 		library, logged, grown, functions,
+		call: (handle, sym) => functions[library.godot_js_dylink_symbol(handle, sym) - FUNCTION_BASE](),
 		open(name, bytes) {
 			put(bytes);
 			return library.godot_js_dylink_open(name, 0, bytes.length);
@@ -79,7 +82,7 @@ test('open of an already open library shares it until every opener has closed it
 	const handle = rt.open('a.wasm', bytes);
 	assert.equal(rt.open('a.wasm', bytes), handle);
 	rt.library.godot_js_dylink_close(handle);
-	assert.notEqual(rt.library.godot_js_dylink_symbol(handle, 'f'), 0);
+	assert.equal(rt.call(handle, 'f'), 42);
 	rt.library.godot_js_dylink_close(handle);
 	assert.equal(rt.library.godot_js_dylink_symbol(handle, 'f'), 0);
 	assert.match(rt.error(), /invalid library handle/);
@@ -146,7 +149,6 @@ test('thread load reports a failure on a later thread and leaves the error for t
 
 // A side module whose export `g()` calls an imported `f()`, which must come from a NEEDED library.
 function importer(needed) {
-	const sub = (type, body) => [type, body.length, ...body];
 	return Uint8Array.from([
 		0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
 		...section(0, [...str('dylink.0'), ...sub(1, [0, 0, 0, 0]), ...sub(2, [needed.length, ...needed.flatMap(str)])]),
@@ -163,13 +165,12 @@ test('libraries are told apart by full path and still satisfy needs by file name
 	assert.equal(rt.open('res://a/base.wasm', sideModule({ value: 1 })), 1);
 	assert.equal(rt.open('res://b/base.wasm', sideModule({ value: 2 })), 2);
 	assert.equal(rt.open('res://a/base.wasm', sideModule({ value: 1 })), 1);
-	const call = (handle, sym) => rt.functions[rt.library.godot_js_dylink_symbol(handle, sym) - 100]();
-	assert.deepEqual([call(1, 'f'), call(2, 'f')], [1, 2]);
+	assert.deepEqual([rt.call(1, 'f'), rt.call(2, 'f')], [1, 2]);
 	// The dependent's own directory decides between same-named libraries, whatever their load order.
 	assert.equal(rt.open('res://b/app.wasm', importer(['base.wasm'])), 3);
-	assert.equal(call(3, 'g'), 2);
+	assert.equal(rt.call(3, 'g'), 2);
 	assert.equal(rt.open('res://a/app.wasm', importer(['base.wasm'])), 4);
-	assert.equal(call(4, 'g'), 1);
+	assert.equal(rt.call(4, 'g'), 1);
 });
 
 test('a needed file name matching libraries in other directories is rejected as ambiguous', () => {
@@ -179,7 +180,7 @@ test('a needed file name matching libraries in other directories is rejected as 
 	assert.equal(rt.open('res://app.wasm', importer(['base.wasm'])), 0);
 	assert.match(rt.error(), /needs 'base.wasm', which is ambiguous: res:\/\/a\/base.wasm, res:\/\/b\/base.wasm/);
 	assert.equal(rt.open('res://c/app.wasm', importer(['res://b/base.wasm'])), 3);
-	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(3, 'g') - 100](), 2);
+	assert.equal(rt.call(3, 'g'), 2);
 });
 
 test('a library opened without a directory does not shadow the dependent directory', () => {
@@ -187,14 +188,14 @@ test('a library opened without a directory does not shadow the dependent directo
 	rt.open('base.wasm', sideModule({ value: 1 }));
 	rt.open('res://d/base.wasm', sideModule({ value: 2 }));
 	assert.equal(rt.open('res://d/app.wasm', importer(['base.wasm'])), 3);
-	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(3, 'g') - 100](), 2);
+	assert.equal(rt.call(3, 'g'), 2);
 });
 
 test('a needed file name with a single match in another directory still resolves', () => {
 	const rt = runtime();
 	rt.open('res://lib/base.wasm', sideModule({ value: 7 }));
 	assert.equal(rt.open('res://app.wasm', importer(['base.wasm'])), 2);
-	assert.equal(rt.functions[rt.library.godot_js_dylink_symbol(2, 'g') - 100](), 7);
+	assert.equal(rt.call(2, 'g'), 7);
 });
 
 test('open pads the function table to the module table alignment', () => {
