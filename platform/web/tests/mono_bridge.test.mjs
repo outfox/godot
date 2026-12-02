@@ -119,6 +119,8 @@ test('a new worker receives the messages posted before it loaded, in order, then
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(worker.sent, ['run', 'second']);
 	assert.equal(Object.hasOwn(worker, 'postMessage'), false);
+	worker.postMessage('after');
+	assert.deepEqual(worker.sent, ['run', 'second', 'after']);
 });
 
 test('preparing the WebGPU worker again replaces its pagehide listener', async () => {
