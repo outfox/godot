@@ -44,7 +44,12 @@ const server = createServer((req, res) => {
 	const name = new URL(req.url, 'http://localhost').pathname.slice(1) || 'index.html';
 	try {
 		const body = readFileSync(join(site, name.replace(/[\\/]/g, '')));
-		res.writeHead(200, { 'Content-Type': types[name.slice(name.lastIndexOf('.'))] || 'application/octet-stream' }).end(body);
+		// Threaded templates need cross-origin isolation for SharedArrayBuffer.
+		res.writeHead(200, {
+			'Content-Type': types[name.slice(name.lastIndexOf('.'))] || 'application/octet-stream',
+			'Cross-Origin-Opener-Policy': 'same-origin',
+			'Cross-Origin-Embedder-Policy': 'require-corp',
+		}).end(body);
 	} catch {
 		res.writeHead(404).end();
 	}
