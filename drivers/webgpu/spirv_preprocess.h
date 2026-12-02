@@ -76,6 +76,10 @@ Vector<uint8_t> split_combined_samplers(const Vector<uint8_t> &p_bytes);
 // Runs after split_combined_samplers so that binding is not doubled.
 Vector<uint8_t> convert_push_constants_to_storage_buffers(const Vector<uint8_t> &p_bytes);
 
+// Turn function variables into values. Inlining gathers every helper's locals and argument copies in main, past
+// WGSL's 8192-byte limit on a function's variables, which Safari enforces. Runs once push constants have bindings.
+Vector<uint8_t> promote_function_variables(const Vector<uint8_t> &p_bytes);
+
 // Set OpTypeImage depth=2 (unknown) to depth=1, which WGSL can express as a depth texture.
 Vector<uint8_t> fix_depth2_images(const Vector<uint8_t> &p_bytes);
 
