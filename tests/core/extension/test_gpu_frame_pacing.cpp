@@ -36,7 +36,8 @@ TEST_FORCE_LINK(test_gpu_frame_pacing)
 
 namespace TestGpuFramePacing {
 
-TEST_CASE("[Main] GPU frame pacing counts only frames without skipped draws during boot") {
+// Desktop doctests supply the RD queue and pipeline state directly. The Web wrappers read it from the live renderer.
+TEST_CASE("[Web] GPU frame pacing counts only frames without skipped draws during boot") {
 	GpuFramePacing pacing;
 	REQUIRE(pacing.begin_frame(true, false, false, 10));
 	CHECK(pacing.end_frame(10, false));

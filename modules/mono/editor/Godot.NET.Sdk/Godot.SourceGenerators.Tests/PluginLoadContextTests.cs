@@ -30,7 +30,10 @@ public class PluginLoadContextTests
                 new[] { CSharpSyntaxTree.ParseText("[assembly: System.Reflection.AssemblyVersion(\"9.0.0.0\")]") },
                 references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             using (var file = File.Create(Path.Combine(directory.FullName, dependencyName + ".dll")))
-                Assert.True(localDependency.Emit(file).Success);
+            {
+                var result = localDependency.Emit(file);
+                Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+            }
 
             var loader = bundled
                 ? new PluginLoadContext(plugin, Array.Empty<string>(), AssemblyLoadContext.Default, true, resolver: null)

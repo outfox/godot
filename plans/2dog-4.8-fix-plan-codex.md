@@ -9,7 +9,7 @@ This branch targets `2dog-4.8`. It keeps the incremental fixes and regression te
 | 0 | The target already contains upstream `277de86547`. The stack and target share that merge result. |
 | 1 | Use upstream inherited-scene resource identity. Tests cover both the cached external resource and the local-to-scene exception. |
 | 2 | Validate the original and renamed ZIP path before writing. Reject absolute paths, traversal, backslashes, and empty names. Use the engine’s length-aware filename reader. Reject incomplete entries, CRC failures and write errors. |
-| 3 | Negative or non-finite host deltas report an error and leave the instance running. The C host counts frames during each invalid call and resumes iteration with a valid delta. |
+| 3 | Negative or non-finite host deltas report an error and leave the instance running. The C host verifies that each invalid call leaves the frame count unchanged and the next valid iteration advances it. |
 | 4 | Resolve managed `_framework/` files alongside the executable, including a root URL and nested deployments. |
 | 5 | The generated initializer resets the script bridge on restart before looking up scripts. The generator test initializes twice and checks that scripts are registered again. |
 | 6–8 | The threaded managed link wraps futex waits. The SDK enables Wasm longjmp and removes the no-op stub. Browser defaults preserve explicit project settings and support paths with spaces. |
@@ -47,7 +47,7 @@ The original audit parked export UI changes for an editor running inside a host.
 
 - Windows Mono editor and managed assemblies built. The Godot doctests, all 50 managed tests and all 75 browser/validator Node tests passed. Twelve SDK build configurations covered .NET 10 and 11 marshalling.
 - Native RTX 3080 checks covered lit pixels, binding arrays, readback, both 16-bit strip rollover paths, Mobile MSAA at the 16-texture limit, Forward+ MSAA, mixed-stage specialization and adjacent opaque lightmap batches.
-- Chrome ran the production threaded, double-precision, Closure-optimized template with WebGPU. The callback payloads arrived in order after the handles were freed and the buffer probe observed the one-request lag. A separate pthread test passed with Wasm BigInt enabled.
+- Chrome ran the production threaded, double-precision, Closure-optimized template with WebGPU. Delaying GPU queue and pipeline completions in separate runs held the engine frame for 14 browser animation ticks. Both runs resumed after release and reached frame 60. The readback probe verified callback order and the one-request buffer lag. A separate pthread test passed with Wasm BigInt enabled.
 - All 318 stages from the Forward+ WebGPU dump converted. The converter passed 229 preprocessing checks, 19 regenerated fixtures matched byte for byte, and both Emscripten header-level port tests passed.
 - The threaded .NET 11 browser publish link completed using the application's native linker response files. The packaged PNG decoder returned a normal error for a truncated image under Wasm longjmp.
 - Linux template and editor shared libraries passed the C host tests in WSL, including raw and simplified project paths and import followed by export in one process. X11 foreground checks passed under Xvfb. The Windows Mono editor passed all five Web GDExtension export cases, rejected a damaged archive, and rejected an ordinary Web pack for a C# project containing only its project file.

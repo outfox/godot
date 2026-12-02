@@ -61,8 +61,7 @@ namespace GodotPlugins
             if (assemblyName.Name == null)
                 return null;
 
-            // 2dog: Android has no plugin files to load, so reuse host-loaded assemblies by name. Elsewhere a name
-            // match would hide a plugin's own version of a dependency.
+            // Without a disk resolver, dependencies are bundled with the host and shared by name.
             if (_resolver == null)
             {
                 return AssemblyLoadContext.Default.Assemblies

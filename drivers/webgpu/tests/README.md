@@ -49,6 +49,12 @@ through the actual shader, layout and uniform-set paths:
 <godot> --rendering-driver webgpu --path drivers/webgpu/tests/native_smoke --script res://binding_arrays.gd
 ```
 
+A native WebGPU build with `tests=yes` can also check buffer copies on a real adapter. The test reads back both dynamic-buffer slices and checks the GPU contents of a shadow-backed source after a rejected copy.
+
+```text
+<godot> --headless --audio-driver Dummy --test webgpu-buffer-copy
+```
+
 See [the driver notes](../README.md) for build and renderer selection.
 
 `native_smoke/readback.gd` queues two distinct RGBA textures, frees both handles, and checks callback order and
@@ -60,7 +66,11 @@ For release Web exports, set the project main loop to `WebGPUReadbackProbe` and 
 8192nd push-constant slot. Run it with the same native WebGPU options and `--script res://strip_rollover.gd`.
 
 Run `--script res://specialization.gd` with the same options to check a frozen vertex specialization alongside a fragment WGSL override.
-`--script res://lightmap_batch.gd` compares a directional lightmap’s specular highlight alone and beside an opaque draw with specular disabled.
+The lightmap batch check compares a directional lightmap’s specular highlight alone and beside an opaque draw with specular disabled. Run it with the Mobile renderer:
+
+```text
+<godot> --rendering-driver webgpu --rendering-method mobile --audio-driver Dummy --path drivers/webgpu/tests/native_smoke --script res://lightmap_batch.gd
+```
 
 `native_smoke/msaa.gd` checks effective root/SubViewport sample counts, 2D HDR and
 SDR pixels, runtime MSAA switching, direct texture sample-count fallback,

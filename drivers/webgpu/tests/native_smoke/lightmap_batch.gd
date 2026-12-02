@@ -1,5 +1,7 @@
 extends SceneTree
 
+const PACKED_DIRECTIONAL := &"_uses_packed_directional"
+
 
 func _initialize() -> void:
 	_run.call_deferred()
@@ -8,7 +10,7 @@ func _initialize() -> void:
 func _lightmap(mesh: MeshInstance3D, atlas: Texture2DArray) -> LightmapGI:
 	var data := LightmapGIData.new()
 	data.set_uses_spherical_harmonics(true)
-	data.set("_uses_packed_directional", true)
+	data.set(PACKED_DIRECTIONAL, true)
 	data.lightmap_textures = [atlas]
 	RenderingServer.lightmap_set_probe_bounds(data.get_rid(), AABB(Vector3(-2, -2, -2), Vector3(4, 4, 4)))
 	data.add_user(NodePath("../" + str(mesh.name)), Rect2(0, 0, 1, 1), 0, -1)
@@ -29,6 +31,10 @@ func _pixel(point: Vector2i) -> float:
 func _run() -> void:
 	if RenderingServer.get_current_rendering_driver_name() != "webgpu" or RenderingServer.get_current_rendering_method() != "mobile":
 		push_error("The Mobile lightmap batching test requires the WebGPU Mobile renderer")
+		quit(1)
+		return
+	if PACKED_DIRECTIONAL not in LightmapGIData.new():
+		push_error("Missing LightmapGIData property: %s" % PACKED_DIRECTIONAL)
 		quit(1)
 		return
 	var camera := Camera3D.new()

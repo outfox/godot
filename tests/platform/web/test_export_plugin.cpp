@@ -34,8 +34,17 @@ TEST_FORCE_LINK(test_export_plugin)
 
 #ifdef TOOLS_ENABLED
 
+#include "core/config/engine.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
 #include "editor/export/editor_export.h"
 #include "editor/export/editor_export_plugin.h"
+#include "editor/file_system/editor_paths.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/window.h"
+#include "tests/test_utils.h"
+
+#include "modules/modules_enabled.gen.h"
 #include "platform/web/export/export_plugin.h"
 
 namespace TestWebExportPlugin {
@@ -58,11 +67,13 @@ TEST_CASE("[Editor][Web] Template zip entry paths are checked against zip-slip")
 
 class DotNetFeatureStubPlugin : public EditorExportPlugin {
 public:
+	bool provides_dotnet = true;
+
 	String get_name() const override { return "DotNetFeatureStub"; }
 	PackedStringArray _get_export_features(const Ref<EditorExportPlatform> &p_platform, bool p_debug) const override {
 		REQUIRE(get_export_preset().is_valid());
 		CHECK(get_export_preset()->get_platform() == p_platform);
-		return PackedStringArray({ "dotnet" });
+		return provides_dotnet ? PackedStringArray({ "dotnet" }) : PackedStringArray();
 	}
 };
 
@@ -74,6 +85,7 @@ public:
 struct ExportPluginFixture {
 	EditorExport *owner = EditorExport::get_singleton();
 	bool created = !owner;
+	const bool was_host_instance = CoreGlobals::libgodot_host_instance;
 	Ref<DotNetFeatureStubPlugin> plugin;
 
 	ExportPluginFixture() {
@@ -85,6 +97,7 @@ struct ExportPluginFixture {
 	}
 
 	~ExportPluginFixture() {
+		CoreGlobals::libgodot_host_instance = was_host_instance;
 		owner->remove_export_plugin(plugin);
 		if (created) {
 			memdelete(owner);
@@ -104,11 +117,60 @@ TEST_CASE("[WebExport] Ordinary C# pack and patch exports require a host") {
 	CHECK(web_platform->export_pack_patch(preset, true, "unused.pck") == ERR_UNAVAILABLE);
 	CHECK(web_platform->export_zip_patch(preset, true, "unused.zip") == ERR_UNAVAILABLE);
 
-	const bool previous = CoreGlobals::libgodot_host_instance;
 	CoreGlobals::libgodot_host_instance = true;
-	const bool rejects_hosted = web_platform->_rejects_csharp_pack(preset, true);
-	CoreGlobals::libgodot_host_instance = previous;
-	CHECK_FALSE(rejects_hosted);
+	CHECK_FALSE(web_platform->_rejects_csharp_pack(preset, true));
+}
+
+struct ExportProjectPaths {
+	String previous_project = TestProjectSettingsInternalsAccessor::resource_path();
+	String previous_cache = Engine::get_singleton()->get_shader_cache_path();
+
+	explicit ExportProjectPaths(const String &p_project) {
+		TestProjectSettingsInternalsAccessor::resource_path() = p_project;
+		EditorPaths::create();
+	}
+
+	~ExportProjectPaths() {
+		EditorPaths::free();
+		TestProjectSettingsInternalsAccessor::resource_path() = previous_project;
+		Engine::get_singleton()->set_shader_cache_path(previous_cache);
+	}
+};
+
+TEST_CASE("[SceneTree][WebExport] Web export configuration checks the project's .NET feature for GDExtensions") {
+	Error err;
+	Ref<DirAccess> project = DirAccess::create_temp("web_export", false, &err);
+	REQUIRE(err == OK);
+	REQUIRE(project.is_valid());
+	ExportProjectPaths paths(project->get_current_dir());
+	ExportPluginFixture fixture;
+	if (fixture.created) {
+		SceneTree::get_singleton()->get_root()->add_child(fixture.owner);
+	}
+	Ref<EditorExportPlatformWeb> platform;
+	platform.instantiate();
+	Ref<EditorExportPreset> preset = platform->create_preset();
+	const String template_path = project->get_current_dir().path_join("web.zip");
+	REQUIRE(FileAccess::open(template_path, FileAccess::WRITE).is_valid());
+	preset->set("custom_template/debug", template_path);
+	preset->set("variant/extensions_support", true);
+	const String unsupported = TTR("Exporting C#/.NET with GDExtensions is currently not supported.");
+	String message;
+	bool missing_templates = true;
+
+	fixture.plugin->provides_dotnet = false;
+	CHECK(platform->has_valid_export_configuration(preset, message, missing_templates, true));
+	CHECK_FALSE(missing_templates);
+	CHECK_FALSE(message.contains(unsupported));
+	CHECK_FALSE(message.contains(TTR("Exporting to Web when using C#/.NET is experimental.")));
+
+#ifdef MODULE_MONO_ENABLED
+	fixture.plugin->provides_dotnet = true;
+	CoreGlobals::libgodot_host_instance = true;
+	message = String();
+	CHECK_FALSE(platform->has_valid_export_configuration(preset, message, missing_templates, true));
+	CHECK(message.strip_edges() == unsupported);
+#endif
 }
 
 } // namespace TestWebExportPlugin

@@ -243,13 +243,12 @@ int libgodot_desktop_import_project(const char *p_project_path, int p_extra_argc
 	ERR_FAIL_COND_V_MSG(embedded_instance != nullptr || embedded_os != nullptr, EXIT_FAILURE,
 			"libgodot_import_project cannot run while a Godot instance exists in this process.");
 
-	set_embedded_globals(nullptr, false);
-
 	Vector<char *> argv = { const_cast<char *>("--headless"), const_cast<char *>("--import"), const_cast<char *>("--path"), const_cast<char *>(p_project_path) };
 	for (int i = 0; i < p_extra_argc; i++) {
 		ERR_FAIL_NULL_V(p_extra_argv[i], EXIT_FAILURE);
 		argv.push_back(const_cast<char *>(p_extra_argv[i]));
 	}
+	set_embedded_globals(nullptr, false);
 	return p_run(argv.size(), argv.ptrw());
 #endif
 }
@@ -265,8 +264,6 @@ int libgodot_desktop_export_pack(const char *p_project_path, const char *p_prese
 	ERR_FAIL_COND_V_MSG(embedded_instance != nullptr || embedded_os != nullptr, EXIT_FAILURE,
 			"libgodot_export_pack cannot run while a Godot instance exists in this process.");
 
-	set_embedded_globals(nullptr, false);
-
 	// 2dog: an explicit --rendering-driver in the extra arguments keeps a window-less rendering device for the
 	// shader baker.
 	Vector<char *> argv = { const_cast<char *>("--headless"), const_cast<char *>("--export-pack"), const_cast<char *>(p_preset),
@@ -278,6 +275,7 @@ int libgodot_desktop_export_pack(const char *p_project_path, const char *p_prese
 	// 2dog: the single writer of the host pack flag; EditorExport::is_host_pack() and GodotTools' ExportPlugin read it.
 	argv.push_back(const_cast<char *>("++"));
 	argv.push_back(const_cast<char *>("--2dog-host-pack"));
+	set_embedded_globals(nullptr, false);
 	return p_run(argv.size(), argv.ptrw());
 #endif
 }

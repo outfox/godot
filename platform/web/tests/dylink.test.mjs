@@ -29,7 +29,7 @@ function sideModule({ needed = [], exports = [], dylink = true, mem = [0, 0, 0, 
 	]);
 }
 
-function runtime() {
+function runtime(malloc = () => 1024) {
 	const library = {};
 	const logged = [];
 	const grown = [];
@@ -41,7 +41,7 @@ function runtime() {
 		UTF8ToString: (s) => s, stringToNewUTF8: (s) => s,
 		UTF8ArrayToString: (bytes, at, len) => Buffer.from(bytes.subarray(at, at + len)).toString(),
 		addFunction: (fn) => 100 + functions.push(fn) - 1,
-		updateTableMap() {}, alignMemory: (p) => p, zeroMemory() {}, _malloc: () => 1024,
+		updateTableMap() {}, alignMemory: (p) => p, zeroMemory() {}, _malloc: malloc,
 		err: (msg) => logged.push(msg),
 		wasmTable: { length: 65, get: () => null, set() {}, grow(n) { grown.push(n); this.length += n; } },
 		wasmMemory: new WebAssembly.Memory({ initial: 1 }),
@@ -217,12 +217,19 @@ test('$GodotDylink__deps includes UTF8ToString and conditional Emscripten librar
 });
 
 test('thread loads align each shared library and reuse the published bases on another worker', () => {
-	const loader = runtime();
-	const worker = runtime();
-	const bytes = sideModule({ mem: [0, 0, 1, 3] });
-	for (const [index, name, base] of [[0, 'a.wasm', 8], [1, 'b.wasm', 16]]) {
-		const layout = loader.threadLoad(index, name, bytes, null);
-		assert.equal(JSON.parse(layout).tableBase, base);
-		assert.equal(worker.threadLoad(index, name, bytes, layout), layout);
+	const addresses = [1024, 2048];
+	const loader = runtime(() => addresses.shift());
+	const worker = runtime(() => assert.fail('worker allocated shared module data again'));
+	const bytes = sideModule({ mem: [8, 0, 1, 3] });
+	const names = ['a.wasm', 'b.wasm'];
+	const layouts = names.map((name, i) => loader.threadLoad(i, name, bytes, null));
+	assert.deepEqual(layouts.map((s) => JSON.parse(s).tableBase), [8, 16]);
+	// Reverse the order so a worker allocating its own table slots would choose different bases.
+	for (const i of [1, 0]) {
+		assert.ok(worker.threadLoad(i, names[i], bytes, layouts[i]), worker.error());
+		const actual = worker.library.$GodotDylink.libs[i + 1].layout;
+		const published = JSON.parse(layouts[i]);
+		assert.equal(actual.memoryBase, published.memoryBase);
+		assert.equal(actual.tableBase, published.tableBase);
 	}
 });
