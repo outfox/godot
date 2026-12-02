@@ -254,7 +254,8 @@ struct WGPrewarm {
 	bool abandoned = false; // The pipeline was created synchronously or freed; later results are released on arrival.
 };
 
-struct WGPipelineWrapper {
+// Copyable pipeline state; deferred creation copies a built pipeline into its placeholder through this base.
+struct WGPipelineState {
 	enum Type { RENDER,
 		COMPUTE };
 	Type type = RENDER;
@@ -279,9 +280,14 @@ struct WGPipelineWrapper {
 	// Creation arguments of a pipeline that is created on first bind (web only).
 	struct WGDeferredPipeline *deferred = nullptr;
 	WGPrewarm *prewarm = nullptr;
+
+	WGPipelineState() : render_handle(nullptr) {}
+};
+
+struct WGPipelineWrapper : WGPipelineState {
 	SelfList<WGPipelineWrapper> prewarm_node;
 
-	WGPipelineWrapper() : render_handle(nullptr), prewarm_node(this) {}
+	WGPipelineWrapper() : prewarm_node(this) {}
 };
 
 struct WGDeferredPipeline {

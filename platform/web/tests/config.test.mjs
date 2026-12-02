@@ -25,7 +25,7 @@ test('locateFile resolves .NET _framework assets relative to nested and dot-rela
 		['assets/game', 'assets/_framework/'],
 		['a/b/c/game', 'a/b/c/_framework/'],
 		['/sub/game', '/sub/_framework/'],
-		['/game', '_framework/'],
+		['/game', '/_framework/'],
 	]) {
 		const locateFile = locateFileFor(loadPath);
 		assert.equal(locateFile('dotnet.js'), `${expectedPrefix}dotnet.js`);

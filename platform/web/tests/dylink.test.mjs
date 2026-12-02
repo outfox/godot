@@ -469,7 +469,7 @@ test('resolves mainSymbol, needed libraries, GOT priority, weak symbols, and def
 	const handle = rt.openBytes('consumer.wasm', consumerBytes);
 	assert.equal(handle, 2);
 
-	// Only the strong missing import was reported (weak_missing_fn is silent; self_fn is still unresolved at import time).
+	// Only strong_missing_fn is reported; weak_missing_fn is silent and self_fn resolves lazily.
 	assert.equal(rt.errors.length, 1);
 	assert.match(rt.errors[0], /strong_missing_fn/);
 	assert.doesNotMatch(rt.errors[0], /weak_missing_fn/);
@@ -552,7 +552,7 @@ test('shared threaded load shares memory layout and function table slots across 
 		],
 	});
 
-	// Thread 1 (first loader): table slots 1..15 are reserved for side modules; slot 16 is main module's first function.
+	// Thread 1: table slots 1..15 are reserved for side modules; slot 16 is the first main-module function.
 	const t1 = createRuntime({ tableInitial: 20, tableOccupiedAt: 16, wasmExports: hostExports });
 	const layoutPtr = t1.threadLoadBytes(0, 'shared.wasm', bytes, null);
 	assert.ok(layoutPtr > 0, t1.readString(t1.api.error()));
@@ -661,6 +661,49 @@ test('dedupes libraries by full path while resolving needed entries by basename'
 	const callId = (h) => rt.wasmTable.get(rt.api.symbol(h, rt.writeString('id')))();
 	assert.equal(callId(aHandle), 1);
 	assert.equal(callId(bHandle), 2);
+});
+
+test('needed lookup prefers dependent-relative path and rejects ambiguous basenames regardless of load order', () => {
+	const makeDep = (retVal) => buildWasm({
+		types: [[[], [I32]]],
+		funcs: [0],
+		exports: [['dep_val', 'func', 0]],
+		bodies: [[0x41, ...sleb(retVal)]],
+	});
+	const makeConsumer = (needed) => buildWasm({
+		dylink: { needed },
+		types: [[[], [I32]]],
+		imports: [{ kind: 'func', module: 'env', name: 'dep_val', type: 0 }],
+		funcs: [0],
+		exports: [['call_dep', 'func', 1]],
+		bodies: [[0x10, 0]],
+	});
+
+	for (const order of [['a', 'b'], ['b', 'a']]) {
+		const rt = createRuntime();
+		const depBytes = { a: makeDep(11), b: makeDep(22) };
+		for (const dir of order) {
+			assert.ok(rt.openBytes(`res://addons/${dir}/libdep.wasm`, depBytes[dir]) > 0);
+		}
+
+		const aHandle = rt.openBytes('res://addons/a/ext.wasm', makeConsumer(['libdep.wasm']));
+		const bHandle = rt.openBytes('res://addons/b/ext.wasm', makeConsumer(['libdep.wasm']));
+		assert.ok(aHandle > 0, rt.readString(rt.api.error()));
+		assert.ok(bHandle > 0, rt.readString(rt.api.error()));
+
+		const callDep = (h) => rt.wasmTable.get(rt.api.symbol(h, rt.writeString('call_dep')))();
+		assert.equal(callDep(aHandle), 11);
+		assert.equal(callDep(bHandle), 22);
+
+		// A consumer in another directory has no relative match, so two same-basename deps must fail as ambiguous.
+		assert.equal(rt.openBytes('res://addons/c/ext.wasm', makeConsumer(['libdep.wasm'])), 0);
+		assert.match(rt.readString(rt.api.error()), /ambiguous dependency 'libdep\.wasm'/);
+
+		// An exact path resolves cleanly even when multiple basenames are loaded.
+		const exactHandle = rt.openBytes('res://addons/c/exact.wasm', makeConsumer(['res://addons/b/libdep.wasm']));
+		assert.ok(exactHandle > 0, rt.readString(rt.api.error()));
+		assert.equal(callDep(exactHandle), 22);
+	}
 });
 
 test('tableAlign aligns __table_base in single-threaded and shared threaded loads', () => {

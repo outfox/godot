@@ -3119,6 +3119,12 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 
 	ERR_FAIL_COND_V(p_layer >= tex->layers, Vector<uint8_t>());
 
+	if (driver->get_driver_workarounds().no_combined_depth_stencil_readback) {
+		const bool combined_depth_stencil = format_has_depth(tex->format) && format_has_stencil(tex->format);
+		ERR_FAIL_COND_V_MSG(combined_depth_stencil || tex->format == DATA_FORMAT_X8_D24_UNORM_PACK32, Vector<uint8_t>(),
+				"Texture readback does not support depth24plus or combined depth-stencil formats on this driver.");
+	}
+
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, tex);
 
@@ -3242,6 +3248,15 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER, "Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, ERR_INVALID_PARAMETER);
 
+	// 2dog: Pending downloads use one dedicated staging buffer sized for all regions instead of the pooled blocks.
+	const RDD::DriverWorkarounds workarounds = driver->get_driver_workarounds();
+	const bool use_pending = workarounds.async_texture_readback;
+	if (workarounds.no_combined_depth_stencil_readback) {
+		const bool combined_depth_stencil = format_has_depth(tex->format) && format_has_stencil(tex->format);
+		ERR_FAIL_COND_V_MSG(combined_depth_stencil || tex->format == DATA_FORMAT_X8_D24_UNORM_PACK32, ERR_UNAVAILABLE,
+				"Texture readback does not support depth24plus or combined depth-stencil formats on this driver.");
+	}
+
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, tex);
 
@@ -3278,11 +3293,9 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	uint32_t logic_h = tex->height;
 	uint32_t mipmap_offset = 0;
 	uint32_t block_write_offset;
-	uint32_t block_write_amount;
+	uint32_t block_write_amount = 0;
 	StagingRequiredAction required_action;
 
-	// 2dog: Pending downloads use one dedicated staging buffer sized for all regions instead of the pooled blocks.
-	const bool use_pending = driver->get_driver_workarounds().async_texture_readback;
 	uint32_t pending_staging_size = 0;
 	Vector<RDD::BufferTextureCopyRegion> pending_regions;
 	Vector<uint32_t> pending_mipmap_offsets;
@@ -9753,6 +9766,14 @@ void RenderingDevice::finalize() {
 	// Erase the transfer workers after all resources have been freed.
 	_free_transfer_workers();
 
+	// 2dog: Drop pending downloads without calling back; their callbacks are never delivered.
+	for (const PendingDownload &download : pending_downloads) {
+		if (download.owns_staging) {
+			driver->buffer_free(download.staging);
+		}
+	}
+	pending_downloads.clear();
+
 	// Free everything pending.
 	for (uint32_t i = 0; i < frames.size(); i++) {
 		int f = (frame + i) % frames.size();
@@ -9789,13 +9810,6 @@ void RenderingDevice::finalize() {
 		driver->buffer_free(download_staging_buffers.blocks[i].driver_id);
 	}
 
-	// 2dog: Drop pending downloads without calling back; their callbacks are never delivered.
-	for (const PendingDownload &download : pending_downloads) {
-		if (download.owns_staging) {
-			driver->buffer_free(download.staging);
-		}
-	}
-	pending_downloads.clear();
 	for (const KeyValue<RID, BufferReadback> &E : buffer_readbacks) {
 		if (E.value.staging) {
 			driver->buffer_free(E.value.staging);

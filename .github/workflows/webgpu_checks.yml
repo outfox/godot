@@ -25,8 +25,14 @@ jobs:
             drivers/webgpu/tint_cli/.build
           key: ${{ runner.os }}-webgpu-tint-${{ hashFiles('drivers/webgpu/dependencies.json', 'drivers/webgpu/dependencies.py', 'drivers/webgpu/sources.py', 'drivers/webgpu/tint_cli/build.sh', 'thirdparty/tint/patches/**', 'thirdparty/spirv-tools/patches/**', 'thirdparty/spirv-headers-webgpu/patches/**') }}
 
+      - name: Install glslang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends glslang-tools
+
       - name: Build host converter
         run: ./drivers/webgpu/tint_cli/build.sh
 
       - name: Run checks
+        env:
+          WEBGPU_REQUIRE_GLSLANG: "1"
+          WEBGPU_STRICT_SPV_DIFF: "1"
         run: ./drivers/webgpu/tests/local_ci.sh

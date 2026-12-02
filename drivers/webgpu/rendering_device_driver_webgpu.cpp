@@ -1722,16 +1722,16 @@ void RenderingDeviceDriverWebGPU::texture_get_copyable_layout(TextureID p_textur
 	}
 	const WGMipCopyLayout layout = wgpu_mip_copy_layout(tex->format, tex->width, tex->height, tex->depth,
 			tex->dimension == WGPUTextureDimension_3D, p_subresource.mipmap, aspect);
-	r_layout->offset = 0;
 	r_layout->size = layout.size;
 	r_layout->row_pitch = layout.row_pitch;
-	r_layout->depth_pitch = (uint64_t)layout.row_pitch * layout.rows_per_image;
-	r_layout->layer_pitch = layout.size;
 }
 
 Vector<uint8_t> RenderingDeviceDriverWebGPU::texture_get_data(TextureID p_texture, uint32_t p_layer) {
 	WGTexture *tex = (WGTexture *)(p_texture.id);
 	ERR_FAIL_NULL_V(tex, Vector<uint8_t>());
+	// 2dog: WebGPU cannot copy depth24plus or combined depth-stencil in one copy; reject instead of dropping stencil.
+	ERR_FAIL_COND_V_MSG(!wgpu_format_supports_full_readback(tex->format), Vector<uint8_t>(),
+			"WebGPU: texture_get_data does not support depth24plus or combined depth-stencil formats.");
 
 	// Frame-deferred readback through a persistent staging buffer.
 	// First call copies texture to staging and starts mapAsync; later calls return the mapped copy.
@@ -1745,25 +1745,17 @@ Vector<uint8_t> RenderingDeviceDriverWebGPU::texture_get_data(TextureID p_textur
 
 	const uint32_t mip_count = MAX(1u, tex->mipmaps);
 	const bool is_3d = tex->dimension == WGPUTextureDimension_3D;
-	const TextureAspect rd_aspect = is_depth_format_wgpu(tex->format) ? TEXTURE_ASPECT_DEPTH
-			: (tex->format == WGPUTextureFormat_Stencil8 ? TEXTURE_ASPECT_STENCIL : TEXTURE_ASPECT_COLOR);
+	const WGPUTextureAspect wgpu_aspect = is_depth_format_wgpu(tex->format) ? WGPUTextureAspect_DepthOnly
+			: (tex->format == WGPUTextureFormat_Stencil8 ? WGPUTextureAspect_StencilOnly : WGPUTextureAspect_All);
 
 	LocalVector<WGMipCopyLayout> mip_layouts;
 	mip_layouts.resize(mip_count);
 	uint64_t buffer_size = 0;
 	for (uint32_t i = 0; i < mip_count; i++) {
-		TextureSubresource subres;
-		subres.aspect = rd_aspect;
-		subres.layer = p_layer;
-		subres.mipmap = i;
-		TextureCopyableLayout copyable = {};
-		texture_get_copyable_layout(p_texture, subres, &copyable);
 		WGMipCopyLayout layout = wgpu_mip_copy_layout(tex->format, tex->width, tex->height, tex->depth, is_3d, i,
-				WGPUTextureAspect_All, tex->base_mipmap, tex->base_layer, p_layer);
-		layout.row_pitch = copyable.row_pitch;
-		layout.size = copyable.size;
+				wgpu_aspect, tex->base_mipmap, tex->base_layer, p_layer);
 		mip_layouts[i] = layout;
-		buffer_size += copyable.size;
+		buffer_size += layout.size;
 	}
 
 	// Deliver pending callbacks or probe map state directly. Keep map_pending true until
@@ -5022,28 +5014,11 @@ void RenderingDeviceDriverWebGPU::command_copy_buffer(CommandBufferID p_cmd_buff
 	ERR_FAIL_NULL(src);
 	ERR_FAIL_NULL(dst);
 
-	// If the source buffer has a shadow map (CPU-side staging buffer), flush
-	// the shadow map to the staging buffer's GPU handle first via the queue,
-	// then use the command encoder to copy staging→dst.  We must NOT write
-	// directly to dst via wgpuQueueWriteBuffer because writeBuffer calls are
-	// NOT ordered relative to draw commands within the same submission — they
-	// all take effect before any draw, so every canvas in the frame would see
-	// the last-written value rather than the per-canvas value.  Using the
-	// encoder copy preserves the staging→dst copy order relative to draws.
-	if (src->shadow_map) {
-		for (uint32_t i = 0; i < p_regions.size(); i++) {
-			const BufferCopyRegion &region = p_regions[i];
-			uint64_t size = (region.size + 3) & ~3ULL;
-			wgpuQueueWriteBuffer(queue, src->handle, region.src_offset, src->shadow_map + region.src_offset, size);
-		}
-		// The specific regions have been flushed above. Clear map_dirty so the
-		// subsequent buffer_unmap() doesn't redundantly flush the entire buffer.
-		src->map_dirty = false;
-		// Fall through to encoder copy below.
-	}
-
 	cmd->end_active_encoder();
 
+	// If the source buffer has a shadow map (CPU-side staging buffer), flush validated regions
+	// via queue.writeBuffer before recording the encoder staging->dst copy so misaligned regions
+	// never reach WebGPU and staging->dst copy ordering stays preserved relative to draws.
 	for (uint32_t i = 0; i < p_regions.size(); i++) {
 		const BufferCopyRegion &region = p_regions[i];
 		// 2dog: WebGPU copies need 4-byte offsets; an invalid one would drop the whole command buffer.
@@ -5054,7 +5029,13 @@ void RenderingDeviceDriverWebGPU::command_copy_buffer(CommandBufferID p_cmd_buff
 		ERR_CONTINUE_MSG((region.size & 3ULL) && !dst->is_readback && !dst->shadow_map && region.dst_offset + region.size < dst->requested_size,
 				vformat("WebGPU: buffer copy of %d bytes at offset %d is not a multiple of 4 bytes; region skipped.", (int64_t)region.size, (int64_t)region.dst_offset));
 		uint64_t size = (region.size + 3) & ~3ULL;
+		if (src->shadow_map) {
+			wgpuQueueWriteBuffer(queue, src->handle, region.src_offset, src->shadow_map + region.src_offset, size);
+		}
 		wgpuCommandEncoderCopyBufferToBuffer(cmd->encoder, src->handle, region.src_offset, dst->handle, region.dst_offset, size);
+	}
+	if (src->shadow_map) {
+		src->map_dirty = false;
 	}
 }
 
@@ -7277,18 +7258,7 @@ void RenderingDeviceDriverWebGPU::_create_deferred_pipeline(WGPipelineWrapper *p
 #endif
 	if (built.id) {
 		WGPipelineWrapper *b = (WGPipelineWrapper *)(built.id);
-		p_pw->type = b->type;
-		if (b->type == WGPipelineWrapper::RENDER) {
-			p_pw->render_handle = b->render_handle;
-			p_pw->render_handle_u16 = b->render_handle_u16;
-		} else {
-			p_pw->compute_handle = b->compute_handle;
-		}
-		p_pw->shader = b->shader;
-		memcpy(p_pw->specialized_modules, b->specialized_modules, sizeof(p_pw->specialized_modules));
-		p_pw->stencil_reference = b->stencil_reference;
-		p_pw->is_strip = b->is_strip;
-		p_pw->error_reported = b->error_reported;
+		static_cast<WGPipelineState &>(*p_pw) = static_cast<const WGPipelineState &>(*b);
 		memdelete(b);
 	}
 }
@@ -7715,7 +7685,8 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_render_pipeline_create_now(
 				mask &= ~WGPUColorWriteMask_Alpha;
 				static int _alpha_strip_log = 0;
 				if (_alpha_strip_log < 10) {
-					[[maybe_unused]] const char *sname = (p_shader.id) ? ((WGShader *)(p_shader.id))->name.utf8().get_data() : "?";
+					const CharString sname_utf8 = (p_shader.id) ? ((WGShader *)(p_shader.id))->name.utf8() : CharString("?");
+					[[maybe_unused]] const char *sname = sname_utf8.get_data();
 					WEBGPU_DIAG({ console.log('[ALPHA-STRIP] Pipeline #' + $0 + ' fmt=BGRA8Unorm mask=' + $1 + ' blend=' + $2 + ' shader=' + UTF8ToString($3)); }, _alpha_strip_log, (int)mask, ba.enable_blend ? 1 : 0, sname);
 					_alpha_strip_log++;
 				}
@@ -7729,7 +7700,8 @@ RDD::PipelineID RenderingDeviceDriverWebGPU::_render_pipeline_create_now(
 				if (!float32_blendable_supported && _is_float32_format(fmt)) {
 					static int _f32_blend_skip_log = 0;
 					if (_f32_blend_skip_log < 10) {
-						[[maybe_unused]] const char *sname = (p_shader.id) ? ((WGShader *)(p_shader.id))->name.utf8().get_data() : "?";
+						const CharString sname_utf8 = (p_shader.id) ? ((WGShader *)(p_shader.id))->name.utf8() : CharString("?");
+						[[maybe_unused]] const char *sname = sname_utf8.get_data();
 						WEBGPU_DIAG({ console.log('[FLOAT32-BLEND-SKIP] Pipeline fmt=' + $0 + ' shader=' + UTF8ToString($1) + ' — device lacks float32-blendable, disabling blend'); }, (int)fmt, sname);
 						_f32_blend_skip_log++;
 					}
@@ -8429,6 +8401,7 @@ RDD::DriverWorkarounds RenderingDeviceDriverWebGPU::get_driver_workarounds() con
 	// mapAsync can't complete inside a synchronous call without Asyncify; see texture_get_data().
 	workarounds.async_texture_readback = true;
 #endif
+	workarounds.no_combined_depth_stencil_readback = true;
 	workarounds.no_input_attachments = true;
 	workarounds.no_texture_swizzle = true;
 	workarounds.no_storage_render_targets = true; // Dawn rejects sRGB view formats on storage textures.
@@ -8442,6 +8415,8 @@ RDD::DriverWorkarounds RenderingDeviceDriverWebGPU::get_driver_workarounds() con
 	// Safari exposes 44 sampled textures per stage and Chrome on Metal 10 storage buffers; the full clustered scene
 	// shader needs 48 and 11. Bakes must match, so the policy follows the driver rather than the adapter.
 	workarounds.compact_scene_bindings = true;
+	// 2dog: WebGPU compiles pipelines asynchronously; Mobile ubershaders are unused and trigger redundant retries.
+	workarounds.disable_ubershaders = true;
 	return workarounds;
 }
 

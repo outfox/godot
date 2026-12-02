@@ -845,8 +845,8 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 		current_dir = simplified;
 #ifdef UNIX_ENABLED
 		// 2dog: canonicalize the raw path first so symlinked "link/.." resolves like getcwd(), not lexically.
-		char *real_path = p_path.is_absolute_path() ? ::realpath(p_path.utf8().get_data(), nullptr) : nullptr;
-		if (!real_path && simplified != p_path) {
+		char *real_path = ::realpath(p_path.utf8().get_data(), nullptr);
+		if (!real_path) {
 			real_path = ::realpath(simplified.utf8().get_data(), nullptr);
 		}
 		if (real_path) {

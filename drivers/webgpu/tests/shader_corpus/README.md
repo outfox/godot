@@ -28,7 +28,9 @@ and checks the transformations listed there; it fails when the converter has not
 | sampler_control_flow | comp | 2D and array sampler loads consumed after an inlined branch |
 
 The SPIR-V is SPIR-V 1.3 for a Vulkan 1.1 client, the targets Godot's glslang uses for
-WebGPU shaders. `compile_fixtures.sh` regenerates it with `glslangValidator`.
+WebGPU shaders. `compile_fixtures.sh` regenerates it with `glslangValidator`; `compile_fixtures.sh --check` fails if a
+committed `.spv` differs from a fresh compile or has no GLSL source. CI runs the check, so commit the output of
+the glslang version it installs (see `webgpu_checks.yml`).
 
 ## Engine shader dumps
 
@@ -41,5 +43,5 @@ node drivers/webgpu/tests/shader_corpus/validate_spirv_dump.mjs <directory> --up
 ```
 
 `expected_failures.json` lists dumped variants the Mobile renderer does not use; only
-other failures fail the run. `--update-baseline` rewrites the list and keeps the failure
-categories of shaders that still fail.
+other failures fail the run, and so does a listed variant that now converts (XPASS).
+`--update-baseline` rewrites the list and keeps the failure categories of shaders that still fail.

@@ -55,7 +55,8 @@ extern "C" {
  *
  * Creates a new Godot instance.
  *
- * 2dog: library builds disable Godot's crash signal/exception handlers; the host owns process crash handling.
+ * 2dog: on POSIX, Godot installs crash handlers only for signals left at SIG_DFL and preserves host handlers;
+ * on Windows, library builds disable Godot's exception handler so the host owns crash handling.
  * 2dog: on desktop and web, p_init_func must be non-null (a null init function fails instance initialization).
  * 2dog: on Windows, do not unload libgodot.dll; unloading and reloading in the same process is not supported.
  *

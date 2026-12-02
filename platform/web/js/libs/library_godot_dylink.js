@@ -165,8 +165,19 @@ const GodotDylink = {
 			if (meta.tls.size > 0) {
 				throw new Error('thread-local exports are not supported (avoid exported thread_local variables)');
 			}
+			const dir = path.slice(0, path.lastIndexOf('/') + 1);
 			const needed = meta.needed.map((lib) => {
-				const found = GodotDylink.libs.find((l) => l && (l.path === lib || l.name === lib));
+				let found = GodotDylink.libs.find((l) => l && l.path === lib);
+				if (!found && !lib.includes('/') && dir) {
+					found = GodotDylink.libs.find((l) => l && l.path === dir + lib);
+				}
+				if (!found) {
+					const matches = GodotDylink.libs.filter((l) => l && l.name === lib);
+					if (matches.length > 1) {
+						throw new Error(`ambiguous dependency '${lib}' matched multiple loaded libraries (${matches.map((l) => l.path).join(', ')})`);
+					}
+					found = matches[0];
+				}
 				if (!found) {
 					throw new Error(`needs '${lib}', which is not loaded (list it under [dependencies])`);
 				}

@@ -1072,6 +1072,7 @@ public:
 		bool avoid_store_op_dont_care_in_draw_list_with_no_bound_pipeline = false;
 		// API limitations (WebGPU).
 		bool async_texture_readback = false; // texture_get_data() is empty until an asynchronous readback completes.
+		bool no_combined_depth_stencil_readback = false; // Full readback cannot copy depth24plus or combined depth-stencil.
 		bool no_input_attachments = false; // Subpass input attachments can't be read.
 		bool no_texture_swizzle = false; // Texture view component swizzles are ignored.
 		bool no_storage_render_targets = false; // Render targets can't be storage textures with sRGB views.

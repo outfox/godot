@@ -175,7 +175,10 @@ static void remove_observers() {
 
 int libgodot_ios_create(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func) {
 	ERR_FAIL_COND_V_MSG(os != nullptr, (int)ERR_ALREADY_IN_USE, "The Godot engine was already created in this process.");
-	ERR_FAIL_COND_V_MSG(p_argc < 1 || p_argc > 60 || p_argv == nullptr, (int)ERR_INVALID_PARAMETER, "libgodot_ios_create needs 1 to 60 arguments.");
+	ERR_FAIL_COND_V_MSG(p_argc < 1 || !p_argv, (int)ERR_INVALID_PARAMETER, "libgodot_ios_create needs at least one argument.");
+	for (int i = 0; i < p_argc; i++) {
+		ERR_FAIL_NULL_V_MSG(p_argv[i], (int)ERR_INVALID_PARAMETER, "Invalid command-line arguments.");
+	}
 
 	CoreGlobals::global_init_func_libgodot = p_init_func;
 	CoreGlobals::engine_reinit_enabled = true;
@@ -185,12 +188,14 @@ int libgodot_ios_create(int p_argc, char *p_argv[], GDExtensionInitializationFun
 	os->set_libgodot_callbacks(on_main_loop_started, on_quit_requested, nullptr);
 
 	// Info.plist's godot_cmdline entries are appended, as the app template does.
-	char *fargv[64];
-	int argc = process_args(p_argc, p_argv, fargv, int(sizeof(fargv) / sizeof(fargv[0])));
+	NSArray *plist_args = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"godot_cmdline"];
+	Vector<char *> fargv;
+	fargv.resize(p_argc + (int)[plist_args count] + 1);
+	int argc = process_args(p_argc, p_argv, fargv.ptrw(), fargv.size());
 
 	godot_init_profiler();
 
-	Error err = Main::setup(fargv[0], argc - 1, &fargv[1], false);
+	Error err = Main::setup(fargv[0], argc - 1, fargv.ptrw() + 1, false);
 	if (err != OK) {
 		godot_cleanup_profiler();
 		delete os;

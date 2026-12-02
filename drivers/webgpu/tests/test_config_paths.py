@@ -80,6 +80,35 @@ class ConfigPathRelativizeTests(unittest.TestCase):
         )
         self.assertEqual(methods.relativize_flag_paths(flags, self.repo, self.bin_dir), expected)
 
+    def test_relativize_flag_paths_with_spaces_in_checkout_dir(self):
+        spaced_repo = self.repo.parent / "my godot repo"
+        spaced_bin = spaced_repo / "bin"
+        spaced_bin.mkdir(parents=True)
+        port = spaced_repo / "thirdparty" / "emdawnwebgpu" / "port.py"
+        spaced_sub = spaced_repo / "sub dir" / "lib.js"
+        bin_file = spaced_bin / "godot.wasm"
+        sibling = self.repo.parent / "my godot repo-other" / "lib.js"
+
+        flags = (
+            f'--use-port={port} -ffile-prefix-map={spaced_repo}=. '
+            f'"{spaced_sub}" "{bin_file}" --js-library={sibling}'
+        )
+        expected = (
+            f'--use-port=../thirdparty/emdawnwebgpu/port.py -ffile-prefix-map=..=. '
+            f'"../sub dir/lib.js" "godot.wasm" --js-library={sibling}'
+        )
+        self.assertEqual(methods.relativize_flag_paths(flags, spaced_repo, spaced_bin), expected)
+
+    def test_external_path_ending_like_repo_root_is_preserved(self):
+        # A path whose suffix matches the repo path must not be corrupted (e.g. /opt/emsdk/src when repo is /src).
+        repo = Path("/src").resolve()
+        bin_dir = repo / "bin"
+        repo_posix = repo.as_posix()
+        external = f"/opt/emsdk{repo_posix}" if repo_posix.startswith("/") else f"/opt/emsdk/{repo_posix}"
+        flags = f"--js-library={external}/lib.js --use-port={repo_posix}/thirdparty/port.py -I{repo_posix}/include"
+        expected = f"--js-library={external}/lib.js --use-port=../thirdparty/port.py -I../include"
+        self.assertEqual(methods.relativize_flag_paths(flags, repo, bin_dir), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

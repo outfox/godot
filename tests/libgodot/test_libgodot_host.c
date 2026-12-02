@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 // 2dog: Layer 2 C host test for libgodot embedded GDExtension lifecycle, re-init, error callback, and edge cases.
 
+#if defined(__linux__) || defined(__APPLE__)
+#define _POSIX_C_SOURCE 200809L
+#include <signal.h>
+#endif
+
 #include "core/extension/libgodot.h"
 
 #include <math.h>
@@ -35,6 +40,10 @@ static int event_count = 0;
 static int64_t read_setting_val = 0;
 static int error_count = 0;
 static int error_userdata_tag = 0x2d09;
+
+#if defined(__linux__) || defined(__APPLE__)
+static void host_sigill_handler(int p_sig) { (void)p_sig; }
+#endif
 
 static void record_event(char c) {
 	if (event_count < (int)(sizeof(events) - 1)) {
@@ -158,6 +167,15 @@ int main(int argc, char *argv[]) {
 	// Item 35: error callback receives engine errors.
 	libgodot_set_error_callback(on_error, &error_userdata_tag);
 
+#if defined(__linux__) || defined(__APPLE__)
+	// Item 34: libgodot must preserve a signal handler installed by the host.
+	struct sigaction host_sa;
+	memset(&host_sa, 0, sizeof(host_sa));
+	host_sa.sa_handler = host_sigill_handler;
+	sigemptyset(&host_sa.sa_mask);
+	CHECK(sigaction(SIGILL, &host_sa, NULL) == 0);
+#endif
+
 	// Item 32: argc validation, null/wrong destroy, and null init func resets CoreGlobals.
 	CHECK(libgodot_create_godot_instance(-1, NULL, host_init) == NULL);
 	CHECK(libgodot_create_godot_instance(1, NULL, host_init) == NULL);
@@ -165,7 +183,7 @@ int main(int argc, char *argv[]) {
 	libgodot_destroy_godot_instance((GDExtensionObjectPtr)(uintptr_t)0x1234);
 	CHECK(libgodot_create_godot_instance(nargs, args, NULL) == NULL);
 
-	// Create twice to verify full re-init, callback order (P -> W -> F), setting override without project.godot, and item 3.
+	// Create twice to verify full re-init, callback order (P -> W -> F), and override without project.godot.
 	for (int run = 0; run < 2; run++) {
 		event_count = 0;
 		events[0] = '\0';
@@ -200,6 +218,12 @@ int main(int argc, char *argv[]) {
 		}
 
 		libgodot_destroy_godot_instance(inst);
+
+#if defined(__linux__) || defined(__APPLE__)
+		struct sigaction current_sa;
+		CHECK(sigaction(SIGILL, NULL, &current_sa) == 0);
+		CHECK(current_sa.sa_handler == host_sigill_handler);
+#endif
 	}
 
 	printf("PASS: test_libgodot_host\n");

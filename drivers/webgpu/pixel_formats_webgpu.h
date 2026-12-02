@@ -710,6 +710,19 @@ static inline bool has_stencil_wgpu(WGPUTextureFormat p_format) {
 	}
 }
 
+// WebGPU forbids copying depth24plus and cannot copy both aspects of a combined depth-stencil format in one copy.
+static inline bool wgpu_format_supports_full_readback(WGPUTextureFormat p_format) {
+	switch (p_format) {
+		case WGPUTextureFormat_Undefined:
+		case WGPUTextureFormat_Depth24Plus:
+		case WGPUTextureFormat_Depth24PlusStencil8:
+		case WGPUTextureFormat_Depth32FloatStencil8:
+			return false;
+		default:
+			return true;
+	}
+}
+
 // ============================================================================
 // Bytes per pixel for supported formats (used for buffer<->texture copies)
 // ============================================================================

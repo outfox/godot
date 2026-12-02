@@ -416,7 +416,7 @@ extern "C" int __wrap_emscripten_futex_wait(volatile void *p_addr, uint32_t p_va
 static Error _load_side_module(const String &p_path, const Vector<uint8_t> &p_bytes, int &r_handle) {
 	const CharString name = p_path.utf8();
 	MutexLock lock(_side_module_mutex());
-	// 2dog: dedupe by full path; library_godot_dylink.js still resolves needed dependencies by basename.
+	// 2dog: dedupe by full path; dylink resolves NEEDED by exact path, dependent dir, then unique basename.
 	godot_web_sync_side_modules();
 	const int count = web_side_module_count.get();
 	for (int i = 0; i < count; i++) {

@@ -71,11 +71,21 @@ void dawn_cache_store(size_t p_key_size, const uint8_t *p_key, size_t p_value_si
 	const String temp_path = path + "." + itos(Thread::get_caller_id()) + ".tmp";
 	{
 		Ref<FileAccess> file = FileAccess::open(temp_path, FileAccess::WRITE);
-		if (file.is_null() || !file->store_buffer(p_value, p_value_size)) {
+		if (file.is_null()) {
+			return;
+		}
+		const bool stored = file->store_buffer(p_value, p_value_size);
+		file->flush();
+		const bool ok = stored && file->get_error() == OK;
+		file.unref();
+		if (!ok) {
+			DirAccess::remove_absolute(temp_path);
 			return;
 		}
 	}
-	DirAccess::create(DirAccess::ACCESS_FILESYSTEM)->rename(temp_path, path);
+	if (DirAccess::create(DirAccess::ACCESS_FILESYSTEM)->rename(temp_path, path) != OK) {
+		DirAccess::remove_absolute(temp_path);
+	}
 }
 } // namespace
 

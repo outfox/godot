@@ -618,13 +618,36 @@ def relativize_repo_path(path_str: str, repo_root: Path, bin_dir: Path) -> str:
 
 
 def relativize_flag_paths(flag_str: str, repo_root: Path, bin_dir: Path) -> str:
-    # Rewrite repo-local paths (e.g. --use-port=<repo>/..., -ffile-prefix-map=<repo>=.) relative to bin/.
+    # Rewrite repo-local paths (including checkout paths with spaces) relative to bin/.
     resolved_root = Path(repo_root).resolve()
     resolved_bin = Path(bin_dir).resolve()
-    return " ".join(
-        "=".join(relativize_repo_path(seg, resolved_root, resolved_bin) for seg in token.split("="))
-        for token in flag_str.split()
-    )
+    rel_root = os.path.relpath(resolved_root, resolved_bin).replace("\\", "/")
+
+    # Match resolved_bin before resolved_root; anchor left to flag delimiters so external paths ending like the repo
+    # root (e.g. /opt/emsdk/src for repo /src) are never modified.
+    roots = [
+        (resolved_bin, ""),
+        (resolved_root, rel_root),
+    ]
+    result = flag_str
+    for base, rel in roots:
+        variants = dict.fromkeys([str(base), base.as_posix()])
+        base_alt = "(?:" + "|".join(re.escape(v) for v in variants) + ")"
+        def _rewrite(suffix: str, rel_prefix: str = rel) -> str:
+            if suffix:
+                norm_suffix = suffix.replace("\\", "/")
+                return norm_suffix.lstrip("/") if not rel_prefix else rel_prefix + norm_suffix
+            return "." if not rel_prefix else rel_prefix
+
+        # Quoted paths may contain spaces inside the subpath; unquoted paths stop at whitespace or flag delimiters.
+        for quote in ('"', "'"):
+            quoted = re.compile(quote + base_alt + r"(?=(?:[/\\]|" + quote + r"))([/\\][^" + quote + r"=]*)?" + quote)
+            result = quoted.sub(lambda m, q=quote: q + _rewrite(m.group(1) or "") + q, result)
+        unquoted = re.compile(
+            r"(?:^|(?<=[\s=\"';])|(?<=-[IL]))" + base_alt + r"(?=(?:[/\\]|$|[=\"'\s;]))([/\\][^=\"'\s;]*)?"
+        )
+        result = unquoted.sub(lambda m: _rewrite(m.group(1) or ""), result)
+    return result
 
 
 def add_configuration_file(env, name, opts=None, **args):

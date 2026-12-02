@@ -150,6 +150,15 @@ int main() {
 
 	// Depth and depth-stencil layouts select DepthOnly (4B for D32F/D32FS8, 2B for D16) and StencilOnly (1B).
 	{
+		assert(wgpu_format_supports_full_readback(WGPUTextureFormat_RGBA8Unorm));
+		assert(wgpu_format_supports_full_readback(WGPUTextureFormat_Depth16Unorm));
+		assert(wgpu_format_supports_full_readback(WGPUTextureFormat_Depth32Float));
+		assert(wgpu_format_supports_full_readback(WGPUTextureFormat_Stencil8));
+		assert(!wgpu_format_supports_full_readback(WGPUTextureFormat_Depth24Plus));
+		assert(!wgpu_format_supports_full_readback(WGPUTextureFormat_Depth24PlusStencil8));
+		assert(!wgpu_format_supports_full_readback(WGPUTextureFormat_Depth32FloatStencil8));
+		assert(!wgpu_format_supports_full_readback(WGPUTextureFormat_Undefined));
+
 		WGMipCopyLayout d16 = wgpu_mip_copy_layout(WGPUTextureFormat_Depth16Unorm, 100, 10, 1, false, 0);
 		assert(d16.aspect == WGPUTextureAspect_DepthOnly);
 		assert(d16.row_bytes == 200 && d16.row_pitch == 256 && d16.rows_per_image == 10 && d16.size == 2560);

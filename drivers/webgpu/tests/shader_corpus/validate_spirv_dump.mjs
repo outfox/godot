@@ -6,7 +6,8 @@
  * engine shader compilation.
  *
  * Known failures are tracked in expected_failures.json: shader variants the
- * WebGPU Mobile renderer does not use. Only NEW failures beyond the baseline fail.
+ * WebGPU Mobile renderer does not use. Only NEW failures beyond the baseline fail,
+ * and so does an expected failure that now converts (XPASS), so stale entries get removed.
  *
  * Usage:
  *   node validate_spirv_dump.mjs <spirv-directory>
@@ -14,16 +15,33 @@
  *   node validate_spirv_dump.mjs ./spirv_dump/ --update-baseline
  *
  * Exit codes:
- *   0 = no regressions and no stale expected failures (all failures are expected)
- *   1 = new failures beyond expected baseline or unexpected passes (XPASS; still counted in passed total)
+ *   0 = no regressions (all failures are expected)
+ *   1 = new failures detected beyond expected baseline, or an expected failure now passes
  */
 
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'fs';
-import { dirname, join } from 'path';
+import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { convertSpirvFile, findTintCli } from '../tint_cli.mjs';
 
 const EXPECTED_FAILURES_PATH = join(dirname(fileURLToPath(import.meta.url)), 'expected_failures.json');
+
+// A dump is named <shader>_<variant>.<hash>.<Stage>.spv; the baseline names <shader>:<variant>.<stage>.spv.
+const STAGE_SUFFIXES = { Vertex: 'vert', Fragment: 'frag', TesselationControl: 'tesc', TesselationEvaluation: 'tese', Compute: 'comp' };
+
+export function baselineName(p_file) {
+    const match = /^(.+)_(\d+)\.[0-9a-f]+\.(\w+)\.spv$/.exec(p_file);
+    if (!match || !(match[3] in STAGE_SUFFIXES)) {
+        console.error(`WARNING: ${p_file} does not match <shader>_<variant>.<hash>.<Stage>.spv; baseline name is unreliable.`);
+        return p_file;
+    }
+    return `${match[1]}:${match[2]}.${STAGE_SUFFIXES[match[3]]}.spv`;
+}
+
+// Versions of one shader share a key: it is an XPASS only if none of them fails.
+export function findXpasses(outcomes, expectedFailures) {
+    return [...outcomes].filter(([key, o]) => expectedFailures.has(key) && o.fails === 0).map(([key]) => key);
+}
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
@@ -71,10 +89,13 @@ function main() {
     let expectedFailed = 0;
     const failures = [];
     const regressions = [];
-    const unexpectedPasses = [];
+    const outcomes = new Map();
 
     for (const spvFile of spvFiles) {
         const spvPath = join(spvDir, spvFile);
+        const key = baselineName(spvFile);
+        const outcome = outcomes.get(key) || { fails: 0 };
+        outcomes.set(key, outcome);
 
         process.stdout.write(`  ${spvFile.padEnd(55)}`);
 
@@ -82,16 +103,12 @@ function main() {
         const { wgsl, error: errorMsg } = convertSpirvFile(tintCli, spvPath);
         if (wgsl !== null) {
             const elapsed = (performance.now() - startTime).toFixed(1);
-            if (expectedFailures.has(spvFile)) {
-                console.log(`XPASS (${elapsed}ms, ${wgsl.length} chars)  [unexpected pass]`);
-                unexpectedPasses.push(spvFile);
-            } else {
-                console.log(`PASS  (${elapsed}ms, ${wgsl.length} chars)`);
-            }
+            console.log(`PASS  (${elapsed}ms, ${wgsl.length} chars)`);
             passed++;
         } else {
             const elapsed = (performance.now() - startTime).toFixed(1);
-            const isExpected = expectedFailures.has(spvFile);
+            const isExpected = expectedFailures.has(key);
+            outcome.fails++;
 
             if (isExpected) {
                 console.log(`XFAIL (${elapsed}ms)  [expected]`);
@@ -106,6 +123,8 @@ function main() {
         }
     }
 
+    const xpasses = findXpasses(outcomes, expectedFailures);
+
     // Summary
     console.log('\n' + '─'.repeat(60));
     console.log(`\nResults: ${passed} passed, ${failed} failed (${expectedFailed} expected), ${spvFiles.length} total`);
@@ -118,16 +137,16 @@ function main() {
         }
     }
 
-    if (unexpectedPasses.length > 0) {
-        console.log(`\nUNEXPECTED PASSES (${unexpectedPasses.length} stale expected failure(s)):`);
-        for (const f of unexpectedPasses) {
+    if (xpasses.length > 0) {
+        console.log(`\nXPASS (${xpasses.length} expected failures now convert):`);
+        for (const f of xpasses) {
             console.log(`  - ${f}`);
         }
     }
 
     if (expectedFailed > 0 && !updateBaseline) {
         console.log(`\nExpected failures (${expectedFailed}):`);
-        for (const f of failures.filter(f => expectedFailures.has(f.file))) {
+        for (const f of failures.filter(f => expectedFailures.has(baselineName(f.file)))) {
             console.log(`  - ${f.file}`);
         }
     }
@@ -142,7 +161,7 @@ function main() {
         failed,
         expected_failed: expectedFailed,
         regressions: regressions.length,
-        unexpected_passes: unexpectedPasses.length,
+        xpasses: xpasses.length,
         failures,
     };
 
@@ -152,7 +171,7 @@ function main() {
 
     // Update baseline if requested, keeping the categories of shaders that still fail.
     if (updateBaseline) {
-        const failing = new Set(failures.map(f => f.file));
+        const failing = new Set(failures.map(f => baselineName(f.file)));
         const categories = Object.entries(baseline.failure_categories || {})
             .map(([category, files]) => [category, files.filter(f => failing.has(f))])
             .filter(([, files]) => files.length > 0);
@@ -163,19 +182,19 @@ function main() {
             failure_categories: Object.fromEntries(categories),
         };
         writeFileSync(EXPECTED_FAILURES_PATH, JSON.stringify(updated, null, 2) + '\n');
-        console.log(`\nBaseline updated: ${EXPECTED_FAILURES_PATH} (${failures.length} expected failures)`);
+        console.log(`\nBaseline updated: ${EXPECTED_FAILURES_PATH} (${failing.size} expected failures)`);
         process.exit(0);
     }
 
-    // Exit: fail on regressions or stale expected failures (XPASS)
-    if (regressions.length > 0 || unexpectedPasses.length > 0) {
-        if (regressions.length > 0) {
-            console.error(`\nFAILED: ${regressions.length} new shader(s) cannot be converted.`);
-            console.error('If these variants are unused by the WebGPU renderer, run with --update-baseline');
-        }
-        if (unexpectedPasses.length > 0) {
-            console.error(`\nFAILED: ${unexpectedPasses.length} expected failure(s) now pass; remove them from expected_failures.json or run with --update-baseline.`);
-        }
+    // Exit: fail only on regressions
+    if (regressions.length > 0) {
+        console.error(`\nFAILED: ${regressions.length} new shader(s) cannot be converted.`);
+        console.error('If these variants are unused by the WebGPU renderer, run with --update-baseline');
+        process.exit(1);
+    }
+
+    if (xpasses.length > 0) {
+        console.error(`\nFAILED: ${xpasses.length} expected failure(s) now pass. Remove them from expected_failures.json.`);
         process.exit(1);
     }
 
@@ -183,4 +202,6 @@ function main() {
     process.exit(0);
 }
 
-main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    main();
+}

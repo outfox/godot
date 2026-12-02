@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace Godot.SourceGenerators.Tests;
@@ -106,20 +107,22 @@ public class GodotPluginsInitializerGeneratorTests
         var (_, output) = await RunAsync(allowUnsafe: true);
 
         var tree = output.SyntaxTrees.Single(t => t.FilePath.EndsWith("GodotPlugins.Game.generated.cs"));
-        var text = tree.GetText().ToString();
-        Assert.Contains(
-            """
-                if (!_scriptsRegistered)
-                {
-                    ScriptManagerBridge.LookupScriptsInAssembly(typeof(global::GodotPlugins.Game.Main).Assembly);
-                    _scriptsRegistered = true;
-                }
-                else
-                {
-                    ScriptManagerBridge.ResetForEngineReinitialization();
-                }
-            """,
-            text.Replace("\r\n", "\n"));
+        var root = await tree.GetRootAsync();
+        var ifStmt = root.DescendantNodes().OfType<IfStatementSyntax>()
+            .Single(s => s.Condition.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                .Any(id => id.Identifier.Text == "_scriptsRegistered"));
+
+        bool inverted = ifStmt.Condition is PrefixUnaryExpressionSyntax unary &&
+                        unary.IsKind(SyntaxKind.LogicalNotExpression);
+        SyntaxNode firstInitBranch = inverted ? ifStmt.Statement : ifStmt.Else!.Statement;
+        SyntaxNode restartBranch = inverted ? ifStmt.Else!.Statement : ifStmt.Statement;
+
+        Assert.Contains(firstInitBranch.DescendantNodes().OfType<InvocationExpressionSyntax>(),
+            inv => inv.Expression.ToString().EndsWith("ScriptManagerBridge.LookupScriptsInAssembly"));
+        Assert.Contains(firstInitBranch.DescendantNodes().OfType<AssignmentExpressionSyntax>(),
+            assign => assign.Left.ToString() == "_scriptsRegistered" && assign.Right.ToString() == "true");
+        Assert.Contains(restartBranch.DescendantNodes().OfType<InvocationExpressionSyntax>(),
+            inv => inv.Expression.ToString().EndsWith("ScriptManagerBridge.ResetForEngineReinitialization"));
         AssertNoErrors(output);
     }
 }

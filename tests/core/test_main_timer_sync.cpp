@@ -88,6 +88,7 @@ TEST_CASE("[MainTimerSync] advance after advance_with_delta resets wall-clock ba
 	OS::get_singleton()->set_delta_smoothing(false);
 
 	MainTimerSync sync;
+	sync.set_fixed_fps(-1);
 	sync.init(1000000);
 	sync.set_cpu_ticks_usec(5000000);
 	sync.advance_with_delta(1.0 / 60.0, 60, 8);

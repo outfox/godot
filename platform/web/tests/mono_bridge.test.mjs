@@ -332,3 +332,27 @@ test('Engine.init wires precompressedSuffix and onDotnetProgress through mono_br
 	}
 	assert.equal(progressUpdates.at(-1), appPayload.length + fallbackPayload.length);
 });
+
+test('setjmp_stub stores and matches Emscripten 6 jmp_buf_impl records on wasm32', () => {
+	const setjmpSource = readFileSync(new URL('../../../modules/mono/web/setjmp_stub.js', import.meta.url), 'utf8');
+	const heap = new Uint32Array(16);
+	let lib = null;
+	const ctx = vm.createContext({
+		HEAPU32: heap,
+		addToLibrary(obj) {
+			lib = obj;
+		},
+	});
+	vm.runInContext(setjmpSource, ctx);
+	assert.ok(lib);
+
+	// Use an invocation id with the high bit set to exercise unsigned 32-bit comparison.
+	lib.__wasm_setjmp(16, 7, 0x80000010);
+	assert.equal(lib.__wasm_setjmp_test(16, 0x80000010), 7);
+	assert.equal(lib.__wasm_setjmp_test(16, 0x80000020), 0);
+	assert.equal(lib.__wasm_setjmp_test(24, 0x80000010), 0);
+
+	lib.__wasm_setjmp(16, 12, 0x00000400);
+	assert.equal(lib.__wasm_setjmp_test(16, 0x00000400), 12);
+	assert.equal(lib.__wasm_setjmp_test(16, 0x80000010), 0);
+});

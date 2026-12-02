@@ -172,7 +172,10 @@ class ShaderFixtureTests(unittest.TestCase):
 
     def test_glsl_sources_match_committed_spv_when_glslang_available(self):
         glslang = shutil.which("glslangValidator")
+        require_glslang = os.environ.get("WEBGPU_REQUIRE_GLSLANG", "") not in ("", "0") or os.environ.get("CI", "") not in ("", "0")
         if not glslang:
+            if require_glslang:
+                self.fail("glslangValidator is required in CI (set WEBGPU_REQUIRE_GLSLANG=0 locally to skip)")
             self.skipTest("glslangValidator not found on PATH")
         strict = os.environ.get("WEBGPU_STRICT_SPV_DIFF", "") not in ("", "0")
         sources, _ = self._collect_fixtures()

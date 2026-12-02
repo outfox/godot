@@ -3816,9 +3816,6 @@ RenderForwardMobile::RenderForwardMobile() {
 	no_input_attachments = driver_workarounds.no_input_attachments;
 
 	disable_ubershaders = driver_workarounds.disable_ubershaders;
-#ifdef WEB_ENABLED
-	disable_ubershaders = true;
-#endif
 	if (disable_ubershaders) {
 		print_verbose("Ubershaders: Disabled");
 	} else {
@@ -3848,7 +3845,8 @@ RenderForwardMobile::RenderForwardMobile() {
 
 	{
 		//lightmaps
-		scene_state.max_lightmaps = MAX_LIGHTMAPS;
+		// The shader halves its lightmap texture slots on WebGPU, so the defines stay constant like Forward+.
+		scene_state.max_lightmaps = RD::get_singleton()->get_driver_workarounds().compact_scene_bindings ? MAX_LIGHTMAPS / 2 : MAX_LIGHTMAPS;
 		defines += "\n#define MAX_LIGHTMAP_TEXTURES " + itos(MAX_LIGHTMAPS) + "\n";
 		defines += "\n#define MAX_LIGHTMAPS " + itos(MAX_LIGHTMAPS) + "\n";
 
