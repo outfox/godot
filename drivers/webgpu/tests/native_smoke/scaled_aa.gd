@@ -8,6 +8,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	if RenderingServer.get_current_rendering_driver_name() != "webgpu":
+		push_error("Native WebGPU fell back to another renderer")
+		quit(1)
+		return
 	for aa in [Viewport.SCREEN_SPACE_AA_FXAA, Viewport.SCREEN_SPACE_AA_SMAA]:
 		var viewport := SubViewport.new()
 		viewport.size = Vector2i(64, 64)

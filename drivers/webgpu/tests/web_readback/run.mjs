@@ -58,7 +58,7 @@ await new Promise((resolve) => server.once('listening', resolve));
 
 const debugPort = 9300 + Math.floor(Math.random() * 600);
 const chrome = spawn(chromePath, ['--headless=new', '--enable-unsafe-webgpu', `--remote-debugging-port=${debugPort}`,
-	`--user-data-dir=${join(work, 'chrome')}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+	`--user-data-dir=${join(work, 'chrome')}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' }).on('error', () => {});
 let page;
 for (let i = 0; i < 100 && !page; i++) {
 	await sleep(200);
@@ -67,6 +67,17 @@ for (let i = 0; i < 100 && !page; i++) {
 	} catch {
 		// Chrome is still starting.
 	}
+}
+const cleanUp = async () => {
+	chrome.kill();
+	server.close();
+	await sleep(500);
+	rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+};
+if (!page) {
+	console.error(`Chrome at ${chromePath} exposed no page for remote debugging`);
+	await cleanUp();
+	process.exit(1);
 }
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((resolve) => socket.addEventListener('open', resolve));
@@ -90,8 +101,5 @@ for (const start = Date.now(); Date.now() - start < 120000 && !log.some((l) => /
 }
 console.log(log.join('\n'));
 socket.close();
-chrome.kill();
-server.close();
-await sleep(500);
-rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+await cleanUp();
 process.exit(log.includes('READBACK_TEST_PASSED') ? 0 : 1);
