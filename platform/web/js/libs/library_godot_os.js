@@ -377,6 +377,22 @@ const GodotOS = {
 		return concurrency < 2 ? concurrency : 2;
 	},
 
+	godot_js_os_processor_name_get__proxy: 'sync',
+	godot_js_os_processor_name_get__sig: 'vii',
+	godot_js_os_processor_name_get: function (p_ptr, p_ptr_max) {
+		// Browsers hide the CPU model, so report the JavaScript/Wasm engine. iOS browsers all embed WebKit.
+		const ua = navigator.userAgent;
+		let name = 'browser';
+		if (ua.indexOf('Firefox/') !== -1) {
+			name = 'SpiderMonkey';
+		} else if (ua.indexOf('Chrome/') !== -1 || ua.indexOf('Chromium/') !== -1) {
+			name = 'V8';
+		} else if (ua.indexOf('AppleWebKit/') !== -1) {
+			name = 'JavaScriptCore';
+		}
+		GodotRuntime.stringToHeap(name, p_ptr, p_ptr_max);
+	},
+
 	godot_js_os_thread_pool_size_get__proxy: 'sync',
 	godot_js_os_thread_pool_size_get__sig: 'i',
 	godot_js_os_thread_pool_size_get: function () {

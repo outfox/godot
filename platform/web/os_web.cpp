@@ -161,6 +161,12 @@ int OS_Web::get_processor_count() const {
 	return godot_js_os_hw_concurrency_get();
 }
 
+String OS_Web::get_processor_name() const {
+	char name[32];
+	godot_js_os_processor_name_get(name, sizeof(name));
+	return String::utf8(name);
+}
+
 String OS_Web::get_unique_id() const {
 	ERR_FAIL_V_MSG("", "OS::get_unique_id() is not available on the Web platform.");
 }

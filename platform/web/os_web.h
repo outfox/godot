@@ -89,6 +89,7 @@ public:
 	bool is_process_running(const ProcessID &p_pid) const override;
 	int get_process_exit_code(const ProcessID &p_pid) const override;
 	int get_processor_count() const override;
+	String get_processor_name() const override;
 	String get_unique_id() const override;
 	int get_default_thread_pool_size() const override;
 

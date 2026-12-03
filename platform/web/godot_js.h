@@ -56,6 +56,7 @@ extern int godot_js_os_kill(int p_pid);
 extern void godot_js_os_shell_open(const char *p_uri);
 extern int godot_js_os_hw_concurrency_get();
 extern int godot_js_os_thread_pool_size_get();
+extern void godot_js_os_processor_name_get(char *p_ptr, int p_ptr_max);
 extern int godot_js_os_has_feature(const char *p_ftr);
 extern int godot_js_pwa_cb(void (*p_callback)());
 extern int godot_js_pwa_update();
