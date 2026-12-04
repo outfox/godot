@@ -44,10 +44,12 @@
 #endif
 
 #include "core/config/project_settings.h"
+#include "core/core_globals.h"
 #include "core/os/os.h"
 #include "core/version.h"
 #include "editor/debugger/editor_debugger_node.h"
 #include "editor/editor_node.h"
+#include "editor/export/editor_export.h"
 #include "editor/export/lipo.h"
 #include "editor/file_system/editor_paths.h"
 #include "editor/run/editor_run_bar.h"
@@ -255,6 +257,16 @@ bool godot_icall_Utils_OS_UnixFileHasExecutableAccess(const godot_string *p_file
 #endif
 }
 
+// 2dog: see CoreGlobals::libgodot_host_instance.
+bool godot_icall_Internal_IsLibGodotHostInstance() {
+	return CoreGlobals::libgodot_host_instance;
+}
+
+// 2dog: see EditorExport::is_host_pack().
+bool godot_icall_Internal_IsHostPack() {
+	return EditorExport::is_host_pack();
+}
+
 #ifdef __cplusplus
 }
 #endif
@@ -296,6 +308,8 @@ static const void *unmanaged_callbacks[]{
 	(void *)godot_icall_Globals_TTR,
 	(void *)godot_icall_Utils_OS_GetPlatformName,
 	(void *)godot_icall_Utils_OS_UnixFileHasExecutableAccess,
+	(void *)godot_icall_Internal_IsLibGodotHostInstance,
+	(void *)godot_icall_Internal_IsHostPack,
 };
 
 const void **godotsharp::get_editor_interop_funcs(int32_t &r_size) {

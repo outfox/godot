@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/extension/gdextension_library_loader.h"
+#include "core/io/file_access.h"
 #include "editor/export/editor_export_plugin.h"
 
 class GDExtensionExportPlugin : public EditorExportPlugin {

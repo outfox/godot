@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
 
@@ -8,19 +10,28 @@ namespace GodotPlugins
 {
     public class PluginLoadContext : AssemblyLoadContext
     {
-        private readonly AssemblyDependencyResolver _resolver;
+        private readonly AssemblyDependencyResolver? _resolver;
         private readonly ICollection<string> _sharedAssemblies;
         private readonly AssemblyLoadContext _mainLoadContext;
+        private readonly string _pluginAssemblyName;
 
         public string? AssemblyLoadedPath { get; private set; }
 
         public PluginLoadContext(string pluginPath, ICollection<string> sharedAssemblies,
             AssemblyLoadContext mainLoadContext, bool isCollectible)
+            : this(pluginPath, sharedAssemblies, mainLoadContext, isCollectible,
+                OperatingSystem.IsAndroid() ? null : new AssemblyDependencyResolver(pluginPath))
+        {
+        }
+
+        internal PluginLoadContext(string pluginPath, ICollection<string> sharedAssemblies,
+            AssemblyLoadContext mainLoadContext, bool isCollectible, AssemblyDependencyResolver? resolver)
             : base(isCollectible)
         {
-            _resolver = new AssemblyDependencyResolver(pluginPath);
+            _resolver = resolver;
             _sharedAssemblies = sharedAssemblies;
             _mainLoadContext = mainLoadContext;
+            _pluginAssemblyName = Path.GetFileNameWithoutExtension(pluginPath);
 
             if (string.IsNullOrEmpty(AppContext.BaseDirectory))
             {
@@ -43,10 +54,26 @@ namespace GodotPlugins
             }
         }
 
+        // 2dog: only untrimmed desktop/editor deployments load plugins from disk; trimmed Android deployments
+        // resolve them through the host load context.
+        [UnconditionalSuppressMessage("Trimming", "IL2026",
+            Justification = "Plugin assemblies are loaded from disk in untrimmed deployments only.")]
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             if (assemblyName.Name == null)
                 return null;
+
+            Assembly? hostAssembly = AssemblyLoadContext.Default.Assemblies
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
+
+            // Without a disk resolver, dependencies are bundled with the host and shared by name.
+            if (_resolver == null)
+                return hostAssembly ?? _mainLoadContext.LoadFromAssemblyName(assemblyName);
+
+            // 2dog: a host that preloaded the game (AssemblyPreloader) keeps one copy of its types. Other
+            // dependencies stay isolated, so a plugin keeps its own version of them.
+            if (hostAssembly != null && string.Equals(assemblyName.Name, _pluginAssemblyName, StringComparison.OrdinalIgnoreCase))
+                return hostAssembly;
 
             if (_sharedAssemblies.Contains(assemblyName.Name))
                 return _mainLoadContext.LoadFromAssemblyName(assemblyName);
@@ -74,7 +101,7 @@ namespace GodotPlugins
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
         {
-            string? libraryPath = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+            string? libraryPath = _resolver?.ResolveUnmanagedDllToPath(unmanagedDllName);
             if (libraryPath != null)
                 return LoadUnmanagedDllFromPath(libraryPath);
 
