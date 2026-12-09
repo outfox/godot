@@ -783,7 +783,13 @@ void CSharpLanguage::reload_assemblies() {
 	for (Ref<CSharpScript> &scr : scripts) {
 		while (scr->instances.begin()) {
 			Object *obj = *scr->instances.begin();
-			obj->set_script(Ref<RefCounted>()); // Remove script and existing script instances (placeholder are not removed before domain reload)
+			if (obj) {
+				obj->set_script(Ref<RefCounted>()); // Remove script and existing script instances (placeholder are not removed before domain reload)
+			}
+			// set_script() returns early when the object already has no script instance, which
+			// happens after the managed side dropped its instances during domain finalize. The
+			// object would then stay in this set forever and spin this loop (editor freeze).
+			scr->instances.erase(obj);
 		}
 
 		scr->was_tool_before_reload = scr->type_info.is_tool;
