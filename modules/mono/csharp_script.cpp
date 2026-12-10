@@ -784,6 +784,12 @@ void CSharpLanguage::reload_assemblies() {
 		while (scr->instances.begin()) {
 			Object *obj = *scr->instances.begin();
 			obj->set_script(Ref<RefCounted>()); // Remove script and existing script instances (placeholder are not removed before domain reload)
+			if (!obj->get_script_instance()) {
+				// set_script() does nothing for an object without a script, so a stale entry would spin this loop.
+				// An object whose script_changed handler attached the script again keeps its entry for the next pass.
+				MutexLock lock(script_instances_mutex);
+				scr->instances.erase(obj);
+			}
 		}
 
 		scr->was_tool_before_reload = scr->type_info.is_tool;
