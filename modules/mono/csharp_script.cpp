@@ -834,8 +834,6 @@ void CSharpLanguage::reload_assemblies() {
 				for (const Pair<StringName, Variant> &G : scr->pending_reload_state[obj_id].properties) {
 					placeholder->property_set_fallback(G.first, G.second, nullptr);
 				}
-
-				scr->pending_reload_state.erase(obj_id);
 			}
 
 			scr->pending_reload_instances.clear();
