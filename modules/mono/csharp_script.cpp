@@ -955,11 +955,13 @@ void CSharpLanguage::reload_assemblies() {
 				// The script instance could not be instantiated or wasn't in the list of placeholders to replace.
 				obj->set_script(scr);
 				if (!obj->get_script_instance()) {
-					// set_script() assigns nullptr when instance_create() fails while
-					// can_instantiate() is true (e.g. assembly still loading after a
-					// rebuild). Fall back to a placeholder so the object's backed-up
-					// state is restored by the reload-state phase instead of crashing.
-					obj->set_script_instance(scr->placeholder_instance_create(obj));
+					// set_script() leaves no instance when instance_create() fails although can_instantiate() is true.
+					// The restore phase only feeds CSharpInstances, so hand the saved exports to a placeholder here.
+					PlaceHolderScriptInstance *placeholder = scr->placeholder_instance_create(obj);
+					obj->set_script_instance(placeholder);
+					for (const Pair<StringName, Variant> &G : scr->pending_reload_state[obj_id].properties) {
+						placeholder->set(G.first, G.second);
+					}
 				}
 #ifdef DEBUG_ENABLED
 				// If we reached here, the instantiated script must be a placeholder.
