@@ -1911,6 +1911,12 @@ bool CSharpInstance::_internal_new_managed() {
 			script.ptr(), owner, nullptr, 0);
 
 	if (!ok) {
+		{
+			// The destructor skips this once the script is cleared, and the owner would stay registered.
+			MutexLock lock(CSharpLanguage::get_singleton()->script_instances_mutex);
+			script->instances.erase(owner);
+		}
+
 		// Important to clear this before destroying the script instance here
 		script = Ref<CSharpScript>();
 		owner = nullptr;
