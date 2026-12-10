@@ -866,13 +866,16 @@ void CSharpLanguage::reload_assemblies() {
 
 	List<Ref<CSharpScript>> to_reload_state;
 
-	// A failed instance_create() can leave an object without a script instance. The restore phase only feeds
-	// CSharpInstances, so hand the saved exports to a new placeholder.
-	auto restore_placeholder = [](const Ref<CSharpScript> &p_script, Object *p_obj) {
-		PlaceHolderScriptInstance *placeholder = p_script->placeholder_instance_create(p_obj);
-		p_obj->set_script_instance(placeholder);
+	// Attaches what instance_create() returned. After a failed constructor that is a placeholder. The restore phase
+	// only feeds CSharpInstances, so it gets the saved exports here and stays listed for replacement.
+	auto attach_instance = [](const Ref<CSharpScript> &p_script, Object *p_obj, ScriptInstance *p_instance) {
+		p_obj->set_script_instance(p_instance);
+		if (!p_instance->is_placeholder()) {
+			p_script->pending_replace_placeholders.erase(p_obj->get_instance_id());
+			return;
+		}
 		for (const Pair<StringName, Variant> &G : p_script->pending_reload_state[p_obj->get_instance_id()].properties) {
-			placeholder->set(G.first, G.second);
+			p_instance->set(G.first, G.second);
 		}
 	};
 
@@ -944,12 +947,8 @@ void CSharpLanguage::reload_assemblies() {
 						ScriptInstance *instance = scr->instance_create(obj);
 
 						if (instance) {
-							scr->placeholders.erase(static_cast<PlaceHolderScriptInstance *>(si));
-							scr->pending_replace_placeholders.erase(obj->get_instance_id());
-							obj->set_script_instance(instance);
-						} else if (!obj->get_script_instance()) {
-							// The failed attempt already replaced and deleted the old placeholder.
-							restore_placeholder(scr, obj);
+							// The old placeholder unregisters itself when it is deleted.
+							attach_instance(scr, obj, instance);
 						}
 					}
 
@@ -965,16 +964,15 @@ void CSharpLanguage::reload_assemblies() {
 					ScriptInstance *instance = scr->instance_create(obj);
 
 					if (instance) {
-						scr->pending_replace_placeholders.erase(obj->get_instance_id());
-						obj->set_script_instance(instance);
+						attach_instance(scr, obj, instance);
 						continue;
 					}
 				}
 				// The script instance could not be instantiated or wasn't in the list of placeholders to replace.
 				obj->set_script(scr);
 				if (!obj->get_script_instance()) {
-					// set_script() leaves no instance when instance_create() fails although can_instantiate() is true.
-					restore_placeholder(scr, obj);
+					// set_script() leaves no instance when instance_create() rejects the object.
+					attach_instance(scr, obj, scr->placeholder_instance_create(obj));
 				}
 #ifdef DEBUG_ENABLED
 				// If we reached here, the instantiated script must be a placeholder.
@@ -2708,7 +2706,12 @@ ScriptInstance *CSharpScript::instance_create(Object *p_this) {
 	}
 
 	Callable::CallError unchecked_error;
-	return _create_instance(nullptr, 0, p_this, Object::cast_to<RefCounted>(p_this) != nullptr, unchecked_error);
+	CSharpInstance *instance = _create_instance(nullptr, 0, p_this, Object::cast_to<RefCounted>(p_this) != nullptr, unchecked_error);
+	if (!instance && Engine::get_singleton()->is_editor_hint()) {
+		// A failed constructor must not detach the script in the editor: saving the scene would drop it for good.
+		return placeholder_instance_create(p_this);
+	}
+	return instance;
 }
 
 PlaceHolderScriptInstance *CSharpScript::placeholder_instance_create(Object *p_this) {
