@@ -805,39 +805,41 @@ void CSharpLanguage::reload_assemblies() {
 		}
 	}
 
+	// A script that cannot be instantiated right now leaves the saved state of its instances in placeholders,
+	// so saving a scene keeps it. The next successful reload turns them back into script instances.
+	auto keep_state_in_placeholders = [](const Ref<CSharpScript> &p_script) {
+		for (const KeyValue<ObjectID, CSharpScript::StateBackup> &F : p_script->pending_reload_state) {
+			Object *obj = ObjectDB::get_instance(F.key);
+
+			if (!obj) {
+				continue;
+			}
+
+			PlaceHolderScriptInstance *placeholder = p_script->placeholder_instance_create(obj);
+			obj->set_script_instance(placeholder);
+
+#ifdef TOOLS_ENABLED
+			// Even though build didn't fail, this tells the placeholder to keep properties and
+			// it allows using property_set_fallback for restoring the state without a valid script.
+			p_script->placeholder_fallback_enabled = true;
+#endif
+
+			// Restore Variant properties state, it will be kept by the placeholder until the next script reloading
+			for (const Pair<StringName, Variant> &G : F.value.properties) {
+				placeholder->property_set_fallback(G.first, G.second, nullptr);
+			}
+		}
+
+		p_script->pending_reload_instances.clear();
+		p_script->pending_reload_state.clear();
+	};
+
 	// Do domain reload
 	if (gdmono->reload_project_assemblies() != OK) {
 		// Failed to reload the scripts domain
 		// Make sure to add the scripts back to their owners before returning
 		for (Ref<CSharpScript> &scr : to_reload) {
-			for (const KeyValue<ObjectID, CSharpScript::StateBackup> &F : scr->pending_reload_state) {
-				Object *obj = ObjectDB::get_instance(F.key);
-
-				if (!obj) {
-					continue;
-				}
-
-				ObjectID obj_id = obj->get_instance_id();
-
-				// Use a placeholder for now to avoid losing the state when saving a scene
-
-				PlaceHolderScriptInstance *placeholder = scr->placeholder_instance_create(obj);
-				obj->set_script_instance(placeholder);
-
-#ifdef TOOLS_ENABLED
-				// Even though build didn't fail, this tells the placeholder to keep properties and
-				// it allows using property_set_fallback for restoring the state without a valid script.
-				scr->placeholder_fallback_enabled = true;
-#endif
-
-				// Restore Variant properties state, it will be kept by the placeholder until the next script reloading
-				for (const Pair<StringName, Variant> &G : scr->pending_reload_state[obj_id].properties) {
-					placeholder->property_set_fallback(G.first, G.second, nullptr);
-				}
-			}
-
-			scr->pending_reload_instances.clear();
-			scr->pending_reload_state.clear();
+			keep_state_in_placeholders(scr);
 		}
 
 		return;
@@ -883,8 +885,8 @@ void CSharpLanguage::reload_assemblies() {
 			scr->reload();
 
 			if (!scr->valid) {
-				scr->pending_reload_instances.clear();
-				scr->pending_reload_state.clear();
+				// The class is gone from this build. It may be back in the next one.
+				keep_state_in_placeholders(scr);
 				continue;
 			}
 		} else {
@@ -892,8 +894,7 @@ void CSharpLanguage::reload_assemblies() {
 
 			if (!success) {
 				// Couldn't reload
-				scr->pending_reload_instances.clear();
-				scr->pending_reload_state.clear();
+				keep_state_in_placeholders(scr);
 				continue;
 			}
 		}
