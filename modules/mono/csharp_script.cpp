@@ -860,6 +860,16 @@ void CSharpLanguage::reload_assemblies() {
 
 	List<Ref<CSharpScript>> to_reload_state;
 
+	// A failed instance_create() can leave an object without a script instance. The restore phase only feeds
+	// CSharpInstances, so hand the saved exports to a new placeholder.
+	auto restore_placeholder = [](const Ref<CSharpScript> &p_script, Object *p_obj) {
+		PlaceHolderScriptInstance *placeholder = p_script->placeholder_instance_create(p_obj);
+		p_obj->set_script_instance(placeholder);
+		for (const Pair<StringName, Variant> &G : p_script->pending_reload_state[p_obj->get_instance_id()].properties) {
+			placeholder->set(G.first, G.second);
+		}
+	};
+
 	for (Ref<CSharpScript> &scr : to_reload) {
 #ifdef TOOLS_ENABLED
 		scr->exports_invalidated = true;
@@ -932,6 +942,9 @@ void CSharpLanguage::reload_assemblies() {
 							scr->placeholders.erase(static_cast<PlaceHolderScriptInstance *>(si));
 							scr->pending_replace_placeholders.erase(obj->get_instance_id());
 							obj->set_script_instance(instance);
+						} else if (!obj->get_script_instance()) {
+							// The failed attempt already replaced and deleted the old placeholder.
+							restore_placeholder(scr, obj);
 						}
 					}
 
@@ -956,12 +969,7 @@ void CSharpLanguage::reload_assemblies() {
 				obj->set_script(scr);
 				if (!obj->get_script_instance()) {
 					// set_script() leaves no instance when instance_create() fails although can_instantiate() is true.
-					// The restore phase only feeds CSharpInstances, so hand the saved exports to a placeholder here.
-					PlaceHolderScriptInstance *placeholder = scr->placeholder_instance_create(obj);
-					obj->set_script_instance(placeholder);
-					for (const Pair<StringName, Variant> &G : scr->pending_reload_state[obj_id].properties) {
-						placeholder->set(G.first, G.second);
-					}
+					restore_placeholder(scr, obj);
 				}
 #ifdef DEBUG_ENABLED
 				// If we reached here, the instantiated script must be a placeholder.
