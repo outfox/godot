@@ -2641,7 +2641,6 @@ CSharpInstance *CSharpScript::_create_instance(const Variant **p_args, int p_arg
 		// Important to clear this before destroying the script instance here
 		instance->script = Ref<CSharpScript>();
 		p_owner->set_script_instance(nullptr);
-		instance->owner = nullptr;
 
 		return nullptr;
 	}
