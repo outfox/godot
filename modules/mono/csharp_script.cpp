@@ -650,9 +650,9 @@ void CSharpLanguage::reload_assemblies() {
 			// Do not reload scripts with only non-collectible instances to avoid disrupting event subscriptions and such.
 			bool is_reloadable = script.instances.is_empty();
 			for (Object *obj : script.instances) {
-				ERR_CONTINUE(!obj->get_script_instance());
-				CSharpInstance *csi = static_cast<CSharpInstance *>(obj->get_script_instance());
-				if (GDMonoCache::managed_callbacks.GCHandleBridge_GCHandleIsTargetCollectible(csi->get_gchandle_intptr())) {
+				CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
+				// A stale entry has no instance to ask. Reload the script, so the clearing loop below drops the entry.
+				if (!csi || GDMonoCache::managed_callbacks.GCHandleBridge_GCHandleIsTargetCollectible(csi->get_gchandle_intptr())) {
 					is_reloadable = true;
 					break;
 				}
@@ -756,9 +756,8 @@ void CSharpLanguage::reload_assemblies() {
 		RBMap<ObjectID, CSharpScript::StateBackup> &owners_map = scr->pending_reload_state;
 
 		for (Object *obj : scr->instances) {
-			ERR_CONTINUE(!obj->get_script_instance());
-
-			CSharpInstance *csi = static_cast<CSharpInstance *>(obj->get_script_instance());
+			CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
+			ERR_CONTINUE(!csi);
 
 			// Call OnBeforeSerialize and save instance info
 
@@ -934,7 +933,7 @@ void CSharpLanguage::reload_assemblies() {
 				if (si) {
 					// If the script instance is not null, then it must be a placeholder.
 					// Non-placeholder script instances are removed in godot_icall_Object_Disposed.
-					CRASH_COND(!si->is_placeholder());
+					ERR_CONTINUE_MSG(!si->is_placeholder(), "An object received another script instance during the C# reload. Its script instance was not re-created.");
 
 					if (replace_placeholder || scr->is_tool() || ScriptServer::is_scripting_enabled()) {
 						// Replace placeholder with a script instance.
