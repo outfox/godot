@@ -860,6 +860,16 @@ void CSharpLanguage::reload_assemblies() {
 
 	List<Ref<CSharpScript>> to_reload_state;
 
+	// A failed instance_create() can leave an object without a script instance. The restore phase only feeds
+	// CSharpInstances, so hand the saved exports to a new placeholder.
+	auto restore_placeholder = [](const Ref<CSharpScript> &p_script, Object *p_obj) {
+		PlaceHolderScriptInstance *placeholder = p_script->placeholder_instance_create(p_obj);
+		p_obj->set_script_instance(placeholder);
+		for (const Pair<StringName, Variant> &G : p_script->pending_reload_state[p_obj->get_instance_id()].properties) {
+			placeholder->set(G.first, G.second);
+		}
+	};
+
 	for (Ref<CSharpScript> &scr : to_reload) {
 #ifdef TOOLS_ENABLED
 		scr->exports_invalidated = true;
@@ -932,6 +942,9 @@ void CSharpLanguage::reload_assemblies() {
 							scr->placeholders.erase(static_cast<PlaceHolderScriptInstance *>(si));
 							scr->pending_replace_placeholders.erase(obj->get_instance_id());
 							obj->set_script_instance(instance);
+						} else if (!obj->get_script_instance()) {
+							// The failed attempt already replaced and deleted the old placeholder.
+							restore_placeholder(scr, obj);
 						}
 					}
 
@@ -954,9 +967,13 @@ void CSharpLanguage::reload_assemblies() {
 				}
 				// The script instance could not be instantiated or wasn't in the list of placeholders to replace.
 				obj->set_script(scr);
+				if (!obj->get_script_instance()) {
+					// set_script() leaves no instance when instance_create() fails although can_instantiate() is true.
+					restore_placeholder(scr, obj);
+				}
 #ifdef DEBUG_ENABLED
 				// If we reached here, the instantiated script must be a placeholder.
-				CRASH_COND(!obj->get_script_instance()->is_placeholder());
+				CRASH_COND(!obj->get_script_instance() || !obj->get_script_instance()->is_placeholder());
 #endif // DEBUG_ENABLED
 			}
 		}
@@ -2609,6 +2626,12 @@ CSharpInstance *CSharpScript::_create_instance(const Variant **p_args, int p_arg
 			this, p_owner, p_args, p_argcount);
 
 	if (!ok) {
+		{
+			// A constructor that fails after the base one ran has already registered the owner.
+			MutexLock lock(CSharpLanguage::get_singleton()->script_instances_mutex);
+			instances.erase(p_owner);
+		}
+
 		// Important to clear this before destroying the script instance here
 		instance->script = Ref<CSharpScript>();
 		p_owner->set_script_instance(nullptr);
