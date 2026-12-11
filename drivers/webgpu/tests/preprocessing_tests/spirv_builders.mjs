@@ -27,7 +27,7 @@ export const Op = {
   SpecConstant: 50, SpecConstantComposite: 51, SpecConstantOp: 52,
   Function: 54, FunctionEnd: 56, Variable: 59, Load: 61, Store: 62, AccessChain: 65,
   Decorate: 71, MemberDecorate: 72, CompositeConstruct: 80, CompositeExtract: 81,
-  SampledImage: 86, ImageSampleImplicitLod: 87, IAdd: 128,
+  SampledImage: 86, ImageSampleImplicitLod: 87, IAdd: 128, FSub: 131, FDiv: 136,
   Select: 169, IEqual: 170, INotEqual: 171, SLessThan: 177,
   Phi: 245, LoopMerge: 246, SelectionMerge: 247, Label: 248, Branch: 249, BranchConditional: 250, Switch: 251,
   Return: 253, TerminateInvocation: 4416,

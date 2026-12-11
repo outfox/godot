@@ -401,6 +401,78 @@ console.log("\n=== Test 10: fix_nonfinite_literals ===");
   assert(wgsl.includes("-340282346638528859811704183484516925440.0f"), "-Infinity becomes -FLT_MAX");
 }
 
+{
+  // 10b. Constant-operand float division by zero (including chained ops like (0.24 - 0.15) / (1.0 - 1.0)
+  // and 0.0 / 0.0) is replaced with finite constants before Tint sees an invalid WGSL const-expression.
+  // IDs: 1=void, 2=fn, 3=float, 4=0.24, 5=0.15, 6=1.0, 7=main, 8=label, 9=vec3, 10=Output ptr, 11=Output var,
+  //      12=num(0.24-0.15), 13=den(1.0-1.0), 14=div_inf(num/den), 15=div_nan(den/den), 16=neg_num(0.15-0.24),
+  //      17=div_ninf(neg_num/den), 18=composite.
+  const spv = buildSpirv(19, [
+    ...encodeInst(Op.Capability, 1),
+    ...encodeInst(Op.MemoryModel, 0, 1),
+    ...encodeEntryPoint(ExecModel.Fragment, 7, "main", 11),
+    ...encodeInst(Op.ExecutionMode, 7, 7),
+    ...encodeInst(Op.Decorate, 11, Deco.Location, 0),
+    ...encodeInst(Op.TypeVoid, 1),
+    ...encodeInst(Op.TypeFunction, 2, 1),
+    ...encodeInst(Op.TypeFloat, 3, 32),
+    ...encodeInst(Op.TypeVector, 9, 3, 3),
+    ...encodeInst(Op.TypePointer, 10, SC.Output, 9),
+    ...encodeInst(Op.Variable, 10, 11, SC.Output),
+    ...encodeInst(Op.Constant, 3, 4, 0x3E75C28F), // 0.24f
+    ...encodeInst(Op.Constant, 3, 5, 0x3E19999A), // 0.15f
+    ...encodeInst(Op.Constant, 3, 6, 0x3F800000), // 1.0f
+    ...encodeInst(Op.Function, 1, 7, 0, 2),
+    ...encodeInst(Op.Label, 8),
+    ...encodeInst(Op.FSub, 3, 12, 4, 5),
+    ...encodeInst(Op.FSub, 3, 13, 6, 6),
+    ...encodeInst(Op.FDiv, 3, 14, 12, 13), // +Inf -> FLT_MAX
+    ...encodeInst(Op.FDiv, 3, 15, 13, 13), // NaN -> 0.0
+    ...encodeInst(Op.FSub, 3, 16, 5, 4),
+    ...encodeInst(Op.FDiv, 3, 17, 16, 13), // -Inf -> -FLT_MAX
+    ...encodeInst(Op.CompositeConstruct, 9, 18, 14, 15, 17),
+    ...encodeInst(Op.Store, 11, 18),
+    ...encodeInst(Op.Return),
+    ...encodeInst(Op.FunctionEnd),
+  ]);
+  const wgsl = constructedWgsl(spv, "shader with constant float divide by zero");
+  assert(wgsl.includes("340282346638528859811704183484516925440.0f"), "constant +Inf division becomes FLT_MAX");
+  assert(wgsl.includes("-340282346638528859811704183484516925440.0f"), "constant -Inf division becomes -FLT_MAX");
+}
+
+{
+  // 10c. Vector constant float division by zero replaces non-finite lanes with finite values.
+  // IDs: 1=void, 2=fn, 3=float, 4=1.0, 5=-1.0, 6=0.0, 7=main, 8=label, 9=vec3, 10=Output ptr, 11=Output var,
+  //      12=v_num(1,-1,0), 13=v_den(0,0,0), 14=v_div.
+  const spv = buildSpirv(15, [
+    ...encodeInst(Op.Capability, 1),
+    ...encodeInst(Op.MemoryModel, 0, 1),
+    ...encodeEntryPoint(ExecModel.Fragment, 7, "main", 11),
+    ...encodeInst(Op.ExecutionMode, 7, 7),
+    ...encodeInst(Op.Decorate, 11, Deco.Location, 0),
+    ...encodeInst(Op.TypeVoid, 1),
+    ...encodeInst(Op.TypeFunction, 2, 1),
+    ...encodeInst(Op.TypeFloat, 3, 32),
+    ...encodeInst(Op.TypeVector, 9, 3, 3),
+    ...encodeInst(Op.TypePointer, 10, SC.Output, 9),
+    ...encodeInst(Op.Variable, 10, 11, SC.Output),
+    ...encodeInst(Op.Constant, 3, 4, 0x3F800000), // 1.0f
+    ...encodeInst(Op.Constant, 3, 5, 0xBF800000), // -1.0f
+    ...encodeInst(Op.Constant, 3, 6, 0x00000000), // 0.0f
+    ...encodeInst(Op.ConstantComposite, 9, 12, 4, 5, 6),
+    ...encodeInst(Op.ConstantComposite, 9, 13, 6, 6, 6),
+    ...encodeInst(Op.Function, 1, 7, 0, 2),
+    ...encodeInst(Op.Label, 8),
+    ...encodeInst(Op.FDiv, 9, 14, 12, 13),
+    ...encodeInst(Op.Store, 11, 14),
+    ...encodeInst(Op.Return),
+    ...encodeInst(Op.FunctionEnd),
+  ]);
+  const wgsl = constructedWgsl(spv, "shader with vector constant float divide by zero");
+  assert(wgsl.includes("340282346638528859811704183484516925440.0f") && wgsl.includes("-340282346638528859811704183484516925440.0f"),
+    "vector constant divide by zero clamps non-finite lanes");
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Test 11: flatten_binding_arrays
 // ─────────────────────────────────────────────────────────────────────────────

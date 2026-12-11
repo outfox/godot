@@ -96,7 +96,8 @@ Vector<uint8_t> strip_restrict_decoration(const Vector<uint8_t> &p_bytes);
 // Remove OpMemoryBarrier, which Tint does not support; workgroup barriers come from OpControlBarrier.
 Vector<uint8_t> strip_memory_barrier(const Vector<uint8_t> &p_bytes);
 
-// Replace infinite and NaN float constants with +/-FLT_MAX because Tint rejects non-finite f32 literals.
+// Replace non-finite float constants and constant-operand float expressions with finite f32 values, because
+// Tint rejects non-finite WGSL const-expressions (including constant divide-by-zero after variable promotion).
 Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes);
 
 // WGSL storage buffers cannot be write-only. Remove NonReadable only from StorageBuffer variables and their
