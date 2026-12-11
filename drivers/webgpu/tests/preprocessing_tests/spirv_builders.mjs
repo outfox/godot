@@ -20,18 +20,21 @@ export function buildSpirv(bound, instructionWords) {
 
 // SPIR-V opcodes.
 export const Op = {
-  Name: 5, Extension: 10, EntryPoint: 15, ExecutionMode: 16, Capability: 17, MemoryModel: 14,
+  Name: 5, Extension: 10, ExtInstImport: 11, ExtInst: 12, EntryPoint: 15, ExecutionMode: 16, Capability: 17, MemoryModel: 14,
   TypeVoid: 19, TypeBool: 20, TypeInt: 21, TypeFloat: 22, TypeVector: 23, TypeImage: 25,
   TypeSampler: 26, TypeSampledImage: 27, TypeArray: 28, TypeRuntimeArray: 29, TypeStruct: 30, TypePointer: 32,
-  TypeFunction: 33, Constant: 43, ConstantComposite: 44, SpecConstantTrue: 48, SpecConstantFalse: 49,
+  TypeFunction: 33, Constant: 43, ConstantComposite: 44, ConstantNull: 46, SpecConstantTrue: 48, SpecConstantFalse: 49,
   SpecConstant: 50, SpecConstantComposite: 51, SpecConstantOp: 52,
   Function: 54, FunctionEnd: 56, Variable: 59, Load: 61, Store: 62, AccessChain: 65,
   Decorate: 71, MemberDecorate: 72, CompositeConstruct: 80, CompositeExtract: 81,
-  SampledImage: 86, ImageSampleImplicitLod: 87, IAdd: 128,
+  SampledImage: 86, ImageSampleImplicitLod: 87, ConvertSToF: 111, ConvertUToF: 112, IAdd: 128, FSub: 131, FDiv: 136,
   Select: 169, IEqual: 170, INotEqual: 171, SLessThan: 177,
   Phi: 245, LoopMerge: 246, SelectionMerge: 247, Label: 248, Branch: 249, BranchConditional: 250, Switch: 251,
   Return: 253, TerminateInvocation: 4416,
 };
+
+// GLSL.std.450 extended instruction opcodes.
+export const GLSL = { Pow: 26, FClamp: 43, SmoothStep: 49, Normalize: 69 };
 
 // SPIR-V opcodes evaluated by OpSpecConstantOp.
 export const SpecOp = {
@@ -51,7 +54,7 @@ export const BuiltIn = { PointCoord: 16 };
 export const ExecModel = { Vertex: 0, Fragment: 4, GLCompute: 5 };
 
 // Encode a string as SPIR-V literal words (null-terminated, padded to 4 bytes).
-function encodeString(s) {
+export function encodeString(s) {
   const bytes = Buffer.from(s + "\0", "utf-8");
   const padded = Buffer.alloc(Math.ceil(bytes.length / 4) * 4);
   bytes.copy(padded);

@@ -36,12 +36,14 @@
 
 #include <spirv-tools/libspirv.h>
 #include <spirv-tools/optimizer.hpp>
+#include <spirv/unified1/GLSL.std.450.h>
 #include <spirv/unified1/spirv.hpp>
 
 #include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <vector>
 
@@ -205,8 +207,14 @@ Vector<uint8_t> run_pipeline(const Vector<uint8_t> &p_bytes) {
 
 bool requires_specialization_freeze(const Vector<uint8_t> &p_bytes) {
 	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), false, MALFORMED_SPIRV);
+	HashSet<uint32_t> spec_ids;
 	for (const Inst inst : SpirvView(p_bytes)) {
-		if (inst.op() == spv::OpSpecConstantComposite || (inst.op() == spv::OpSpecConstantOp && (inst[3] == spv::OpCompositeInsert || inst[3] == spv::OpVectorShuffle || inst[3] == spv::OpSelect))) {
+		if (inst.op() == spv::OpSpecConstant || inst.op() == spv::OpSpecConstantOp) {
+			spec_ids.insert(inst[2]);
+		}
+		if (inst.op() == spv::OpSpecConstantComposite ||
+				(inst.op() == spv::OpSpecConstantOp && (inst[3] == spv::OpCompositeInsert || inst[3] == spv::OpVectorShuffle || inst[3] == spv::OpSelect)) ||
+				(inst.op() == spv::OpTypeArray && spec_ids.has(inst[3]))) {
 			return true;
 		}
 	}
@@ -948,30 +956,715 @@ Vector<uint8_t> strip_memory_barrier(const Vector<uint8_t> &p_bytes) {
 
 Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 	ERR_FAIL_COND_V_MSG(!is_well_formed(p_bytes), p_bytes, MALFORMED_SPIRV);
+
+	struct VecType {
+		uint32_t elem_type = 0;
+		uint32_t count = 0;
+	};
+	struct IntType {
+		uint32_t width = 0;
+		bool is_signed = false;
+	};
+	struct ConstFloat {
+		uint32_t count = 0;
+		float v[4] = {};
+	};
+	struct ConstInt {
+		uint32_t count = 0;
+		uint32_t v[4] = {};
+	};
+	struct Replacement {
+		uint32_t inst_pos = 0;
+		uint32_t type_id = 0;
+		uint32_t result_id = 0;
+		uint32_t scalar_type_id = 0;
+		ConstFloat value;
+		uint32_t const_id = 0;
+	};
+
+	const SpirvView code(p_bytes);
 	HashMap<uint32_t, uint32_t> float_widths;
-	Vector<uint8_t> out = p_bytes; // Copied on the first write.
-	for (const Inst inst : SpirvView(p_bytes)) {
-		if (inst.op() == spv::OpTypeFloat) {
-			float_widths.insert(inst[1], inst[2]);
-			continue;
+	HashMap<uint32_t, VecType> f32_vec_types;
+	HashMap<uint32_t, IntType> int_types;
+	HashMap<uint32_t, VecType> i32_vec_types;
+	HashSet<uint32_t> glsl_ext_imports;
+	HashMap<uint32_t, ConstFloat> known;
+	HashMap<uint32_t, ConstInt> known_ints;
+	HashMap<uint32_t, bool> known_bools;
+	HashMap<uint64_t, uint32_t> existing_f32_consts;
+	Vector<Replacement> replacements;
+
+	auto f32_lanes = [&](uint32_t p_type_id, uint32_t *r_scalar_type = nullptr) -> uint32_t {
+		if (const uint32_t *width = float_widths.getptr(p_type_id)) {
+			if (*width == 32) {
+				if (r_scalar_type) {
+					*r_scalar_type = p_type_id;
+				}
+				return 1;
+			}
+			return 0;
 		}
-		if ((inst.op() != spv::OpConstant && inst.op() != spv::OpSpecConstant) || inst.count() < 4) {
-			continue;
+		if (const VecType *vt = f32_vec_types.getptr(p_type_id)) {
+			if (r_scalar_type) {
+				*r_scalar_type = vt->elem_type;
+			}
+			return vt->count;
 		}
-		const uint32_t *width = float_widths.getptr(inst[1]);
-		if (width && *width == 32) {
-			float value;
-			const uint32_t bits = inst[3];
-			memcpy(&value, &bits, 4);
-			if (!std::isfinite(value)) {
-				const float replacement = std::signbit(value) ? -FLT_MAX : FLT_MAX;
-				uint32_t replacement_bits;
-				memcpy(&replacement_bits, &replacement, 4);
-				write_word(out.ptrw(), inst.pos + 3, replacement_bits);
+		return 0;
+	};
+
+	auto i32_lanes = [&](uint32_t p_type_id) -> uint32_t {
+		if (const IntType *it = int_types.getptr(p_type_id)) {
+			return it->width == 32 ? 1 : 0;
+		}
+		if (const VecType *vt = i32_vec_types.getptr(p_type_id)) {
+			return vt->count;
+		}
+		return 0;
+	};
+
+	auto clamp_f32 = [](float p_val) -> float {
+		if (std::isnan(p_val)) {
+			return 0.0f;
+		}
+		if (!std::isfinite(p_val)) {
+			return std::signbit(p_val) ? -FLT_MAX : FLT_MAX;
+		}
+		return p_val;
+	};
+
+	auto safe_fdiv = [](float p_a, float p_b) -> float {
+		if (p_b == 0.0f) {
+			if (p_a == 0.0f || std::isnan(p_a)) {
+				return std::numeric_limits<float>::quiet_NaN();
+			}
+			return (std::signbit(p_a) ^ std::signbit(p_b)) ? -std::numeric_limits<float>::infinity() : std::numeric_limits<float>::infinity();
+		}
+		return p_a / p_b;
+	};
+
+	auto record_eval = [&](const Inst &p_inst, uint32_t p_scalar_type, const ConstFloat &p_val, bool p_force_replace = false) {
+		bool needs_replace = p_force_replace;
+		for (uint32_t i = 0; i < p_val.count; i++) {
+			if (!std::isfinite(p_val.v[i])) {
+				needs_replace = true;
+				break;
 			}
 		}
+		if (!needs_replace) {
+			known.insert(p_inst[2], p_val);
+			return;
+		}
+		ConstFloat clamped = p_val;
+		for (uint32_t i = 0; i < clamped.count; i++) {
+			clamped.v[i] = clamp_f32(clamped.v[i]);
+		}
+		replacements.push_back({ p_inst.pos, p_inst[1], p_inst[2], p_scalar_type, clamped, 0 });
+		known.insert(p_inst[2], clamped);
+	};
+
+	Vector<uint8_t> out = p_bytes; // Copied on the first write.
+	for (const Inst inst : code) {
+		switch (inst.op()) {
+			case spv::OpExtInstImport:
+				if (inst.count() >= 6 && memcmp(code.data + (inst.pos + 2) * 4, "GLSL.std.450", 13) == 0) {
+					glsl_ext_imports.insert(inst[1]);
+				}
+				break;
+			case spv::OpTypeFloat:
+				float_widths.insert(inst[1], inst[2]);
+				break;
+			case spv::OpTypeVector: {
+				const uint32_t *width = float_widths.getptr(inst[2]);
+				if (width && *width == 32 && inst[3] >= 2 && inst[3] <= 4) {
+					f32_vec_types.insert(inst[1], { inst[2], inst[3] });
+				} else {
+					const IntType *it = int_types.getptr(inst[2]);
+					if (it && it->width == 32 && inst[3] >= 2 && inst[3] <= 4) {
+						i32_vec_types.insert(inst[1], { inst[2], inst[3] });
+					}
+				}
+			} break;
+			case spv::OpTypeInt:
+				int_types.insert(inst[1], { inst[2], inst[3] != 0 });
+				break;
+			case spv::OpConstantTrue:
+				known_bools.insert(inst[2], true);
+				break;
+			case spv::OpConstantFalse:
+				known_bools.insert(inst[2], false);
+				break;
+			case spv::OpConstant:
+			case spv::OpSpecConstant: {
+				if (inst.count() < 4) {
+					break;
+				}
+				const uint32_t *width = float_widths.getptr(inst[1]);
+				if (width && *width == 32) {
+					float value;
+					uint32_t bits = inst[3];
+					memcpy(&value, &bits, 4);
+					if (!std::isfinite(value)) {
+						value = std::signbit(value) ? -FLT_MAX : FLT_MAX;
+						memcpy(&bits, &value, 4);
+						write_word(out.ptrw(), inst.pos + 3, bits);
+					}
+					if (inst.op() == spv::OpConstant) {
+						known.insert(inst[2], { 1, { value } });
+						existing_f32_consts.insert((uint64_t(inst[1]) << 32) | bits, inst[2]);
+					}
+				} else if (inst.op() == spv::OpConstant) {
+					if (i32_lanes(inst[1]) == 1) {
+						known_ints.insert(inst[2], { 1, { inst[3] } });
+					}
+				}
+			} break;
+			case spv::OpConstantNull: {
+				if (const uint32_t lanes = f32_lanes(inst[1])) {
+					known.insert(inst[2], { lanes, { 0.0f, 0.0f, 0.0f, 0.0f } });
+				} else if (const uint32_t ilanes = i32_lanes(inst[1])) {
+					known_ints.insert(inst[2], { ilanes, { 0, 0, 0, 0 } });
+				}
+			} break;
+			case spv::OpConstantComposite: {
+				if (const uint32_t lanes = f32_lanes(inst[1]); lanes >= 2 && inst.count() == 3 + lanes) {
+					ConstFloat cf{ lanes, {} };
+					bool all_known = true;
+					for (uint32_t i = 0; i < lanes; i++) {
+						const ConstFloat *elem = known.getptr(inst[3 + i]);
+						if (!elem || elem->count != 1) {
+							all_known = false;
+							break;
+						}
+						cf.v[i] = elem->v[0];
+					}
+					if (all_known) {
+						known.insert(inst[2], cf);
+					}
+				} else if (const uint32_t ilanes = i32_lanes(inst[1]); ilanes >= 2 && inst.count() == 3 + ilanes) {
+					ConstInt ci{ ilanes, {} };
+					bool all_known = true;
+					for (uint32_t i = 0; i < ilanes; i++) {
+						const ConstInt *elem = known_ints.getptr(inst[3 + i]);
+						if (!elem || elem->count != 1) {
+							all_known = false;
+							break;
+						}
+						ci.v[i] = elem->v[0];
+					}
+					if (all_known) {
+						known_ints.insert(inst[2], ci);
+					}
+				}
+			} break;
+			case spv::OpCopyObject: {
+				if (const ConstFloat *src = known.getptr(inst[3])) {
+					known.insert(inst[2], *src);
+				} else if (const ConstInt *iv = known_ints.getptr(inst[3])) {
+					known_ints.insert(inst[2], *iv);
+				}
+			} break;
+			case spv::OpCompositeConstruct: {
+				if (const uint32_t lanes = f32_lanes(inst[1]); lanes >= 2) {
+					ConstFloat cf{ lanes, {} };
+					uint32_t cursor = 0;
+					bool all_known = true;
+					for (uint32_t i = 3; i < inst.count(); i++) {
+						const ConstFloat *src = known.getptr(inst[i]);
+						if (!src || cursor + src->count > lanes) {
+							all_known = false;
+							break;
+						}
+						for (uint32_t j = 0; j < src->count; j++) {
+							cf.v[cursor++] = src->v[j];
+						}
+					}
+					if (all_known && cursor == lanes) {
+						known.insert(inst[2], cf);
+					}
+				} else if (const uint32_t ilanes = i32_lanes(inst[1]); ilanes >= 2) {
+					ConstInt ci{ ilanes, {} };
+					uint32_t cursor = 0;
+					bool all_known = true;
+					for (uint32_t i = 3; i < inst.count(); i++) {
+						const ConstInt *src = known_ints.getptr(inst[i]);
+						if (!src || cursor + src->count > ilanes) {
+							all_known = false;
+							break;
+						}
+						for (uint32_t j = 0; j < src->count; j++) {
+							ci.v[cursor++] = src->v[j];
+						}
+					}
+					if (all_known && cursor == ilanes) {
+						known_ints.insert(inst[2], ci);
+					}
+				}
+			} break;
+			case spv::OpCompositeExtract: {
+				if (inst.count() == 5) {
+					const uint32_t idx = inst[4];
+					if (const ConstFloat *src = known.getptr(inst[3]); src && idx < src->count) {
+						known.insert(inst[2], { 1, { src->v[idx] } });
+					} else if (const ConstInt *isrc = known_ints.getptr(inst[3]); isrc && idx < isrc->count) {
+						known_ints.insert(inst[2], { 1, { isrc->v[idx] } });
+					}
+				}
+			} break;
+			case spv::OpCompositeInsert: {
+				if (inst.count() == 6) {
+					const uint32_t idx = inst[5];
+					const ConstFloat *obj = known.getptr(inst[3]);
+					const ConstFloat *comp = known.getptr(inst[4]);
+					if (obj && obj->count == 1 && comp && idx < comp->count) {
+						ConstFloat cf = *comp;
+						cf.v[idx] = obj->v[0];
+						known.insert(inst[2], cf);
+					} else {
+						const ConstInt *iobj = known_ints.getptr(inst[3]);
+						const ConstInt *icomp = known_ints.getptr(inst[4]);
+						if (iobj && iobj->count == 1 && icomp && idx < icomp->count) {
+							ConstInt ci = *icomp;
+							ci.v[idx] = iobj->v[0];
+							known_ints.insert(inst[2], ci);
+						}
+					}
+				}
+			} break;
+			case spv::OpVectorShuffle: {
+				if (const uint32_t lanes = f32_lanes(inst[1]); lanes >= 2 && inst.count() == 5 + lanes) {
+					const ConstFloat *v1 = known.getptr(inst[3]);
+					const ConstFloat *v2 = known.getptr(inst[4]);
+					if (v1 && v2) {
+						ConstFloat cf{ lanes, {} };
+						bool ok = true;
+						for (uint32_t i = 0; i < lanes; i++) {
+							const uint32_t idx = inst[5 + i];
+							if (idx < v1->count) {
+								cf.v[i] = v1->v[idx];
+							} else if (idx < v1->count + v2->count) {
+								cf.v[i] = v2->v[idx - v1->count];
+							} else {
+								ok = false;
+								break;
+							}
+						}
+						if (ok) {
+							known.insert(inst[2], cf);
+						}
+					}
+				} else if (const uint32_t ilanes = i32_lanes(inst[1]); ilanes >= 2 && inst.count() == 5 + ilanes) {
+					const ConstInt *v1 = known_ints.getptr(inst[3]);
+					const ConstInt *v2 = known_ints.getptr(inst[4]);
+					if (v1 && v2) {
+						ConstInt ci{ ilanes, {} };
+						bool ok = true;
+						for (uint32_t i = 0; i < ilanes; i++) {
+							const uint32_t idx = inst[5 + i];
+							if (idx < v1->count) {
+								ci.v[i] = v1->v[idx];
+							} else if (idx < v1->count + v2->count) {
+								ci.v[i] = v2->v[idx - v1->count];
+							} else {
+								ok = false;
+								break;
+							}
+						}
+						if (ok) {
+							known_ints.insert(inst[2], ci);
+						}
+					}
+				}
+			} break;
+			case spv::OpSelect: {
+				if (const bool *cond = known_bools.getptr(inst[3])) {
+					const uint32_t chosen = *cond ? inst[4] : inst[5];
+					if (const ConstFloat *picked = known.getptr(chosen)) {
+						known.insert(inst[2], *picked);
+					} else if (const ConstInt *ipicked = known_ints.getptr(chosen)) {
+						known_ints.insert(inst[2], *ipicked);
+					}
+				}
+			} break;
+			case spv::OpConvertSToF:
+			case spv::OpConvertUToF: {
+				const uint32_t lanes = f32_lanes(inst[1]);
+				const ConstInt *iv = known_ints.getptr(inst[3]);
+				if (lanes && iv && iv->count == lanes) {
+					ConstFloat cf{ lanes, {} };
+					for (uint32_t i = 0; i < lanes; i++) {
+						cf.v[i] = inst.op() == spv::OpConvertSToF ? float(int32_t(iv->v[i])) : float(iv->v[i]);
+					}
+					known.insert(inst[2], cf);
+				}
+			} break;
+			case spv::OpFNegate: {
+				uint32_t scalar_type = 0;
+				const uint32_t lanes = f32_lanes(inst[1], &scalar_type);
+				const ConstFloat *a = known.getptr(inst[3]);
+				if (lanes && a && a->count == lanes) {
+					ConstFloat res{ lanes, {} };
+					for (uint32_t i = 0; i < lanes; i++) {
+						res.v[i] = -a->v[i];
+					}
+					record_eval(inst, scalar_type, res);
+				}
+			} break;
+			case spv::OpFAdd:
+			case spv::OpFSub:
+			case spv::OpFMul:
+			case spv::OpFDiv:
+			case spv::OpFRem:
+			case spv::OpFMod: {
+				uint32_t scalar_type = 0;
+				const uint32_t lanes = f32_lanes(inst[1], &scalar_type);
+				const ConstFloat *a = known.getptr(inst[3]);
+				const ConstFloat *b = known.getptr(inst[4]);
+				if (lanes && a && b && a->count == lanes && b->count == lanes) {
+					ConstFloat res{ lanes, {} };
+					for (uint32_t i = 0; i < lanes; i++) {
+						switch (inst.op()) {
+							case spv::OpFAdd:
+								res.v[i] = a->v[i] + b->v[i];
+								break;
+							case spv::OpFSub:
+								res.v[i] = a->v[i] - b->v[i];
+								break;
+							case spv::OpFMul:
+								res.v[i] = a->v[i] * b->v[i];
+								break;
+							case spv::OpFDiv:
+								res.v[i] = safe_fdiv(a->v[i], b->v[i]);
+								break;
+							case spv::OpFRem:
+								res.v[i] = b->v[i] == 0.0f ? std::numeric_limits<float>::quiet_NaN() : std::fmod(a->v[i], b->v[i]);
+								break;
+							case spv::OpFMod:
+								res.v[i] = b->v[i] == 0.0f ? std::numeric_limits<float>::quiet_NaN() : (a->v[i] - b->v[i] * std::floor(a->v[i] / b->v[i]));
+								break;
+							default:
+								break;
+						}
+					}
+					record_eval(inst, scalar_type, res);
+				}
+			} break;
+			case spv::OpVectorTimesScalar: {
+				uint32_t scalar_type = 0;
+				const uint32_t lanes = f32_lanes(inst[1], &scalar_type);
+				const ConstFloat *vec = known.getptr(inst[3]);
+				const ConstFloat *s = known.getptr(inst[4]);
+				if (lanes >= 2 && vec && s && vec->count == lanes && s->count == 1) {
+					ConstFloat res{ lanes, {} };
+					for (uint32_t i = 0; i < lanes; i++) {
+						res.v[i] = vec->v[i] * s->v[0];
+					}
+					record_eval(inst, scalar_type, res);
+				}
+			} break;
+			case spv::OpDot: {
+				uint32_t scalar_type = 0;
+				const uint32_t lanes = f32_lanes(inst[1], &scalar_type);
+				const ConstFloat *a = known.getptr(inst[3]);
+				const ConstFloat *b = known.getptr(inst[4]);
+				if (lanes == 1 && a && b && a->count == b->count && a->count >= 2) {
+					float sum = 0.0f;
+					for (uint32_t i = 0; i < a->count; i++) {
+						sum += a->v[i] * b->v[i];
+					}
+					record_eval(inst, scalar_type, { 1, { sum } });
+				}
+			} break;
+			case spv::OpExtInst: {
+				if (inst.count() < 6 || !glsl_ext_imports.has(inst[3])) {
+					break;
+				}
+				uint32_t scalar_type = 0;
+				const uint32_t lanes = f32_lanes(inst[1], &scalar_type);
+				if (!lanes) {
+					break;
+				}
+				const uint32_t ext_op = inst[4];
+				const ConstFloat *a = known.getptr(inst[5]);
+				if (!a) {
+					break;
+				}
+				if (ext_op == GLSLstd450Length && inst.count() == 6 && lanes == 1) {
+					float sum = 0.0f;
+					for (uint32_t i = 0; i < a->count; i++) {
+						sum += a->v[i] * a->v[i];
+					}
+					record_eval(inst, scalar_type, { 1, { std::sqrt(sum) } });
+					break;
+				}
+				if (ext_op == GLSLstd450Normalize && inst.count() == 6 && a->count == lanes) {
+					float len_sq = 0.0f;
+					for (uint32_t i = 0; i < lanes; i++) {
+						len_sq += a->v[i] * a->v[i];
+					}
+					ConstFloat res{ lanes, {} };
+					if (len_sq <= 0.0f || !std::isfinite(len_sq)) {
+						record_eval(inst, scalar_type, res, true);
+					} else {
+						const float inv = safe_fdiv(1.0f, std::sqrt(len_sq));
+						for (uint32_t i = 0; i < lanes; i++) {
+							res.v[i] = a->v[i] * inv;
+						}
+						record_eval(inst, scalar_type, res);
+					}
+					break;
+				}
+				if (inst.count() == 6 && a->count == lanes) {
+					ConstFloat res{ lanes, {} };
+					bool handled = true;
+					for (uint32_t i = 0; i < lanes; i++) {
+						const float x = a->v[i];
+						switch (ext_op) {
+							case GLSLstd450FAbs:
+								res.v[i] = std::fabs(x);
+								break;
+							case GLSLstd450FSign:
+								res.v[i] = x > 0.0f ? 1.0f : (x < 0.0f ? -1.0f : 0.0f);
+								break;
+							case GLSLstd450Floor:
+								res.v[i] = std::floor(x);
+								break;
+							case GLSLstd450Ceil:
+								res.v[i] = std::ceil(x);
+								break;
+							case GLSLstd450Trunc:
+								res.v[i] = std::trunc(x);
+								break;
+							case GLSLstd450Fract:
+								res.v[i] = x - std::floor(x);
+								break;
+							case GLSLstd450Radians:
+								res.v[i] = x * 0.017453292519943295f;
+								break;
+							case GLSLstd450Degrees:
+								res.v[i] = x * 57.29577951308232f;
+								break;
+							case GLSLstd450Sin:
+								res.v[i] = std::sin(x);
+								break;
+							case GLSLstd450Cos:
+								res.v[i] = std::cos(x);
+								break;
+							case GLSLstd450Tan:
+								res.v[i] = std::tan(x);
+								break;
+							case GLSLstd450Asin:
+								res.v[i] = std::asin(x);
+								break;
+							case GLSLstd450Acos:
+								res.v[i] = std::acos(x);
+								break;
+							case GLSLstd450Atan:
+								res.v[i] = std::atan(x);
+								break;
+							case GLSLstd450Sinh:
+								res.v[i] = std::sinh(x);
+								break;
+							case GLSLstd450Cosh:
+								res.v[i] = std::cosh(x);
+								break;
+							case GLSLstd450Tanh:
+								res.v[i] = std::tanh(x);
+								break;
+							case GLSLstd450Asinh:
+								res.v[i] = std::asinh(x);
+								break;
+							case GLSLstd450Acosh:
+								res.v[i] = std::acosh(x);
+								break;
+							case GLSLstd450Atanh:
+								res.v[i] = std::atanh(x);
+								break;
+							case GLSLstd450Exp:
+								res.v[i] = std::exp(x);
+								break;
+							case GLSLstd450Exp2:
+								res.v[i] = std::exp2(x);
+								break;
+							case GLSLstd450Log:
+								res.v[i] = x <= 0.0f ? (x == 0.0f ? -std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN()) : std::log(x);
+								break;
+							case GLSLstd450Log2:
+								res.v[i] = x <= 0.0f ? (x == 0.0f ? -std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN()) : std::log2(x);
+								break;
+							case GLSLstd450Sqrt:
+								res.v[i] = x < 0.0f ? std::numeric_limits<float>::quiet_NaN() : std::sqrt(x);
+								break;
+							case GLSLstd450InverseSqrt:
+								res.v[i] = x <= 0.0f ? (x == 0.0f ? std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN()) : safe_fdiv(1.0f, std::sqrt(x));
+								break;
+							default:
+								handled = false;
+								break;
+						}
+						if (!handled) {
+							break;
+						}
+					}
+					if (handled) {
+						record_eval(inst, scalar_type, res);
+					}
+				} else if (inst.count() == 7 && a->count == lanes) {
+					const ConstFloat *b = known.getptr(inst[6]);
+					if (b && b->count == lanes) {
+						ConstFloat res{ lanes, {} };
+						bool handled = true;
+						bool force_replace = false;
+						for (uint32_t i = 0; i < lanes; i++) {
+							const float x = a->v[i];
+							const float y = b->v[i];
+							switch (ext_op) {
+								case GLSLstd450Pow:
+									if (x < 0.0f || (x == 0.0f && y <= 0.0f)) {
+										force_replace = true;
+										res.v[i] = (x == 0.0f && y < 0.0f) ? FLT_MAX : 0.0f;
+									} else {
+										res.v[i] = std::pow(x, y);
+									}
+									break;
+								case GLSLstd450FMin:
+								case GLSLstd450NMin:
+									res.v[i] = x < y ? x : y;
+									break;
+								case GLSLstd450FMax:
+								case GLSLstd450NMax:
+									res.v[i] = x > y ? x : y;
+									break;
+								case GLSLstd450Step:
+									res.v[i] = y < x ? 0.0f : 1.0f;
+									break;
+								case GLSLstd450Atan2:
+									res.v[i] = std::atan2(x, y);
+									break;
+								default:
+									handled = false;
+									break;
+							}
+							if (!handled) {
+								break;
+							}
+						}
+						if (handled) {
+							record_eval(inst, scalar_type, res, force_replace);
+						}
+					}
+				} else if (inst.count() == 8 && a->count == lanes) {
+					const ConstFloat *b = known.getptr(inst[6]);
+					const ConstFloat *c = known.getptr(inst[7]);
+					if (b && c && b->count == lanes && c->count == lanes) {
+						ConstFloat res{ lanes, {} };
+						bool handled = true;
+						bool force_replace = false;
+						for (uint32_t i = 0; i < lanes; i++) {
+							const float x = a->v[i];
+							const float y = b->v[i];
+							const float z = c->v[i];
+							switch (ext_op) {
+								case GLSLstd450FClamp:
+								case GLSLstd450NClamp:
+									if (y > z) {
+										force_replace = true;
+										res.v[i] = y;
+									} else {
+										res.v[i] = x < y ? y : (x > z ? z : x);
+									}
+									break;
+								case GLSLstd450FMix:
+									res.v[i] = x * (1.0f - z) + y * z;
+									break;
+								case GLSLstd450Fma:
+									res.v[i] = x * y + z;
+									break;
+								case GLSLstd450SmoothStep:
+									if (x >= y) {
+										force_replace = true;
+										res.v[i] = 0.0f;
+									} else {
+										float t = safe_fdiv(z - x, y - x);
+										t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+										res.v[i] = t * t * (3.0f - 2.0f * t);
+									}
+									break;
+								default:
+									handled = false;
+									break;
+							}
+							if (!handled) {
+								break;
+							}
+						}
+						if (handled) {
+							record_eval(inst, scalar_type, res, force_replace);
+						}
+					}
+				}
+			} break;
+			default:
+				break;
+		}
 	}
-	return out;
+
+	if (replacements.is_empty()) {
+		return out;
+	}
+
+	uint32_t next_id = read_word(out.ptr(), 3);
+	Vector<uint8_t> new_consts;
+	auto get_or_create_f32_const = [&](uint32_t p_f32_type, float p_val) -> uint32_t {
+		uint32_t bits;
+		memcpy(&bits, &p_val, 4);
+		const uint64_t key = (uint64_t(p_f32_type) << 32) | bits;
+		if (const uint32_t *existing = existing_f32_consts.getptr(key)) {
+			return *existing;
+		}
+		const uint32_t id = next_id++;
+		push_inst(new_consts, spv::OpConstant, { p_f32_type, id, bits });
+		existing_f32_consts.insert(key, id);
+		return id;
+	};
+
+	for (Replacement &rep : replacements) {
+		if (rep.value.count == 1) {
+			rep.const_id = get_or_create_f32_const(rep.scalar_type_id, rep.value.v[0]);
+		} else {
+			uint32_t elems[4] = {};
+			for (uint32_t i = 0; i < rep.value.count; i++) {
+				elems[i] = get_or_create_f32_const(rep.scalar_type_id, rep.value.v[i]);
+			}
+			const uint32_t comp_id = next_id++;
+			push_word(new_consts, (uint32_t(3 + rep.value.count) << 16) | spv::OpConstantComposite);
+			push_word(new_consts, rep.type_id);
+			push_word(new_consts, comp_id);
+			for (uint32_t i = 0; i < rep.value.count; i++) {
+				push_word(new_consts, elems[i]);
+			}
+			rep.const_id = comp_id;
+		}
+	}
+
+	Vector<uint8_t> rebuilt;
+	append_bytes(rebuilt, out.ptr(), 0, 20);
+	bool inserted_consts = false;
+	uint32_t rep_idx = 0;
+	for (const Inst inst : SpirvView(out)) {
+		if (!inserted_consts && inst.op() == spv::OpFunction) {
+			inserted_consts = true;
+			append_bytes(rebuilt, new_consts.ptr(), 0, new_consts.size());
+		}
+		if (rep_idx < replacements.size() && inst.pos == replacements[rep_idx].inst_pos) {
+			const Replacement &rep = replacements[rep_idx++];
+			push_inst(rebuilt, spv::OpCopyObject, { rep.type_id, rep.result_id, rep.const_id });
+		} else {
+			append_inst(rebuilt, inst);
+		}
+	}
+	write_word(rebuilt.ptrw(), 3, next_id);
+	return rebuilt;
 }
 
 Vector<uint8_t> normalize_storage_buffer_access(const Vector<uint8_t> &p_bytes) {
