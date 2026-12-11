@@ -969,6 +969,10 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 		uint32_t count = 0;
 		float v[4] = {};
 	};
+	struct ConstInt {
+		uint32_t count = 0;
+		uint32_t v[4] = {};
+	};
 	struct Replacement {
 		uint32_t inst_pos = 0;
 		uint32_t type_id = 0;
@@ -982,9 +986,10 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 	HashMap<uint32_t, uint32_t> float_widths;
 	HashMap<uint32_t, VecType> f32_vec_types;
 	HashMap<uint32_t, IntType> int_types;
+	HashMap<uint32_t, VecType> i32_vec_types;
 	HashSet<uint32_t> glsl_ext_imports;
 	HashMap<uint32_t, ConstFloat> known;
-	HashMap<uint32_t, uint32_t> known_ints;
+	HashMap<uint32_t, ConstInt> known_ints;
 	HashMap<uint32_t, bool> known_bools;
 	HashMap<uint64_t, uint32_t> existing_f32_consts;
 	Vector<Replacement> replacements;
@@ -1003,6 +1008,16 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 			if (r_scalar_type) {
 				*r_scalar_type = vt->elem_type;
 			}
+			return vt->count;
+		}
+		return 0;
+	};
+
+	auto i32_lanes = [&](uint32_t p_type_id) -> uint32_t {
+		if (const IntType *it = int_types.getptr(p_type_id)) {
+			return it->width == 32 ? 1 : 0;
+		}
+		if (const VecType *vt = i32_vec_types.getptr(p_type_id)) {
 			return vt->count;
 		}
 		return 0;
@@ -1063,6 +1078,11 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 				const uint32_t *width = float_widths.getptr(inst[2]);
 				if (width && *width == 32 && inst[3] >= 2 && inst[3] <= 4) {
 					f32_vec_types.insert(inst[1], { inst[2], inst[3] });
+				} else {
+					const IntType *it = int_types.getptr(inst[2]);
+					if (it && it->width == 32 && inst[3] >= 2 && inst[3] <= 4) {
+						i32_vec_types.insert(inst[1], { inst[2], inst[3] });
+					}
 				}
 			} break;
 			case spv::OpTypeInt:
@@ -1094,24 +1114,20 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 						existing_f32_consts.insert((uint64_t(inst[1]) << 32) | bits, inst[2]);
 					}
 				} else if (inst.op() == spv::OpConstant) {
-					const IntType *it = int_types.getptr(inst[1]);
-					if (it && it->width == 32) {
-						known_ints.insert(inst[2], inst[3]);
+					if (i32_lanes(inst[1]) == 1) {
+						known_ints.insert(inst[2], { 1, { inst[3] } });
 					}
 				}
 			} break;
 			case spv::OpConstantNull: {
 				if (const uint32_t lanes = f32_lanes(inst[1])) {
 					known.insert(inst[2], { lanes, { 0.0f, 0.0f, 0.0f, 0.0f } });
-				} else if (const IntType *it = int_types.getptr(inst[1])) {
-					if (it->width == 32) {
-						known_ints.insert(inst[2], 0);
-					}
+				} else if (const uint32_t ilanes = i32_lanes(inst[1])) {
+					known_ints.insert(inst[2], { ilanes, { 0, 0, 0, 0 } });
 				}
 			} break;
 			case spv::OpConstantComposite: {
-				const uint32_t lanes = f32_lanes(inst[1]);
-				if (lanes >= 2 && inst.count() == 3 + lanes) {
+				if (const uint32_t lanes = f32_lanes(inst[1]); lanes >= 2 && inst.count() == 3 + lanes) {
 					ConstFloat cf{ lanes, {} };
 					bool all_known = true;
 					for (uint32_t i = 0; i < lanes; i++) {
@@ -1125,18 +1141,31 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 					if (all_known) {
 						known.insert(inst[2], cf);
 					}
+				} else if (const uint32_t ilanes = i32_lanes(inst[1]); ilanes >= 2 && inst.count() == 3 + ilanes) {
+					ConstInt ci{ ilanes, {} };
+					bool all_known = true;
+					for (uint32_t i = 0; i < ilanes; i++) {
+						const ConstInt *elem = known_ints.getptr(inst[3 + i]);
+						if (!elem || elem->count != 1) {
+							all_known = false;
+							break;
+						}
+						ci.v[i] = elem->v[0];
+					}
+					if (all_known) {
+						known_ints.insert(inst[2], ci);
+					}
 				}
 			} break;
 			case spv::OpCopyObject: {
 				if (const ConstFloat *src = known.getptr(inst[3])) {
 					known.insert(inst[2], *src);
-				} else if (const uint32_t *iv = known_ints.getptr(inst[3])) {
+				} else if (const ConstInt *iv = known_ints.getptr(inst[3])) {
 					known_ints.insert(inst[2], *iv);
 				}
 			} break;
 			case spv::OpCompositeConstruct: {
-				const uint32_t lanes = f32_lanes(inst[1]);
-				if (lanes >= 2) {
+				if (const uint32_t lanes = f32_lanes(inst[1]); lanes >= 2) {
 					ConstFloat cf{ lanes, {} };
 					uint32_t cursor = 0;
 					bool all_known = true;
@@ -1153,66 +1182,120 @@ Vector<uint8_t> fix_nonfinite_literals(const Vector<uint8_t> &p_bytes) {
 					if (all_known && cursor == lanes) {
 						known.insert(inst[2], cf);
 					}
+				} else if (const uint32_t ilanes = i32_lanes(inst[1]); ilanes >= 2) {
+					ConstInt ci{ ilanes, {} };
+					uint32_t cursor = 0;
+					bool all_known = true;
+					for (uint32_t i = 3; i < inst.count(); i++) {
+						const ConstInt *src = known_ints.getptr(inst[i]);
+						if (!src || cursor + src->count > ilanes) {
+							all_known = false;
+							break;
+						}
+						for (uint32_t j = 0; j < src->count; j++) {
+							ci.v[cursor++] = src->v[j];
+						}
+					}
+					if (all_known && cursor == ilanes) {
+						known_ints.insert(inst[2], ci);
+					}
 				}
 			} break;
 			case spv::OpCompositeExtract: {
 				if (inst.count() == 5) {
-					const ConstFloat *src = known.getptr(inst[3]);
 					const uint32_t idx = inst[4];
-					if (src && idx < src->count) {
+					if (const ConstFloat *src = known.getptr(inst[3]); src && idx < src->count) {
 						known.insert(inst[2], { 1, { src->v[idx] } });
+					} else if (const ConstInt *isrc = known_ints.getptr(inst[3]); isrc && idx < isrc->count) {
+						known_ints.insert(inst[2], { 1, { isrc->v[idx] } });
 					}
 				}
 			} break;
 			case spv::OpCompositeInsert: {
 				if (inst.count() == 6) {
+					const uint32_t idx = inst[5];
 					const ConstFloat *obj = known.getptr(inst[3]);
 					const ConstFloat *comp = known.getptr(inst[4]);
-					const uint32_t idx = inst[5];
 					if (obj && obj->count == 1 && comp && idx < comp->count) {
 						ConstFloat cf = *comp;
 						cf.v[idx] = obj->v[0];
 						known.insert(inst[2], cf);
+					} else {
+						const ConstInt *iobj = known_ints.getptr(inst[3]);
+						const ConstInt *icomp = known_ints.getptr(inst[4]);
+						if (iobj && iobj->count == 1 && icomp && idx < icomp->count) {
+							ConstInt ci = *icomp;
+							ci.v[idx] = iobj->v[0];
+							known_ints.insert(inst[2], ci);
+						}
 					}
 				}
 			} break;
 			case spv::OpVectorShuffle: {
-				const uint32_t lanes = f32_lanes(inst[1]);
-				const ConstFloat *v1 = known.getptr(inst[3]);
-				const ConstFloat *v2 = known.getptr(inst[4]);
-				if (lanes >= 2 && v1 && v2 && inst.count() == 5 + lanes) {
-					ConstFloat cf{ lanes, {} };
-					bool ok = true;
-					for (uint32_t i = 0; i < lanes; i++) {
-						const uint32_t idx = inst[5 + i];
-						if (idx < v1->count) {
-							cf.v[i] = v1->v[idx];
-						} else if (idx < v1->count + v2->count) {
-							cf.v[i] = v2->v[idx - v1->count];
-						} else {
-							ok = false;
-							break;
+				if (const uint32_t lanes = f32_lanes(inst[1]); lanes >= 2 && inst.count() == 5 + lanes) {
+					const ConstFloat *v1 = known.getptr(inst[3]);
+					const ConstFloat *v2 = known.getptr(inst[4]);
+					if (v1 && v2) {
+						ConstFloat cf{ lanes, {} };
+						bool ok = true;
+						for (uint32_t i = 0; i < lanes; i++) {
+							const uint32_t idx = inst[5 + i];
+							if (idx < v1->count) {
+								cf.v[i] = v1->v[idx];
+							} else if (idx < v1->count + v2->count) {
+								cf.v[i] = v2->v[idx - v1->count];
+							} else {
+								ok = false;
+								break;
+							}
+						}
+						if (ok) {
+							known.insert(inst[2], cf);
 						}
 					}
-					if (ok) {
-						known.insert(inst[2], cf);
+				} else if (const uint32_t ilanes = i32_lanes(inst[1]); ilanes >= 2 && inst.count() == 5 + ilanes) {
+					const ConstInt *v1 = known_ints.getptr(inst[3]);
+					const ConstInt *v2 = known_ints.getptr(inst[4]);
+					if (v1 && v2) {
+						ConstInt ci{ ilanes, {} };
+						bool ok = true;
+						for (uint32_t i = 0; i < ilanes; i++) {
+							const uint32_t idx = inst[5 + i];
+							if (idx < v1->count) {
+								ci.v[i] = v1->v[idx];
+							} else if (idx < v1->count + v2->count) {
+								ci.v[i] = v2->v[idx - v1->count];
+							} else {
+								ok = false;
+								break;
+							}
+						}
+						if (ok) {
+							known_ints.insert(inst[2], ci);
+						}
 					}
 				}
 			} break;
 			case spv::OpSelect: {
 				if (const bool *cond = known_bools.getptr(inst[3])) {
-					if (const ConstFloat *picked = known.getptr(*cond ? inst[4] : inst[5])) {
+					const uint32_t chosen = *cond ? inst[4] : inst[5];
+					if (const ConstFloat *picked = known.getptr(chosen)) {
 						known.insert(inst[2], *picked);
+					} else if (const ConstInt *ipicked = known_ints.getptr(chosen)) {
+						known_ints.insert(inst[2], *ipicked);
 					}
 				}
 			} break;
 			case spv::OpConvertSToF:
 			case spv::OpConvertUToF: {
-				if (f32_lanes(inst[1]) == 1) {
-					if (const uint32_t *iv = known_ints.getptr(inst[3])) {
-						const float val = inst.op() == spv::OpConvertSToF ? float(int32_t(*iv)) : float(*iv);
-						known.insert(inst[2], { 1, { val } });
+				const uint32_t lanes = f32_lanes(inst[1]);
+				const ConstInt *iv = known_ints.getptr(inst[3]);
+				if (lanes && iv && iv->count == lanes) {
+					ConstFloat cf{ lanes, {} };
+					for (uint32_t i = 0; i < lanes; i++) {
+						cf.v[i] = inst.op() == spv::OpConvertSToF ? float(int32_t(iv->v[i])) : float(iv->v[i]);
 					}
+					known.insert(inst[2], cf);
 				}
 			} break;
 			case spv::OpFNegate: {

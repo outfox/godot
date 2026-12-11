@@ -160,7 +160,9 @@ void main() {
 	vec2 uv = uv_interp;
 
 #ifdef MODE_GEN_BLUR_SIZE
+#ifndef RENDER_DRIVER_WEBGPU
 	uv += pixel_size * 0.5;
+#endif
 	float center_depth = get_depth_at_pos(uv);
 	weight = get_blur_size(center_depth);
 #endif

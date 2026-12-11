@@ -15,11 +15,13 @@ import {
   encodeInst,
   buildSpirv,
   Op,
+  GLSL,
   SpecOp,
   Deco,
   SC,
   BuiltIn,
   ExecModel,
+  encodeString,
   encodeEntryPoint,
   buildMinimalVertexShader,
   buildFragmentWithTerminateInvocation,
@@ -471,6 +473,126 @@ console.log("\n=== Test 10: fix_nonfinite_literals ===");
   const wgsl = constructedWgsl(spv, "shader with vector constant float divide by zero");
   assert(wgsl.includes("340282346638528859811704183484516925440.0f") && wgsl.includes("-340282346638528859811704183484516925440.0f"),
     "vector constant divide by zero clamps non-finite lanes");
+}
+
+{
+  // 10d. Vector integer constants cast to float (OpConvertSToF / OpConvertUToF) and used as a zero divisor.
+  for (const [label, signed, convertOp, useNull] of [
+    ["ivec2 ConvertSToF composite", 1, Op.ConvertSToF, false],
+    ["uvec2 ConvertUToF null", 0, Op.ConvertUToF, true],
+  ]) {
+    // IDs: 1=void, 2=fn, 3=float, 4=vec2f, 5=int/uint, 6=vec2i, 7=main, 8=label, 9=Output ptr, 10=Output var,
+    //      11=1.0, 12=-1.0, 13=vec2f(1,-1), 14=int 0, 15=vec2i(0,0), 16=cast vec2f, 17=div.
+    const spv = buildSpirv(18, [
+      ...encodeInst(Op.Capability, 1),
+      ...encodeInst(Op.MemoryModel, 0, 1),
+      ...encodeEntryPoint(ExecModel.Fragment, 7, "main", 10),
+      ...encodeInst(Op.ExecutionMode, 7, 7),
+      ...encodeInst(Op.Decorate, 10, Deco.Location, 0),
+      ...encodeInst(Op.TypeVoid, 1),
+      ...encodeInst(Op.TypeFunction, 2, 1),
+      ...encodeInst(Op.TypeFloat, 3, 32),
+      ...encodeInst(Op.TypeVector, 4, 3, 2),
+      ...encodeInst(Op.TypeInt, 5, 32, signed),
+      ...encodeInst(Op.TypeVector, 6, 5, 2),
+      ...encodeInst(Op.TypePointer, 9, SC.Output, 4),
+      ...encodeInst(Op.Variable, 9, 10, SC.Output),
+      ...encodeInst(Op.Constant, 3, 11, 0x3F800000), // 1.0f
+      ...encodeInst(Op.Constant, 3, 12, 0xBF800000), // -1.0f
+      ...encodeInst(Op.ConstantComposite, 4, 13, 11, 12),
+      ...(useNull ? encodeInst(Op.ConstantNull, 6, 15) : [
+        ...encodeInst(Op.Constant, 5, 14, 0),
+        ...encodeInst(Op.ConstantComposite, 6, 15, 14, 14),
+      ]),
+      ...encodeInst(Op.Function, 1, 7, 0, 2),
+      ...encodeInst(Op.Label, 8),
+      ...encodeInst(convertOp, 4, 16, 15),
+      ...encodeInst(Op.FDiv, 4, 17, 13, 16),
+      ...encodeInst(Op.Store, 10, 17),
+      ...encodeInst(Op.Return),
+      ...encodeInst(Op.FunctionEnd),
+    ]);
+    const wgsl = constructedWgsl(spv, label);
+    assert(wgsl.includes("340282346638528859811704183484516925440.0f") && wgsl.includes("-340282346638528859811704183484516925440.0f"),
+      `${label}: vector cast divide-by-zero clamps to +/-FLT_MAX`);
+  }
+}
+
+{
+  // 10e. Table-driven GLSL.std.450 constant math repairs: invalid scalar inputs, valid inputs, and mixed vec2 lanes.
+  const f32Bits = (x) => {
+    const b = Buffer.alloc(4);
+    b.writeFloatLE(x, 0);
+    return b.readUInt32LE(0);
+  };
+  const buildGlslExtShader = (extOp, args, vecWidth = 1) => {
+    // IDs: 1=ext, 2=void, 3=fn, 4=float, 5=outType(float or vecN), 6=outPtr, 7=outVar, 8=main, 9=label, 10..=consts, last=res.
+    let nextId = 10;
+    const constInsts = [];
+    const argIds = args.map((val) => {
+      if (vecWidth === 1) {
+        const id = nextId++;
+        constInsts.push(...encodeInst(Op.Constant, 4, id, f32Bits(val)));
+        return id;
+      }
+      const laneIds = val.map((lane) => {
+        const lid = nextId++;
+        constInsts.push(...encodeInst(Op.Constant, 4, lid, f32Bits(lane)));
+        return lid;
+      });
+      const vid = nextId++;
+      constInsts.push(...encodeInst(Op.ConstantComposite, 5, vid, ...laneIds));
+      return vid;
+    });
+    const resId = nextId++;
+    const outType = vecWidth === 1 ? 4 : 5;
+    return buildSpirv(nextId, [
+      ...encodeInst(Op.Capability, 1),
+      ...encodeInst(Op.ExtInstImport, 1, ...encodeString("GLSL.std.450")),
+      ...encodeInst(Op.MemoryModel, 0, 1),
+      ...encodeEntryPoint(ExecModel.Fragment, 8, "main", 7),
+      ...encodeInst(Op.ExecutionMode, 8, 7),
+      ...encodeInst(Op.Decorate, 7, Deco.Location, 0),
+      ...encodeInst(Op.TypeVoid, 2),
+      ...encodeInst(Op.TypeFunction, 3, 2),
+      ...encodeInst(Op.TypeFloat, 4, 32),
+      ...(vecWidth > 1 ? encodeInst(Op.TypeVector, 5, 4, vecWidth) : []),
+      ...encodeInst(Op.TypePointer, 6, SC.Output, outType),
+      ...encodeInst(Op.Variable, 6, 7, SC.Output),
+      ...constInsts,
+      ...encodeInst(Op.Function, 2, 8, 0, 3),
+      ...encodeInst(Op.Label, 9),
+      ...encodeInst(Op.ExtInst, outType, resId, 1, extOp, ...argIds),
+      ...encodeInst(Op.Store, 7, resId),
+      ...encodeInst(Op.Return),
+      ...encodeInst(Op.FunctionEnd),
+    ]);
+  };
+
+  const cases = [
+    ["pow(-2, 0.5) domain repair", GLSL.Pow, [-2.0, 0.5], 1, ["0.0f"], ["pow("]],
+    ["pow(0, -1) inf repair", GLSL.Pow, [0.0, -1.0], 1, ["340282346638528859811704183484516925440.0f"], ["pow("]],
+    ["pow(0, 0) indeterminate repair", GLSL.Pow, [0.0, 0.0], 1, ["0.0f"], ["pow("]],
+    ["pow(2, 3) valid preserved", GLSL.Pow, [2.0, 3.0], 1, ["pow("], []],
+    ["pow mixed vec2 preserves valid lane", GLSL.Pow, [[2.0, -1.0], [3.0, 0.5]], 2, ["vec2<f32>(8.0f, 0.0f)"], ["pow("]],
+    ["clamp(0.5, 2, 1) inverted bounds repair", GLSL.FClamp, [0.5, 2.0, 1.0], 1, ["2.0f"], ["clamp("]],
+    ["clamp(0.5, 0, 1) valid preserved", GLSL.FClamp, [0.5, 0.0, 1.0], 1, ["clamp("], []],
+    ["clamp mixed vec2 preserves valid lane", GLSL.FClamp, [[0.5, 0.5], [0.0, 2.0], [1.0, 1.0]], 2, ["vec2<f32>(0.5f, 2.0f)"], ["clamp("]],
+    ["smoothstep(1, 1, 0.5) degenerate repair", GLSL.SmoothStep, [1.0, 1.0, 0.5], 1, ["0.0f"], ["smoothstep("]],
+    ["smoothstep(0, 1, 0.5) valid preserved", GLSL.SmoothStep, [0.0, 1.0, 0.5], 1, ["smoothstep("], []],
+    ["smoothstep mixed vec2 preserves valid lane", GLSL.SmoothStep, [[0.0, 1.0], [1.0, 0.5], [0.5, 0.5]], 2, ["vec2<f32>(0.5f, 0.0f)"], ["smoothstep("]],
+    ["normalize(vec2(0, 0)) zero-length repair", GLSL.Normalize, [[0.0, 0.0]], 2, ["vec2<f32>()"], ["normalize("]],
+  ];
+
+  for (const [label, extOp, args, width, mustContain, mustNotContain] of cases) {
+    const wgsl = constructedWgsl(buildGlslExtShader(extOp, args, width), label);
+    for (const needle of mustContain) {
+      assert(wgsl.includes(needle), `${label}: WGSL contains ${JSON.stringify(needle)}`);
+    }
+    for (const needle of mustNotContain) {
+      assert(!wgsl.includes(needle), `${label}: WGSL omits ${JSON.stringify(needle)}`);
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
