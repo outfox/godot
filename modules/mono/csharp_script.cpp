@@ -53,6 +53,7 @@
 #endif
 
 #include "core/config/engine.h"
+#include "core/core_globals.h"
 #include "core/config/project_settings.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/script_debugger.h"
@@ -143,7 +144,7 @@ void CSharpLanguage::finalize() {
 	}
 
 	if (gdmono && gdmono->is_runtime_initialized() && GDMonoCache::godot_api_cache_updated) {
-		GDMonoCache::managed_callbacks.DisposablesTracker_OnGodotShuttingDown();
+		GDMonoCache::managed_callbacks.DisposablesTracker_OnGodotShuttingDown(CoreGlobals::engine_reinit_enabled);
 	}
 
 	finalizing = true;
@@ -166,6 +167,8 @@ void CSharpLanguage::finalize() {
 		memdelete(gdmono);
 		gdmono = nullptr;
 	}
+	// 2dog: the callbacks belong to the finished engine lifetime; the next GDMono::initialize() refreshes them.
+	GDMonoCache::godot_api_cache_updated = false;
 
 	// Clear here, after finalizing all domains to make sure there is nothing else referencing the elements.
 	script_bindings.clear();
@@ -647,9 +650,9 @@ void CSharpLanguage::reload_assemblies() {
 			// Do not reload scripts with only non-collectible instances to avoid disrupting event subscriptions and such.
 			bool is_reloadable = script.instances.is_empty();
 			for (Object *obj : script.instances) {
-				ERR_CONTINUE(!obj->get_script_instance());
-				CSharpInstance *csi = static_cast<CSharpInstance *>(obj->get_script_instance());
-				if (GDMonoCache::managed_callbacks.GCHandleBridge_GCHandleIsTargetCollectible(csi->get_gchandle_intptr())) {
+				CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
+				// A stale entry has no instance to ask. Reload the script, so the clearing loop below drops the entry.
+				if (!csi || GDMonoCache::managed_callbacks.GCHandleBridge_GCHandleIsTargetCollectible(csi->get_gchandle_intptr())) {
 					is_reloadable = true;
 					break;
 				}
@@ -753,9 +756,8 @@ void CSharpLanguage::reload_assemblies() {
 		RBMap<ObjectID, CSharpScript::StateBackup> &owners_map = scr->pending_reload_state;
 
 		for (Object *obj : scr->instances) {
-			ERR_CONTINUE(!obj->get_script_instance());
-
-			CSharpInstance *csi = static_cast<CSharpInstance *>(obj->get_script_instance());
+			CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
+			ERR_CONTINUE(!csi);
 
 			// Call OnBeforeSerialize and save instance info
 
@@ -781,6 +783,12 @@ void CSharpLanguage::reload_assemblies() {
 		while (scr->instances.begin()) {
 			Object *obj = *scr->instances.begin();
 			obj->set_script(Ref<RefCounted>()); // Remove script and existing script instances (placeholder are not removed before domain reload)
+			if (!obj->get_script_instance()) {
+				// set_script() does nothing for an object without a script, so a stale entry would spin this loop.
+				// An object whose script_changed handler attached the script again keeps its entry for the next pass.
+				MutexLock lock(script_instances_mutex);
+				scr->instances.erase(obj);
+			}
 		}
 
 		scr->was_tool_before_reload = scr->type_info.is_tool;
@@ -796,41 +804,41 @@ void CSharpLanguage::reload_assemblies() {
 		}
 	}
 
+	// A script that cannot be instantiated right now leaves the saved state of its instances in placeholders,
+	// so saving a scene keeps it. The next successful reload turns them back into script instances.
+	auto keep_state_in_placeholders = [](const Ref<CSharpScript> &p_script) {
+		for (const KeyValue<ObjectID, CSharpScript::StateBackup> &F : p_script->pending_reload_state) {
+			Object *obj = ObjectDB::get_instance(F.key);
+
+			if (!obj) {
+				continue;
+			}
+
+			PlaceHolderScriptInstance *placeholder = p_script->placeholder_instance_create(obj);
+			obj->set_script_instance(placeholder);
+
+#ifdef TOOLS_ENABLED
+			// Even though build didn't fail, this tells the placeholder to keep properties and
+			// it allows using property_set_fallback for restoring the state without a valid script.
+			p_script->placeholder_fallback_enabled = true;
+#endif
+
+			// Restore Variant properties state, it will be kept by the placeholder until the next script reloading
+			for (const Pair<StringName, Variant> &G : F.value.properties) {
+				placeholder->property_set_fallback(G.first, G.second, nullptr);
+			}
+		}
+
+		p_script->pending_reload_instances.clear();
+		p_script->pending_reload_state.clear();
+	};
+
 	// Do domain reload
 	if (gdmono->reload_project_assemblies() != OK) {
 		// Failed to reload the scripts domain
 		// Make sure to add the scripts back to their owners before returning
 		for (Ref<CSharpScript> &scr : to_reload) {
-			for (const KeyValue<ObjectID, CSharpScript::StateBackup> &F : scr->pending_reload_state) {
-				Object *obj = ObjectDB::get_instance(F.key);
-
-				if (!obj) {
-					continue;
-				}
-
-				ObjectID obj_id = obj->get_instance_id();
-
-				// Use a placeholder for now to avoid losing the state when saving a scene
-
-				PlaceHolderScriptInstance *placeholder = scr->placeholder_instance_create(obj);
-				obj->set_script_instance(placeholder);
-
-#ifdef TOOLS_ENABLED
-				// Even though build didn't fail, this tells the placeholder to keep properties and
-				// it allows using property_set_fallback for restoring the state without a valid script.
-				scr->placeholder_fallback_enabled = true;
-#endif
-
-				// Restore Variant properties state, it will be kept by the placeholder until the next script reloading
-				for (const Pair<StringName, Variant> &G : scr->pending_reload_state[obj_id].properties) {
-					placeholder->property_set_fallback(G.first, G.second, nullptr);
-				}
-
-				scr->pending_reload_state.erase(obj_id);
-			}
-
-			scr->pending_reload_instances.clear();
-			scr->pending_reload_state.clear();
+			keep_state_in_placeholders(scr);
 		}
 
 		return;
@@ -857,6 +865,19 @@ void CSharpLanguage::reload_assemblies() {
 
 	List<Ref<CSharpScript>> to_reload_state;
 
+	// Attaches what instance_create() returned. After a failed constructor that is a placeholder. The restore phase
+	// only feeds CSharpInstances, so it gets the saved exports here and stays listed for replacement.
+	auto attach_instance = [](const Ref<CSharpScript> &p_script, Object *p_obj, ScriptInstance *p_instance) {
+		p_obj->set_script_instance(p_instance);
+		if (!p_instance->is_placeholder()) {
+			p_script->pending_replace_placeholders.erase(p_obj->get_instance_id());
+			return;
+		}
+		for (const Pair<StringName, Variant> &G : p_script->pending_reload_state[p_obj->get_instance_id()].properties) {
+			p_instance->set(G.first, G.second);
+		}
+	};
+
 	for (Ref<CSharpScript> &scr : to_reload) {
 #ifdef TOOLS_ENABLED
 		scr->exports_invalidated = true;
@@ -866,8 +887,8 @@ void CSharpLanguage::reload_assemblies() {
 			scr->reload();
 
 			if (!scr->valid) {
-				scr->pending_reload_instances.clear();
-				scr->pending_reload_state.clear();
+				// The class is gone from this build. It may be back in the next one.
+				keep_state_in_placeholders(scr);
 				continue;
 			}
 		} else {
@@ -875,8 +896,7 @@ void CSharpLanguage::reload_assemblies() {
 
 			if (!success) {
 				// Couldn't reload
-				scr->pending_reload_instances.clear();
-				scr->pending_reload_state.clear();
+				keep_state_in_placeholders(scr);
 				continue;
 			}
 		}
@@ -913,7 +933,7 @@ void CSharpLanguage::reload_assemblies() {
 				if (si) {
 					// If the script instance is not null, then it must be a placeholder.
 					// Non-placeholder script instances are removed in godot_icall_Object_Disposed.
-					CRASH_COND(!si->is_placeholder());
+					ERR_CONTINUE_MSG(!si->is_placeholder(), "An object received another script instance during the C# reload. Its script instance was not re-created.");
 
 					if (replace_placeholder || scr->is_tool() || ScriptServer::is_scripting_enabled()) {
 						// Replace placeholder with a script instance.
@@ -926,9 +946,8 @@ void CSharpLanguage::reload_assemblies() {
 						ScriptInstance *instance = scr->instance_create(obj);
 
 						if (instance) {
-							scr->placeholders.erase(static_cast<PlaceHolderScriptInstance *>(si));
-							scr->pending_replace_placeholders.erase(obj->get_instance_id());
-							obj->set_script_instance(instance);
+							// The old placeholder unregisters itself when it is deleted.
+							attach_instance(scr, obj, instance);
 						}
 					}
 
@@ -944,16 +963,19 @@ void CSharpLanguage::reload_assemblies() {
 					ScriptInstance *instance = scr->instance_create(obj);
 
 					if (instance) {
-						scr->pending_replace_placeholders.erase(obj->get_instance_id());
-						obj->set_script_instance(instance);
+						attach_instance(scr, obj, instance);
 						continue;
 					}
 				}
 				// The script instance could not be instantiated or wasn't in the list of placeholders to replace.
 				obj->set_script(scr);
+				if (!obj->get_script_instance()) {
+					// set_script() leaves no instance when instance_create() rejects the object.
+					attach_instance(scr, obj, scr->placeholder_instance_create(obj));
+				}
 #ifdef DEBUG_ENABLED
 				// If we reached here, the instantiated script must be a placeholder.
-				CRASH_COND(!obj->get_script_instance()->is_placeholder());
+				CRASH_COND(!obj->get_script_instance() || !obj->get_script_instance()->is_placeholder());
 #endif // DEBUG_ENABLED
 			}
 		}
@@ -1268,7 +1290,8 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
 
 	if (p_reference) {
 		// Refcount incremented
-		if (refcount > 1 && gchandle.is_weak()) { // The managed side also holds a reference, hence 1 instead of 0
+		// 2dog: a released weak handle is what a collected managed instance leaves behind; there is nothing to swap.
+		if (refcount > 1 && gchandle.is_weak() && !gchandle.is_released()) { // The managed side also holds a reference, hence 1 instead of 0
 			// The reference count was increased after the managed side was the only one referencing our owner.
 			// This means the owner is being referenced again by the unmanaged side,
 			// so the owner must hold the managed side alive again to avoid it from being GCed.
@@ -1509,7 +1532,7 @@ bool CSharpInstance::set(const StringName &p_name, const Variant &p_value) {
 		const Variant *args[2]{ &name_arg, &p_value };
 		const Variant ret = _callp(SNAME("_set"), args, 2, call_error);
 
-		if (ret.get_type() == Variant::NIL || call_error.error != Callable::CallError::CALL_OK) {
+		if (call_error.error != Callable::CallError::CALL_OK || !ret.booleanize()) {
 			return false;
 		}
 
@@ -1887,6 +1910,12 @@ bool CSharpInstance::_internal_new_managed() {
 			script.ptr(), owner, nullptr, 0);
 
 	if (!ok) {
+		{
+			// The destructor skips this once the script is cleared, and the owner would stay registered.
+			MutexLock lock(CSharpLanguage::get_singleton()->script_instances_mutex);
+			script->instances.erase(owner);
+		}
+
 		// Important to clear this before destroying the script instance here
 		script = Ref<CSharpScript>();
 		owner = nullptr;
@@ -1911,9 +1940,10 @@ void CSharpInstance::mono_object_disposed(GCHandleIntPtr p_gchandle_to_free) {
 }
 
 void CSharpInstance::mono_object_disposed_baseref(GCHandleIntPtr p_gchandle_to_free, bool p_is_finalizer, bool &r_delete_owner, bool &r_remove_script_instance) {
+	// 2dog: the handle may already be released: referencing the owner after its managed instance was collected
+	// frees it (see refcount_incremented), and the finalizer of that instance still ends up here.
 #ifdef DEBUG_ENABLED
 	CRASH_COND(!base_ref_counted);
-	CRASH_COND(gchandle.is_released());
 #endif // DEBUG_ENABLED
 
 	// Must make sure event signals are not left dangling
@@ -1980,7 +2010,8 @@ void CSharpInstance::refcount_incremented() {
 
 	RefCounted *rc_owner = Object::cast_to<RefCounted>(owner);
 
-	if (rc_owner->get_reference_count() > 1 && gchandle.is_weak()) { // The managed side also holds a reference, hence 1 instead of 0
+	// 2dog: a released weak handle is what a collected managed instance leaves behind; there is nothing to swap.
+	if (rc_owner->get_reference_count() > 1 && gchandle.is_weak() && !gchandle.is_released()) { // The managed side also holds a reference, hence 1 instead of 0
 		// The reference count was increased after the managed side was the only one referencing our owner.
 		// This means the owner is being referenced again by the unmanaged side,
 		// so the owner must hold the managed side alive again to avoid it from being GCed.
@@ -2603,10 +2634,15 @@ CSharpInstance *CSharpScript::_create_instance(const Variant **p_args, int p_arg
 			this, p_owner, p_args, p_argcount);
 
 	if (!ok) {
+		{
+			// A constructor that fails after the base one ran has already registered the owner.
+			MutexLock lock(CSharpLanguage::get_singleton()->script_instances_mutex);
+			instances.erase(p_owner);
+		}
+
 		// Important to clear this before destroying the script instance here
 		instance->script = Ref<CSharpScript>();
 		p_owner->set_script_instance(nullptr);
-		instance->owner = nullptr;
 
 		return nullptr;
 	}
@@ -2675,7 +2711,12 @@ ScriptInstance *CSharpScript::instance_create(Object *p_this) {
 	}
 
 	Callable::CallError unchecked_error;
-	return _create_instance(nullptr, 0, p_this, Object::cast_to<RefCounted>(p_this) != nullptr, unchecked_error);
+	CSharpInstance *instance = _create_instance(nullptr, 0, p_this, Object::cast_to<RefCounted>(p_this) != nullptr, unchecked_error);
+	if (!instance && Engine::get_singleton()->is_editor_hint()) {
+		// A failed constructor must not detach the script in the editor: saving the scene would drop it for good.
+		return placeholder_instance_create(p_this);
+	}
+	return instance;
 }
 
 PlaceHolderScriptInstance *CSharpScript::placeholder_instance_create(Object *p_this) {

@@ -43,6 +43,10 @@
 #undef CRASH_HANDLER_ENABLED
 #endif
 
+#ifdef DISABLE_CRASH_HANDLER
+#undef CRASH_HANDLER_ENABLED
+#endif
+
 #ifdef CRASH_HANDLER_ENABLED
 #include <cxxabi.h>
 #include <dlfcn.h>
@@ -211,10 +215,12 @@ static String find_debugsymbols(const String &p_exec_path) {
 	return p_exec_path;
 }
 
+static void remove_handler(int p_signal);
+
 static void handle_crash(int sig) {
-	signal(SIGSEGV, SIG_DFL);
-	signal(SIGFPE, SIG_DFL);
-	signal(SIGILL, SIG_DFL);
+	remove_handler(SIGSEGV);
+	remove_handler(SIGFPE);
+	remove_handler(SIGILL);
 
 	if (OS::get_singleton() == nullptr) {
 		abort();
@@ -377,6 +383,30 @@ static void handle_crash(int sig) {
 }
 #endif
 
+#ifdef CRASH_HANDLER_ENABLED
+// Never replace a handler the host or runtime installed (e.g. libgodot hosts, .NET).
+static void install_handler(int p_signal) {
+	struct sigaction current;
+	if (sigaction(p_signal, nullptr, &current) == 0 && !(current.sa_flags & SA_SIGINFO) && current.sa_handler == SIG_DFL) {
+		struct sigaction action = {};
+		sigemptyset(&action.sa_mask);
+		action.sa_handler = handle_crash;
+		sigaction(p_signal, &action, nullptr);
+	}
+}
+
+// Only reset what is still ours; a host may have replaced it since.
+static void remove_handler(int p_signal) {
+	struct sigaction current;
+	if (sigaction(p_signal, nullptr, &current) == 0 && !(current.sa_flags & SA_SIGINFO) && current.sa_handler == handle_crash) {
+		struct sigaction action = {};
+		sigemptyset(&action.sa_mask);
+		action.sa_handler = SIG_DFL;
+		sigaction(p_signal, &action, nullptr);
+	}
+}
+#endif
+
 CrashHandler::CrashHandler() {
 	disabled = false;
 }
@@ -391,9 +421,9 @@ void CrashHandler::disable() {
 	}
 
 #ifdef CRASH_HANDLER_ENABLED
-	signal(SIGSEGV, SIG_DFL);
-	signal(SIGFPE, SIG_DFL);
-	signal(SIGILL, SIG_DFL);
+	remove_handler(SIGSEGV);
+	remove_handler(SIGFPE);
+	remove_handler(SIGILL);
 #endif
 
 	disabled = true;
@@ -401,8 +431,8 @@ void CrashHandler::disable() {
 
 void CrashHandler::initialize() {
 #ifdef CRASH_HANDLER_ENABLED
-	signal(SIGSEGV, handle_crash);
-	signal(SIGFPE, handle_crash);
-	signal(SIGILL, handle_crash);
+	install_handler(SIGSEGV);
+	install_handler(SIGFPE);
+	install_handler(SIGILL);
 #endif
 }

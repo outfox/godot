@@ -1,9 +1,9 @@
 short_name = "godot"
-name = "Godot Engine"
+name = "Godot Engine (2dog)"
 major = 4
 minor = 8
 patch = 0
-status = "rc"
+status = "stable"
 module_config = ""
-website = "https://godotengine.org"
-docs = "latest"
+website = "https://2dog.dev"
+docs = "4.8"

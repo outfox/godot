@@ -24,7 +24,7 @@ namespace GodotTools.Export
 
         private static bool ProjectContainsDotNet()
         {
-            return File.Exists(GodotSharpDirs.ProjectSlnPath);
+            return File.Exists(GodotSharpDirs.ProjectCsProjPath) || File.Exists(GodotSharpDirs.ProjectSlnPath);
         }
 
         public override string[] _GetExportFeatures(EditorExportPlatform platform, bool debug)
@@ -131,9 +131,9 @@ namespace GodotTools.Export
 
             if (!ProjectContainsDotNet())
             {
-                GetExportPlatform().AddMessage(EditorExportPlatform.ExportMessageType.Error, "Export .NET Project", $"This project contains C# files but no solution file was found at the following path: {GodotSharpDirs.ProjectSlnPath}\n" +
-                    "A solution file is required for projects with C# files. Please ensure that the solution file exists in the specified location and try again.");
-                throw new InvalidOperationException($"{path} is a C# file but no solution file exists.");
+                GetExportPlatform().AddMessage(EditorExportPlatform.ExportMessageType.Error, "Export .NET Project", $"This project contains C# files but no project file was found at the following paths: {GodotSharpDirs.ProjectCsProjPath}, {GodotSharpDirs.ProjectSlnPath}\n" +
+                    "A project file (.csproj) or solution file (.sln) is required for projects with C# files. Please ensure that one exists in the specified location and try again.");
+                throw new InvalidOperationException($"{path} is a C# file but no project or solution file exists.");
             }
 
             // TODO: What if the source file is not part of the game's C# project?
@@ -167,9 +167,73 @@ namespace GodotTools.Export
             }
         }
 
+        private string? _shaderBakeTarget;
+
+        // Cached scene conversions skip material discovery. Each target needs its own traversal.
+        public override bool _BeginCustomizeResources(EditorExportPlatform platform, string[] features) => _shaderBakeTarget != null;
+        public override ulong _GetCustomizationConfigurationHash() => _shaderBakeTarget?.Hash() ?? 0;
+        public override Resource _CustomizeResource(Resource resource, string path) => null!;
+
+        private void PackShaderBakes(string[] features, string path, string directory)
+        {
+            string? method = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_METHOD");
+            if (method != null)
+            {
+                var driver = GetExportPreset().GetProjectSetting("rendering/rendering_device/driver").AsString();
+                if (!features.Contains("shader_baker") || (driver == "metal" && !OperatingSystem.IsMacOS()) ||
+                    (driver == "d3d12" && !OperatingSystem.IsWindows()))
+                {
+                    string reason = !features.Contains("shader_baker") ? "the preset disables baking" : $"this host cannot bake {driver}";
+                    System.IO.File.WriteAllText(path + ".skip", $"Skipping shader baking for {GetExportPreset().GetPresetName()}: {reason}.");
+                    return;
+                }
+                _shaderBakeTarget = $"{GetExportPlatform().GetOsName()}/{driver}/{method}/{GetExportPreset().GetPresetName()}";
+                // Only this disposable shader archive sees the override. The final pack keeps the project's defaults.
+                if (GetExportPlatform().GetOsName() == "Web")
+                {
+                    foreach (var property in ProjectSettings.Singleton.GetPropertyList())
+                    {
+                        string key = property["name"].AsString();
+                        if (key == "rendering/renderer/rendering_method" || key.StartsWith("rendering/renderer/rendering_method.", StringComparison.Ordinal))
+                            ProjectSettings.SetSetting(key, method);
+                    }
+                }
+                return;
+            }
+
+            var seen = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            foreach (string archive in System.IO.Directory.GetFiles(directory, "*.zip").OrderBy(p => p, StringComparer.Ordinal))
+            {
+                long added = 0;
+                using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+                foreach (var entry in zip.Entries)
+                {
+                    if (!entry.FullName.StartsWith(".godot/shader_cache/", StringComparison.Ordinal) ||
+                        !entry.FullName.EndsWith(".cache", StringComparison.Ordinal)) continue;
+                    using var stream = entry.Open();
+                    byte[] bytes = new byte[checked((int)entry.Length)];
+                    stream.ReadExactly(bytes);
+                    byte[] hash = SHA256.HashData(bytes);
+                    if (seen.TryGetValue(entry.FullName, out var previous))
+                    {
+                        if (!previous.SequenceEqual(hash)) throw new InvalidDataException($"Conflicting shader cache: {entry.FullName}");
+                        continue;
+                    }
+                    seen.Add(entry.FullName, hash);
+                    AddFile("res://" + entry.FullName, bytes, remap: false);
+                    added += bytes.Length;
+                }
+                GD.Print($"2dog: {System.IO.Path.GetFileNameWithoutExtension(archive)} adds {added:N0} shader bytes.");
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(directory, "packed"), seen.Count.ToString(CultureInfo.InvariantCulture));
+        }
+
         private void _ExportBeginImpl(string[] features, bool isDebug, string path, long flags)
         {
             _ = flags; // Unused.
+            if (Internal.IsHostPack() &&
+                System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DIR") is string directory)
+                PackShaderBakes(features, path, directory);
 
             if (!ProjectContainsDotNet())
                 return;
@@ -178,6 +242,18 @@ namespace GodotTools.Export
 
             if (!TryDeterminePlatformFromOSName(osName, out string? platform))
                 throw new NotSupportedException("Target platform not supported.");
+
+            // 2dog: libgodot hosts publish the assemblies and runtime themselves, for host pack exports
+            // (libgodot_export_pack, or an editor given '++ --2dog-host-pack') and for editors inside a host alike.
+            // Pack-only web exports have nothing to publish into.
+            if (Internal.IsLibGodotHostInstance() || Internal.IsHostPack()
+                || (platform == OS.Platforms.Web && !path.EndsWith(".html", StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            if (platform == OS.Platforms.Web)
+                throw new NotSupportedException("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.");
 
             if (!new[] { OS.Platforms.Windows, OS.Platforms.LinuxBSD, OS.Platforms.MacOS, OS.Platforms.Android, OS.Platforms.iOS }
                     .Contains(platform))
@@ -522,6 +598,7 @@ namespace GodotTools.Export
 
         public override void _ExportEnd()
         {
+            _shaderBakeTarget = null;
             base._ExportEnd();
 
             string aotTempDir = Path.Combine(Path.GetTempPath(), $"godot-aot-{System.Environment.ProcessId}");

@@ -28,8 +28,11 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-#import "display_server_macos.h"
+#ifdef WEBGPU_ENABLED
+#include "drivers/webgpu/rendering_context_driver_webgpu.h"
+#endif
 
+#import "display_server_macos.h"
 #import "godot_application.h"
 #import "godot_application_delegate.h"
 #import "godot_button_view.h"
@@ -104,6 +107,7 @@
 #import <IOKit/IOKitLib.h>
 #import <IOKit/hid/IOHIDKeys.h>
 #import <IOKit/hid/IOHIDLib.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 
 DisplayServerEnums::WindowID DisplayServerMacOS::_create_window(DisplayServerEnums::WindowMode p_mode, DisplayServerEnums::VSyncMode p_vsync_mode, const Rect2i &p_rect) {
 	const float scale = screen_get_max_scale();
@@ -192,7 +196,16 @@ DisplayServerEnums::WindowID DisplayServerMacOS::_create_window(DisplayServerEnu
 #ifdef METAL_ENABLED
 				RenderingContextDriverMetal::WindowPlatformData metal;
 #endif
+#ifdef WEBGPU_ENABLED
+				RenderingContextDriverWebGPU::WindowPlatformData webgpu;
+#endif
 			} wpd;
+#ifdef WEBGPU_ENABLED
+			if (rendering_driver == "webgpu") {
+				wpd.webgpu.kind = RenderingContextDriverWebGPU::WindowPlatformData::KIND_METAL_LAYER;
+				wpd.webgpu.window = (__bridge void *)layer;
+			}
+#endif
 #ifdef VULKAN_ENABLED
 			if (rendering_driver == "vulkan") {
 				wpd.vulkan.layer_ptr = (CAMetalLayer *const *)&layer;
@@ -695,9 +708,25 @@ void DisplayServerMacOS::send_window_event_by_id(DisplayServerEnums::WindowEvent
 
 void DisplayServerMacOS::release_pressed_events() {
 	_THREAD_SAFE_METHOD_
+	pressed_shift_sides = 0;
 	if (Input::get_singleton()) {
 		Input::get_singleton()->release_pressed_events();
 	}
+}
+
+bool DisplayServerMacOS::update_shift_pressed(bool p_left, unsigned int p_flags) {
+	_THREAD_SAFE_METHOD_
+	const unsigned int side = p_left ? NX_DEVICELSHIFTKEYMASK : NX_DEVICERSHIFTKEYMASK;
+	const unsigned int sides = p_flags & (NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK);
+	if (!(p_flags & NSEventModifierFlagShift)) {
+		pressed_shift_sides = 0;
+	} else if (sides) {
+		pressed_shift_sides = sides;
+	} else {
+		// Aggregate-only flagsChanged events still identify the key that changed.
+		pressed_shift_sides ^= side;
+	}
+	return (pressed_shift_sides & side) != 0;
 }
 
 void DisplayServerMacOS::sync_mouse_state() {
@@ -775,6 +804,13 @@ bool DisplayServerMacOS::get_is_resizing() const {
 
 void DisplayServerMacOS::window_destroy(DisplayServerEnums::WindowID p_window) {
 	ERR_FAIL_COND(!windows.has(p_window));
+	WindowData &wd = windows[p_window];
+	// AppKit may retain queued notifications after closing the NSWindow.
+	// Detach callbacks before their display server or rendering resources end.
+	[wd.window_delegate invalidate];
+	[wd.window_object setDelegate:nil];
+	[wd.window_view setWindowID:DisplayServerEnums::INVALID_WINDOW_ID];
+	wd.window_view.layer.delegate = nil;
 
 #if defined(GLES3_ENABLED)
 	if (gl_manager_legacy) {
@@ -1241,7 +1277,9 @@ void DisplayServerMacOS::set_confinement_window(DisplayServerEnums::WindowID p_w
 		if ([wd.window_object respondsToSelector:@selector(setMouseConfinementRect:)]) {
 			confinement_window = p_window;
 			CGAssociateMouseAndMouseCursorPosition(true);
-			[wd.window_object setStyleMask:[wd.window_object styleMask] & ~NSWindowStyleMaskResizable];
+			if (!wd.fullscreen && !wd.fs_transition) {
+				[wd.window_object setStyleMask:[wd.window_object styleMask] & ~NSWindowStyleMaskResizable];
+			}
 			[wd.window_object setMouseConfinementRect:[wd.window_view frame]];
 		} else {
 			CGAssociateMouseAndMouseCursorPosition(false);
@@ -1251,6 +1289,11 @@ void DisplayServerMacOS::set_confinement_window(DisplayServerEnums::WindowID p_w
 
 void DisplayServerMacOS::_mouse_apply_mode(DisplayServerEnums::MouseMode p_prev_mode, DisplayServerEnums::MouseMode p_new_mode) {
 	_THREAD_SAFE_METHOD_
+
+	// 2dog: an off-screen host owns the OS pointer; keep only Godot's logical mode.
+	if (OS::get_singleton()->is_hidden_window()) {
+		return;
+	}
 
 	DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();
 	if (!windows.has(window_id)) {
@@ -1316,6 +1359,10 @@ void DisplayServerMacOS::_mouse_apply_mode(DisplayServerEnums::MouseMode p_prev_
 
 bool DisplayServerMacOS::update_mouse_wrap(WindowData &p_wd, NSPoint &r_delta, NSPoint &r_mpos, NSTimeInterval p_timestamp) {
 	_THREAD_SAFE_METHOD_
+
+	if (OS::get_singleton()->is_hidden_window()) {
+		return false;
+	}
 
 	if (ignore_warp) {
 		// Discard late events, before warp.
@@ -1386,6 +1433,10 @@ bool DisplayServerMacOS::update_mouse_wrap(WindowData &p_wd, NSPoint &r_delta, N
 
 void DisplayServerMacOS::warp_mouse(const Point2i &p_position) {
 	_THREAD_SAFE_METHOD_
+
+	if (OS::get_singleton()->is_hidden_window()) {
+		return;
+	}
 
 	if (mouse_mode != DisplayServerEnums::MOUSE_MODE_CAPTURED) {
 		DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();
@@ -2280,7 +2331,8 @@ void DisplayServerMacOS::window_set_size(const Size2i p_size, DisplayServerEnums
 		return;
 	}
 
-	Size2i size = p_size / screen_get_max_scale();
+	Size2 fsize = Size2(p_size) / screen_get_max_scale();
+	Size2i size = fsize.ceil();
 
 	NSPoint top_left;
 	NSRect old_frame = [wd.window_object frame];
@@ -2319,6 +2371,12 @@ void DisplayServerMacOS::window_set_mode(DisplayServerEnums::WindowMode p_mode, 
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND(!windows.has(p_window));
+
+	// Cocoa mode changes can order the hidden host window on screen.
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) {
+		hidden_main_window_mode = p_mode;
+		return;
+	}
 	WindowData &wd = windows[p_window];
 
 	DisplayServerEnums::WindowMode old_mode = window_get_mode(p_window);
@@ -2394,7 +2452,7 @@ void DisplayServerMacOS::window_set_mode(DisplayServerEnums::WindowMode p_mode, 
 		} break;
 		case DisplayServerEnums::WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
 		case DisplayServerEnums::WINDOW_MODE_FULLSCREEN: {
-			if (wd.resize_disabled) { // Fullscreen window should be resizable to work.
+			if (wd.resize_disabled || confinement_window == p_window) { // Fullscreen window should be resizable to work.
 				[wd.window_object setStyleMask:[wd.window_object styleMask] | NSWindowStyleMaskResizable];
 			}
 			[wd.window_object setContentMinSize:NSMakeSize(0, 0)];
@@ -2428,6 +2486,9 @@ DisplayServerEnums::WindowMode DisplayServerMacOS::window_get_mode(DisplayServer
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND_V(!windows.has(p_window), DisplayServerEnums::WINDOW_MODE_WINDOWED);
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) {
+		return hidden_main_window_mode;
+	}
 	const WindowData &wd = windows[p_window];
 
 	if (wd.fullscreen) { // If fullscreen, it's not in another mode.
@@ -2769,7 +2830,9 @@ void DisplayServerMacOS::window_request_attention(DisplayServerEnums::WindowID p
 }
 
 void DisplayServerMacOS::window_set_taskbar_progress_value(float p_value, DisplayServerEnums::WindowID p_window) {
-	ERR_FAIL_COND(p_window != DisplayServerEnums::MAIN_WINDOW_ID);
+	if (p_window != DisplayServerEnums::MAIN_WINDOW_ID) {
+		return;
+	}
 
 	if (!dock_progress) {
 		dock_progress = [[GodotProgressView alloc] init];
@@ -2780,7 +2843,9 @@ void DisplayServerMacOS::window_set_taskbar_progress_value(float p_value, Displa
 }
 
 void DisplayServerMacOS::window_set_taskbar_progress_state(DisplayServerEnums::ProgressState p_state, DisplayServerEnums::WindowID p_window) {
-	ERR_FAIL_COND(p_window != DisplayServerEnums::MAIN_WINDOW_ID);
+	if (p_window != DisplayServerEnums::MAIN_WINDOW_ID) {
+		return;
+	}
 
 	if (!dock_progress) {
 		dock_progress = [[GodotProgressView alloc] init];
@@ -2794,6 +2859,10 @@ void DisplayServerMacOS::window_move_to_foreground(DisplayServerEnums::WindowID 
 	_THREAD_SAFE_METHOD_
 
 	ERR_FAIL_COND(!windows.has(p_window));
+
+	if (p_window == DisplayServerEnums::MAIN_WINDOW_ID && OS::get_singleton()->is_hidden_window()) { // 2dog
+		return;
+	}
 	const WindowData &wd = windows[p_window];
 
 	[[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
@@ -3621,7 +3690,6 @@ DisplayServer *DisplayServerMacOS::create_func(const String &p_rendering_driver,
 
 Vector<String> DisplayServerMacOS::get_rendering_drivers_func() {
 	Vector<String> drivers;
-
 #if defined(VULKAN_ENABLED)
 	drivers.push_back("vulkan");
 #endif
@@ -3633,6 +3701,9 @@ Vector<String> DisplayServerMacOS::get_rendering_drivers_func() {
 #if defined(ANGLE_ENABLED)
 	drivers.push_back("opengl3_angle");
 #endif
+#endif
+#ifdef WEBGPU_ENABLED
+	drivers.push_back("webgpu");
 #endif
 	drivers.push_back("dummy");
 
@@ -3914,6 +3985,13 @@ DisplayServerMacOS::DisplayServerMacOS(const String &p_rendering_driver, Display
 		OS::get_singleton()->set_current_rendering_driver_name(rendering_driver, OS::RENDERING_SOURCE_FALLBACK);
 	}
 #endif
+#endif
+#ifdef WEBGPU_ENABLED
+	if (rendering_driver == "webgpu") {
+		rendering_context = memnew(RenderingContextDriverWebGPU);
+	}
+#endif
+#if defined(VULKAN_ENABLED)
 	if (rendering_driver == "vulkan") {
 		rendering_context = memnew(RenderingContextDriverVulkanMacOS);
 	}
@@ -4091,8 +4169,14 @@ DisplayServerMacOS::~DisplayServerMacOS() {
 	for (HashMap<DisplayServerEnums::WindowID, WindowData>::Iterator E = windows.begin(); E;) {
 		HashMap<DisplayServerEnums::WindowID, WindowData>::Iterator F = E;
 		++E;
-		[F->value.window_object setContentView:nil];
-		[F->value.window_object close];
+		GodotWindowDelegate *window_delegate = F->value.window_delegate;
+		NSWindow *window_object = F->value.window_object;
+		[F->value.window_view setWindowID:DisplayServerEnums::INVALID_WINDOW_ID];
+		F->value.window_view.layer.delegate = nil;
+		[window_object setContentView:nil];
+		[window_object close];
+		[window_delegate invalidate];
+		[window_object setDelegate:nil];
 	}
 
 	// Destroy drivers.

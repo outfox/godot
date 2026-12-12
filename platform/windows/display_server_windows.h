@@ -227,6 +227,7 @@ class DisplayServerWindows : public DisplayServer {
 		DRIVER_ID_COMPAT_ANGLE_D3D11 = 1 << 1,
 		DRIVER_ID_RD_VULKAN = 1 << 2,
 		DRIVER_ID_RD_D3D12 = 1 << 3,
+		DRIVER_ID_RD_WEBGPU = 1 << 4,
 	};
 	static BitField<DriverID> tested_drivers;
 
@@ -499,6 +500,9 @@ class DisplayServerWindows : public DisplayServer {
 	WNDCLASSEXW wc;
 	HBRUSH window_bkg_brush = nullptr;
 	uint32_t window_bkg_brush_color = 0;
+	// 2dog: hidden owner window used to keep --no-taskbar windows off the taskbar.
+	HWND no_taskbar_owner_hwnd = nullptr;
+	HWND _get_no_taskbar_owner_hwnd();
 
 	HCURSOR cursors[DisplayServerEnums::CURSOR_MAX] = { nullptr };
 	DisplayServerEnums::CursorShape cursor_shape = DisplayServerEnums::CursorShape::CURSOR_ARROW;

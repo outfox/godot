@@ -75,6 +75,7 @@ protected:
 	virtual void finalize() override;
 
 	virtual void initialize_joypads() override;
+	virtual void process_joypads() override;
 
 	virtual void set_main_loop(MainLoop *p_main_loop) override;
 	virtual void delete_main_loop() override;
@@ -188,6 +189,8 @@ class OS_MacOS_NSApp : public OS_MacOS {
 	id delegate = nullptr;
 	bool should_terminate = false;
 	bool main_started = false;
+	// 2dog: host-owned NSApplication instances keep their application setup in library builds.
+	bool hosted = false;
 
 	CFRunLoopObserverRef pre_wait_observer = nil;
 
@@ -202,6 +205,7 @@ public:
 	virtual void run() override;
 
 	OS_MacOS_NSApp(const char *p_execpath, int p_argc, char **p_argv);
+	~OS_MacOS_NSApp();
 };
 
 class OS_MacOS_Headless : public OS_MacOS {
