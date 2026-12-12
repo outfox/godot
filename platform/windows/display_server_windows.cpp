@@ -2082,7 +2082,9 @@ void DisplayServerWindows::delete_sub_window(DisplayServerEnums::WindowID p_wind
 			WindowData &wd_window = windows[wid];
 			wd_window.transient_parent = DisplayServerEnums::INVALID_WINDOW_ID;
 			if (wd_window.exclusive) {
-				SetWindowLongPtr(wd_window.hWnd, GWLP_HWNDPARENT, (LONG_PTR) nullptr);
+				// 2dog: keep unparented windows owned by the hidden --no-taskbar helper.
+				HWND fallback_owner = OS::get_singleton()->is_no_taskbar() ? _get_no_taskbar_owner_hwnd() : nullptr;
+				SetWindowLongPtr(wd_window.hWnd, GWLP_HWNDPARENT, (LONG_PTR)fallback_owner);
 			}
 		}
 		wd.transient_children.erase(wid);
@@ -2493,7 +2495,9 @@ void DisplayServerWindows::window_set_exclusive(DisplayServerEnums::WindowID p_w
 				WindowData &wd_parent = windows[wd.transient_parent];
 				SetWindowLongPtr(wd.hWnd, GWLP_HWNDPARENT, (LONG_PTR)wd_parent.hWnd);
 			} else {
-				SetWindowLongPtr(wd.hWnd, GWLP_HWNDPARENT, (LONG_PTR) nullptr);
+				// 2dog: keep unparented windows owned by the hidden --no-taskbar helper.
+				HWND fallback_owner = OS::get_singleton()->is_no_taskbar() ? _get_no_taskbar_owner_hwnd() : nullptr;
+				SetWindowLongPtr(wd.hWnd, GWLP_HWNDPARENT, (LONG_PTR)fallback_owner);
 			}
 		}
 	}
@@ -2522,7 +2526,9 @@ void DisplayServerWindows::window_set_transient(DisplayServerEnums::WindowID p_w
 		wd_parent.transient_children.erase(p_window);
 
 		if (wd_window.exclusive) {
-			SetWindowLongPtr(wd_window.hWnd, GWLP_HWNDPARENT, (LONG_PTR) nullptr);
+			// 2dog: keep unparented windows owned by the hidden --no-taskbar helper.
+			HWND fallback_owner = OS::get_singleton()->is_no_taskbar() ? _get_no_taskbar_owner_hwnd() : nullptr;
+			SetWindowLongPtr(wd_window.hWnd, GWLP_HWNDPARENT, (LONG_PTR)fallback_owner);
 		}
 	} else {
 		ERR_FAIL_COND(!windows.has(p_parent));
@@ -2659,6 +2665,16 @@ Size2i DisplayServerWindows::window_get_size_with_decorations(DisplayServerEnums
 	return Size2();
 }
 
+// 2dog: lazily create a hidden owner window so --no-taskbar windows stay off the taskbar.
+HWND DisplayServerWindows::_get_no_taskbar_owner_hwnd() {
+	if (!no_taskbar_owner_hwnd) {
+		no_taskbar_owner_hwnd = CreateWindowExW(
+				WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP,
+				0, 0, 0, 0, nullptr, nullptr, hInstance, nullptr);
+	}
+	return no_taskbar_owner_hwnd;
+}
+
 void DisplayServerWindows::_get_window_style(bool p_main_window, bool p_initialized, bool p_fullscreen, bool p_multiwindow_fs, bool p_borderless, bool p_resizable, bool p_no_min_btn, bool p_no_max_btn, bool p_minimized, bool p_maximized, bool p_maximized_fs, bool p_no_activate_focus, bool p_embed_child, bool p_no_redirection_bitmap, DWORD &r_style, DWORD &r_style_ex) {
 	// Windows docs for window styles:
 	// https://docs.microsoft.com/en-us/windows/win32/winmsg/window-styles
@@ -2669,7 +2685,8 @@ void DisplayServerWindows::_get_window_style(bool p_main_window, bool p_initiali
 	if (p_main_window) {
 		// When embedded, we don't want the window to have WS_EX_APPWINDOW because it will
 		// show the embedded process in the taskbar and Alt-Tab.
-		if (!p_embed_child) {
+		// 2dog: also omit WS_EX_APPWINDOW under --no-taskbar.
+		if (!p_embed_child && !OS::get_singleton()->is_no_taskbar()) {
 			r_style_ex |= WS_EX_APPWINDOW;
 		}
 		if (p_initialized) {
@@ -7494,6 +7511,11 @@ Error DisplayServerWindows::_create_window(DisplayServerEnums::WindowID p_window
 			}
 		}
 
+		// 2dog: attach unowned windows to the hidden helper so Windows omits them from the taskbar.
+		if (!owner_hwnd && OS::get_singleton()->is_no_taskbar()) {
+			owner_hwnd = _get_no_taskbar_owner_hwnd();
+		}
+
 		WindowData &wd = windows[id];
 
 		wd.id = id;
@@ -8800,6 +8822,12 @@ DisplayServerWindows::~DisplayServerWindows() {
 		}
 #endif
 		_destroy_window(DisplayServerEnums::MAIN_WINDOW_ID);
+	}
+
+	// 2dog: destroy the hidden --no-taskbar owner window after Godot's windows are gone.
+	if (no_taskbar_owner_hwnd) {
+		DestroyWindow(no_taskbar_owner_hwnd);
+		no_taskbar_owner_hwnd = nullptr;
 	}
 
 #ifdef RD_ENABLED

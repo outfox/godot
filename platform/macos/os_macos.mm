@@ -1206,7 +1206,18 @@ OS_MacOS_NSApp::OS_MacOS_NSApp(const char *p_execpath, int p_argc, char **p_argv
 	[GodotApplication sharedApplication];
 
 	// In case we are unbundled, make us a proper UI application.
-	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+	// 2dog: --no-taskbar omits the Dock icon and Cmd-Tab entry via accessory policy.
+	bool no_taskbar = false;
+	for (int i = 0; i < p_argc; i++) {
+		if (!p_argv[i] || strcmp(p_argv[i], "--") == 0) {
+			break;
+		}
+		if (strcmp(p_argv[i], "--no-taskbar") == 0) {
+			no_taskbar = true;
+			break;
+		}
+	}
+	[NSApp setActivationPolicy:no_taskbar ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
 
 	// Menu bar setup must go between sharedApplication above and
 	// finishLaunching below, in order to properly emulate the behavior
