@@ -4702,6 +4702,9 @@ void DisplayServerWindows::process_events() {
 			DispatchMessageW(&msg);
 		}
 	}
+	// 2dog: mark this thread responsive. A window-specific peek elsewhere in the frame (e.g. SDL's HID detection)
+	// stops Windows counting the pump above, so an idle window is flagged hung and ghosted while it runs.
+	MsgWaitForMultipleObjects(0, nullptr, FALSE, 0, QS_ALLINPUT);
 	_reconcile_shift_state(_get_focused_window_or_popup());
 	_THREAD_SAFE_UNLOCK_
 
