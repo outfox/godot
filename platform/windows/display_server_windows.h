@@ -500,6 +500,9 @@ class DisplayServerWindows : public DisplayServer {
 	WNDCLASSEXW wc;
 	HBRUSH window_bkg_brush = nullptr;
 	uint32_t window_bkg_brush_color = 0;
+	// 2dog: hidden owner window used to keep --no-taskbar windows off the taskbar.
+	HWND no_taskbar_owner_hwnd = nullptr;
+	HWND _get_no_taskbar_owner_hwnd();
 
 	HCURSOR cursors[DisplayServerEnums::CURSOR_MAX] = { nullptr };
 	DisplayServerEnums::CursorShape cursor_shape = DisplayServerEnums::CursorShape::CURSOR_ARROW;

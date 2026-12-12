@@ -2032,6 +2032,11 @@ void DisplayServerX11::show_window(DisplayServerEnums::WindowID p_id) {
 	if (wd.minimized) {
 		hints.push_back(XInternAtom(x11_display, "_NET_WM_STATE_HIDDEN", False));
 	}
+	// 2dog: --no-taskbar omits mapped windows from the taskbar and pager.
+	if (OS::get_singleton()->is_no_taskbar()) {
+		hints.push_back(XInternAtom(x11_display, "_NET_WM_STATE_SKIP_TASKBAR", False));
+		hints.push_back(XInternAtom(x11_display, "_NET_WM_STATE_SKIP_PAGER", False));
+	}
 	XChangeProperty(x11_display, wd.x11_window, XInternAtom(x11_display, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)hints.ptr(), hints.size());
 
 	_update_motif_wm_hints(p_id);

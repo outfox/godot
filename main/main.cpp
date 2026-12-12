@@ -816,6 +816,8 @@ void Main::print_help(const char *p_binary) {
 #endif // XR_DISABLED
 	print_help_option("--wid <window_id>", "Request parented to window.\n");
 	print_help_option("--hidden-window", "Never show the main window; rendering continues off-screen (2dog embedding hosts).\n");
+	// 2dog: omit windows from the OS taskbar, Dock, and window switcher.
+	print_help_option("--no-taskbar", "Omit windows from the OS taskbar, Dock, and window switcher (2dog).\n");
 	print_help_option("--accessibility <mode>", "Select accessibility mode ['auto' (when screen reader is running, default), 'always', 'disabled'].\n");
 	print_help_option("--accessibility-driver <driver>", "Select accessibility driver ['accesskit', 'dummy'].\n");
 
@@ -2293,6 +2295,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "--hidden-window") {
 			// 2dog: embedding hosts composite the viewport, so keep the OS window unmapped.
 			OS::get_singleton()->_hidden_window = true;
+		} else if (arg == "--no-taskbar") {
+			// 2dog: omit windows from the OS taskbar, Dock, and window switcher.
+			OS::get_singleton()->_no_taskbar = true;
 		} else if (arg == "--wid") {
 			if (N) {
 				init_embed_parent_window_id = N->get().to_int();
