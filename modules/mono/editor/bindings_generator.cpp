@@ -2883,6 +2883,7 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 
 	String arguments_sig;
 	StringBuilder cs_in_statements;
+	StringBuilder cs_keep_alive_statements;
 	bool cs_in_expr_is_unsafe = false;
 
 	String icall_params = method_bind_field;
@@ -3020,6 +3021,9 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 			icall_params += arg_type->cs_in_expr.is_empty() ? iarg.name : sformat(arg_type->cs_in_expr, iarg.name, arg_type->c_type);
 		}
 
+		if (arg_type->cs_in_requires_keep_alive) {
+			cs_keep_alive_statements << INDENT2 "global::System.GC.KeepAlive(" << iarg.name << ");\n";
+		}
 		cs_in_expr_is_unsafe |= arg_type->cs_in_expr_is_unsafe;
 	}
 
@@ -3157,6 +3161,7 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 		if (!p_itype.is_singleton && !p_imethod.is_static) {
 			p_output << INDENT2 "global::System.GC.KeepAlive(this);\n";
 		}
+		p_output.append(cs_keep_alive_statements.as_string());
 
 		if (return_type->cname != name_cache.type_void) {
 			p_output << INDENT2 "return " CS_LOCAL_RET ";\n";
@@ -5001,7 +5006,9 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = itype.name;
 	itype.type_parameter_count = 1;
 	itype.cs_type = BINDINGS_NAMESPACE_COLLECTIONS "." + itype.proxy_name;
-	itype.cs_in_expr = "(%1)(%0 ?? new()).NativeValue";
+	itype.cs_in = "%5%1 ?\?= new();\n";
+	itype.cs_in_expr = "(%1)%0.NativeValue";
+	itype.cs_in_requires_keep_alive = true;
 	itype.c_out = "%5%4 %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
 	itype.c_type = "godot_array";
@@ -5028,7 +5035,9 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = itype.name;
 	itype.type_parameter_count = 2;
 	itype.cs_type = BINDINGS_NAMESPACE_COLLECTIONS "." + itype.proxy_name;
-	itype.cs_in_expr = "(%1)(%0 ?? new()).NativeValue";
+	itype.cs_in = "%5%1 ?\?= new();\n";
+	itype.cs_in_expr = "(%1)%0.NativeValue";
+	itype.cs_in_requires_keep_alive = true;
 	itype.c_out = "%5%4 %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
 	itype.c_type = "godot_dictionary";
