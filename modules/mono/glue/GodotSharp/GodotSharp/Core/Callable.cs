@@ -126,19 +126,26 @@ namespace Godot
                 stackalloc IntPtr[VarArgsSpanThreshold] :
                 new IntPtr[argc];
 
+            Variant.DisposerBuffer argOwnersBuf = default;
+            Span<object> argOwners = argc <= VarArgsSpanThreshold ?
+                (Span<object>)argOwnersBuf :
+                new object[argc];
+
             fixed (godot_variant* varargs = &MemoryMarshal.GetReference(argsStoreSpan).DangerousSelfRef)
             fixed (IntPtr* argsPtr = &MemoryMarshal.GetReference(argsSpan))
             {
                 for (int i = 0; i < argc; i++)
                 {
-                    varargs[i] = (godot_variant)args[i].NativeVar;
+                    ref readonly Variant arg = ref args[i];
+                    argOwners[i] = arg.DisposerOwner;
+                    varargs[i] = (godot_variant)arg.NativeVar;
                     argsPtr[i] = new IntPtr(&varargs[i]);
                 }
 
                 godot_variant ret = NativeFuncs.godotsharp_callable_call(callable,
                     (godot_variant**)argsPtr, argc, out godot_variant_call_error vcall_error);
                 ExceptionUtils.DebugCheckCallError(callable, (godot_variant**)argsPtr, argc, vcall_error);
-                Variant.KeepAlive(args);
+                Variant.KeepAlive(argOwners[..argc]);
                 return Variant.CreateTakingOwnershipOfDisposableValue(ret);
             }
         }
@@ -168,17 +175,24 @@ namespace Godot
                 stackalloc IntPtr[VarArgsSpanThreshold] :
                 new IntPtr[argc];
 
+            Variant.DisposerBuffer argOwnersBuf = default;
+            Span<object> argOwners = argc <= VarArgsSpanThreshold ?
+                (Span<object>)argOwnersBuf :
+                new object[argc];
+
             fixed (godot_variant* varargs = &MemoryMarshal.GetReference(argsStoreSpan).DangerousSelfRef)
             fixed (IntPtr* argsPtr = &MemoryMarshal.GetReference(argsSpan))
             {
                 for (int i = 0; i < argc; i++)
                 {
-                    varargs[i] = (godot_variant)args[i].NativeVar;
+                    ref readonly Variant arg = ref args[i];
+                    argOwners[i] = arg.DisposerOwner;
+                    varargs[i] = (godot_variant)arg.NativeVar;
                     argsPtr[i] = new IntPtr(&varargs[i]);
                 }
 
                 NativeFuncs.godotsharp_callable_call_deferred(callable, (godot_variant**)argsPtr, argc);
-                Variant.KeepAlive(args);
+                Variant.KeepAlive(argOwners[..argc]);
             }
         }
 

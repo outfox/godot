@@ -101,13 +101,23 @@ public partial struct Variant : IDisposable
         return ret;
     }
 
+    internal const int VarArgsSpanThreshold = 10;
+
+    [InlineArray(VarArgsSpanThreshold)]
+    internal struct DisposerBuffer
+    {
+        private object? _element0;
+    }
+
+    internal readonly object? DisposerOwner => _disposer;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal readonly void KeepAlive() => GC.KeepAlive(_disposer);
 
-    internal static void KeepAlive(scoped ReadOnlySpan<Variant> variants)
+    internal static void KeepAlive(scoped ReadOnlySpan<object?> disposers)
     {
-        foreach (ref readonly Variant variant in variants)
-            variant.KeepAlive();
+        foreach (object? disposer in disposers)
+            GC.KeepAlive(disposer);
     }
 
     public void Dispose()

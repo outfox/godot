@@ -3415,7 +3415,7 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 		if (arg_type->cname == name_cache.type_Variant) {
 			c_keep_alive_statements << keep_alive_indent << c_param_name << ".KeepAlive();\n";
 		} else if (arg_type->cname == name_cache.type_VarArg) {
-			c_keep_alive_statements << keep_alive_indent << "Variant.KeepAlive(" << c_param_name << ");\n";
+			c_keep_alive_statements << keep_alive_indent << "Variant.KeepAlive(vararg_owners[..vararg_length]);\n";
 		}
 
 		if (p_icall.is_vararg) {
@@ -3578,6 +3578,11 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 					 << INDENT3 "stackalloc IntPtr[VarArgsSpanThreshold] :\n"
 					 << INDENT3 "new IntPtr[total_length];\n";
 
+			r_output << INDENT2 "Variant.DisposerBuffer vararg_owners_buf = default;\n"
+					 << INDENT2 "Span<object> vararg_owners = vararg_length <= VarArgsSpanThreshold ?\n"
+					 << INDENT3 "(Span<object>)vararg_owners_buf :\n"
+					 << INDENT3 "new object[vararg_length];\n";
+
 			r_output << INDENT2 "fixed (godot_variant.movable* varargs = &MemoryMarshal.GetReference(varargs_span))\n"
 					 << INDENT2 "fixed (IntPtr* " C_LOCAL_PTRCALL_ARGS " = "
 								"&MemoryMarshal.GetReference(" C_LOCAL_PTRCALL_ARGS "_span))\n"
@@ -3586,7 +3591,9 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 			r_output << c_in_statements.as_string();
 
 			r_output << INDENT3 "for (int i = 0; i < vararg_length; i++)\n" OPEN_BLOCK_L3
-					 << INDENT4 "varargs[i] = " << vararg_arg << "[i].NativeVar;\n"
+					 << INDENT4 "ref readonly Variant vararg = ref " << vararg_arg << "[i];\n"
+					 << INDENT4 "vararg_owners[i] = vararg.DisposerOwner;\n"
+					 << INDENT4 "varargs[i] = vararg.NativeVar;\n"
 					 << INDENT4 C_LOCAL_PTRCALL_ARGS "[" << real_argc_str << " + i] = new IntPtr(&varargs[i]);\n"
 					 << CLOSE_BLOCK_L3;
 
