@@ -611,6 +611,7 @@ void DisplayServerWindows::_thread_fd_monitor(void *p_ud) {
 	wc.lpfnWndProc = (WNDPROC)::WndProcFileDialog;
 	wc.hInstance = GetModuleHandle(nullptr);
 	wc.lpszClassName = L"Engine File Dialog";
+	wc.hIcon = (HICON)GetClassLongPtrW(fd->hwnd_owner, GCLP_HICON); // 2dog: WM_GETICON below misses a class-only host icon.
 	RegisterClassW(&wc);
 
 	HWND hwnd_dialog = CreateWindowExW(WS_EX_APPWINDOW, L"Engine File Dialog", L"", WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
