@@ -8216,6 +8216,10 @@ DisplayServerWindows::DisplayServerWindows(const String &p_rendering_driver, Dis
 	OleInitialize(nullptr);
 
 	HICON default_icon = LoadIconW(GetModuleHandle(nullptr), L"GODOT_ICON");
+	// 2dog: .NET executables store their ApplicationIcon as IDI_APPLICATION.
+	if (default_icon == nullptr) {
+		default_icon = LoadIcon(GetModuleHandle(nullptr), IDI_APPLICATION);
+	}
 	if (default_icon == nullptr) {
 		default_icon = LoadIcon(nullptr, IDI_WINLOGO);
 	}
