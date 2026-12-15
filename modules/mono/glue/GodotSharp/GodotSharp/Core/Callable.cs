@@ -98,8 +98,6 @@ namespace Godot
             ManagedTrampoline managedTrampoline)
             => new(@delegate, trampoline, managedTrampoline);
 
-        private const int VarArgsSpanThreshold = 10;
-
         /// <inheritdoc cref="Call(ReadOnlySpan{Variant})"/>
         public Variant Call(params Variant[] args)
         {
@@ -118,16 +116,16 @@ namespace Godot
 
             int argc = args.Length;
 
-            Span<godot_variant.movable> argsStoreSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc godot_variant.movable[VarArgsSpanThreshold] :
+            Span<godot_variant.movable> argsStoreSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc godot_variant.movable[Variant.VarArgsSpanThreshold] :
                 new godot_variant.movable[argc];
 
-            Span<IntPtr> argsSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc IntPtr[VarArgsSpanThreshold] :
+            Span<IntPtr> argsSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc IntPtr[Variant.VarArgsSpanThreshold] :
                 new IntPtr[argc];
 
             Variant.DisposerBuffer argOwnersBuf = default;
-            Span<object> argOwners = argc <= VarArgsSpanThreshold ?
+            Span<object> argOwners = argc <= Variant.VarArgsSpanThreshold ?
                 (Span<object>)argOwnersBuf :
                 new object[argc];
 
@@ -167,16 +165,16 @@ namespace Godot
 
             int argc = args.Length;
 
-            Span<godot_variant.movable> argsStoreSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc godot_variant.movable[VarArgsSpanThreshold] :
+            Span<godot_variant.movable> argsStoreSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc godot_variant.movable[Variant.VarArgsSpanThreshold] :
                 new godot_variant.movable[argc];
 
-            Span<IntPtr> argsSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc IntPtr[VarArgsSpanThreshold] :
+            Span<IntPtr> argsSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc IntPtr[Variant.VarArgsSpanThreshold] :
                 new IntPtr[argc];
 
             Variant.DisposerBuffer argOwnersBuf = default;
-            Span<object> argOwners = argc <= VarArgsSpanThreshold ?
+            Span<object> argOwners = argc <= Variant.VarArgsSpanThreshold ?
                 (Span<object>)argOwnersBuf :
                 new object[argc];
 

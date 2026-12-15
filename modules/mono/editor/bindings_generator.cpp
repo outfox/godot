@@ -1888,7 +1888,7 @@ Error BindingsGenerator::generate_cs_core_project(const String &p_proj_dir) {
 	cs_icalls_content.append(MEMBER_BEGIN "internal static ulong godot_api_hash = ");
 	cs_icalls_content.append(String::num_uint64(ClassDB::get_api_hash(ClassDB::API_CORE)) + ";\n");
 
-	cs_icalls_content.append(MEMBER_BEGIN "private const int VarArgsSpanThreshold = 10;\n");
+	cs_icalls_content.append(MEMBER_BEGIN "private const int VarArgsSpanThreshold = Variant.VarArgsSpanThreshold;\n");
 
 	for (const InternalCall &icall : method_icalls) {
 		if (icall.editor_only) {
@@ -2033,7 +2033,7 @@ Error BindingsGenerator::generate_cs_editor_project(const String &p_proj_dir) {
 	cs_icalls_content.append(INDENT1 "internal static ulong godot_api_hash = ");
 	cs_icalls_content.append(String::num_uint64(ClassDB::get_api_hash(ClassDB::API_EDITOR)) + ";\n");
 
-	cs_icalls_content.append(MEMBER_BEGIN "private const int VarArgsSpanThreshold = 10;\n");
+	cs_icalls_content.append(MEMBER_BEGIN "private const int VarArgsSpanThreshold = Variant.VarArgsSpanThreshold;\n");
 
 	cs_icalls_content.append("\n");
 
