@@ -160,6 +160,7 @@ namespace Godot
         public override string ToString()
         {
             NativeFuncs.godotsharp_object_to_string(GetPtr(this), out godot_string str);
+            GC.KeepAlive(this);
             using (str)
                 return Marshaling.ConvertStringToManaged(str);
         }
@@ -300,6 +301,8 @@ namespace Godot
             var typeSelf = (godot_string_name)type.NativeValue;
             var methodSelf = (godot_string_name)method.NativeValue;
             IntPtr methodBind = NativeFuncs.godotsharp_method_bind_get_method(typeSelf, methodSelf);
+            GC.KeepAlive(type);
+            GC.KeepAlive(method);
 
             if (methodBind == IntPtr.Zero)
                 throw new NativeMethodBindNotFoundException(type + "." + method);
@@ -313,7 +316,10 @@ namespace Godot
             var methodSelf = (godot_string_name)method.NativeValue;
             // 2dog: one glue serves every build; binds a build compiles out (RenderingServer's RD methods on the web)
             // resolve to null here so the class still loads, and the native call fails when they are used.
-            return NativeFuncs.godotsharp_method_bind_get_method_with_compatibility(typeSelf, methodSelf, hash);
+            IntPtr methodBind = NativeFuncs.godotsharp_method_bind_get_method_with_compatibility(typeSelf, methodSelf, hash);
+            GC.KeepAlive(type);
+            GC.KeepAlive(method);
+            return methodBind;
         }
 
         internal static unsafe delegate* unmanaged<godot_bool, IntPtr> ClassDB_get_constructor(StringName type)
@@ -321,6 +327,7 @@ namespace Godot
             // for some reason the '??' operator doesn't support 'delegate*'
             var typeSelf = (godot_string_name)type.NativeValue;
             var nativeConstructor = NativeFuncs.godotsharp_get_class_constructor(typeSelf);
+            GC.KeepAlive(type);
 
             if (nativeConstructor == null)
                 throw new NativeConstructorNotFoundException(type);

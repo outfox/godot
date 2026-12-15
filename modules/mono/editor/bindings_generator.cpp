@@ -2964,13 +2964,13 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 
 		icall_params += ", ";
 
+		String arg_name = iarg.name;
 		if (iarg.default_argument.size() && iarg.def_param_mode != ArgumentInterface::CONSTANT && !use_span_for_arg) {
 			// The default value of an argument must be constant. Otherwise we make it Nullable and do the following:
 			// Type arg_in = arg.HasValue ? arg.Value : <non-const default value>;
-			String arg_or_defval_local = iarg.name;
-			arg_or_defval_local += "OrDefVal";
+			arg_name += "OrDefVal";
 
-			cs_in_statements << INDENT2 << arg_cs_type << " " << arg_or_defval_local << " = " << iarg.name;
+			cs_in_statements << INDENT2 << arg_cs_type << " " << arg_name << " = " << iarg.name;
 
 			if (iarg.def_param_mode == ArgumentInterface::NULLABLE_VAL) {
 				cs_in_statements << ".HasValue ? ";
@@ -2995,34 +2995,22 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 
 			cs_in_statements << def_arg << ";\n";
 
-			if (arg_type->cs_in.size()) {
-				cs_in_statements << sformat(arg_type->cs_in, arg_type->c_type, arg_or_defval_local,
-						String(), String(), String(), INDENT2);
-			}
-
-			if (arg_type->cs_in_expr.is_empty()) {
-				icall_params += arg_or_defval_local;
-			} else {
-				icall_params += sformat(arg_type->cs_in_expr, arg_or_defval_local, arg_type->c_type);
-			}
-
 			// Apparently the name attribute must not include the @
 			String param_tag_name = iarg.name.begins_with("@") ? iarg.name.substr(1) : iarg.name;
 			// Escape < and > in the attribute default value
 			String param_def_arg = def_arg.replacen("<", "&lt;").replacen(">", "&gt;");
 
 			default_args_doc.append(MEMBER_BEGIN "/// <param name=\"" + param_tag_name + "\">If the parameter is null, then the default value is <c>" + param_def_arg + "</c>.</param>");
-		} else {
-			if (arg_type->cs_in.size()) {
-				cs_in_statements << sformat(arg_type->cs_in, arg_type->c_type, iarg.name,
-						String(), String(), String(), INDENT2);
-			}
-
-			icall_params += arg_type->cs_in_expr.is_empty() ? iarg.name : sformat(arg_type->cs_in_expr, iarg.name, arg_type->c_type);
 		}
 
+		if (arg_type->cs_in.size()) {
+			cs_in_statements << sformat(arg_type->cs_in, arg_type->c_type, arg_name,
+					String(), String(), String(), INDENT2);
+		}
+		icall_params += arg_type->cs_in_expr.is_empty() ? arg_name : sformat(arg_type->cs_in_expr, arg_name, arg_type->c_type);
+
 		if (arg_type->cs_in_requires_keep_alive) {
-			cs_keep_alive_statements << INDENT2 "global::System.GC.KeepAlive(" << iarg.name << ");\n";
+			cs_keep_alive_statements << INDENT2 "global::System.GC.KeepAlive(" << arg_name << ");\n";
 		}
 		cs_in_expr_is_unsafe |= arg_type->cs_in_expr_is_unsafe;
 	}
@@ -3406,6 +3394,7 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 
 	StringBuilder c_func_sig;
 	StringBuilder c_in_statements;
+	StringBuilder c_keep_alive_statements;
 	StringBuilder c_args_var_content;
 
 	c_func_sig << "IntPtr " CS_PARAM_METHODBIND;
@@ -3421,6 +3410,13 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 		ERR_FAIL_NULL_V_MSG(arg_type, ERR_BUG, "Argument type '" + arg_type_ref.cname + "' was not found.");
 
 		String c_param_name = "arg" + itos(i + 1);
+
+		const char *keep_alive_indent = p_icall.is_vararg ? INDENT3 : INDENT2;
+		if (arg_type->cname == name_cache.type_Variant) {
+			c_keep_alive_statements << keep_alive_indent << c_param_name << ".KeepAlive();\n";
+		} else if (arg_type->cname == name_cache.type_VarArg) {
+			c_keep_alive_statements << keep_alive_indent << "Variant.KeepAlive(" << c_param_name << ");\n";
+		}
 
 		if (p_icall.is_vararg) {
 			if (i < p_icall.get_arguments_count() - 1) {
@@ -3549,6 +3545,8 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 					 << ", " << (p_icall.get_arguments_count() ? C_LOCAL_PTRCALL_ARGS : "null")
 					 << ", " << (!ret_void ? "&" C_LOCAL_RET ");\n" : "null);\n");
 		}
+
+		r_output << c_keep_alive_statements.as_string();
 
 		// Return statement
 
@@ -3927,6 +3925,7 @@ bool BindingsGenerator::_populate_object_type_interfaces() {
 		itype.cs_type = itype.proxy_name;
 
 		itype.cs_in_expr = "GodotObject." CS_STATIC_METHOD_GETINSTANCE "(%0)";
+		itype.cs_in_requires_keep_alive = true;
 
 		itype.cs_out = "%5%4 (%2)%0(%1);";
 
@@ -4865,6 +4864,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = "StringName";
 	itype.cs_type = itype.proxy_name;
 	itype.cs_in_expr = "(%1)(%0?.NativeValue ?? default)";
+	itype.cs_in_requires_keep_alive = true;
 	// Cannot pass null StringName to ptrcall
 	itype.c_out = "%5%4 %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
@@ -4883,6 +4883,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = "NodePath";
 	itype.cs_type = itype.proxy_name;
 	itype.cs_in_expr = "(%1)(%0?.NativeValue ?? default)";
+	itype.cs_in_requires_keep_alive = true;
 	// Cannot pass null NodePath to ptrcall
 	itype.c_out = "%5%4 %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";

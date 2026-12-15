@@ -300,6 +300,7 @@ namespace Godot.NativeInterop
                     NativeFuncs.godotsharp_callable_new_with_delegate(
                         GCHandle.ToIntPtr(gcHandle), (IntPtr)p_managed_callable.Trampoline,
                         objectPtr, out godot_callable callable);
+                    GC.KeepAlive(p_managed_callable.Target);
 
                     return callable;
                 }
@@ -312,6 +313,7 @@ namespace Godot.NativeInterop
                 {
                     var src = (godot_string_name)p_managed_callable.Method.NativeValue;
                     method = NativeFuncs.godotsharp_string_name_new_copy(src);
+                    GC.KeepAlive(p_managed_callable.Method);
                 }
                 else
                 {
@@ -366,6 +368,7 @@ namespace Godot.NativeInterop
             {
                 var src = (godot_string_name)p_managed_signal.Name.NativeValue;
                 name = NativeFuncs.godotsharp_string_name_new_copy(src);
+                GC.KeepAlive(p_managed_signal.Name);
             }
             else
             {

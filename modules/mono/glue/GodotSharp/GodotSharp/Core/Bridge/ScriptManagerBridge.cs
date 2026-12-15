@@ -990,7 +990,7 @@ namespace Godot.Bridge
 
                 // RPC functions
 
-                Collections.Dictionary rpcFunctions = new();
+                using Collections.Dictionary rpcFunctions = new();
 
                 Type? top = scriptType;
 

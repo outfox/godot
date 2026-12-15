@@ -97,6 +97,7 @@ namespace Godot
 
             var src = (godot_string_name)NativeValue;
             NativeFuncs.godotsharp_string_name_as_string(out godot_string dest, src);
+            GC.KeepAlive(this);
             using (dest)
                 return Marshaling.ConvertStringToManaged(dest);
         }
