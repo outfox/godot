@@ -74,6 +74,9 @@ class GDScript : public Script {
 	friend class GDScriptAnalyzer;
 	friend class GDScriptCompiler;
 	friend class GDScriptDocGen;
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	friend class GDScriptMIRJIT;
+#endif
 	friend class GDScriptLambdaCallable;
 	friend class GDScriptLambdaSelfCallable;
 	friend class GDScriptLanguage;
@@ -343,6 +346,9 @@ class GDScriptInstance : public ScriptInstance {
 	friend class GDScriptLambdaSelfCallable;
 	friend class GDScriptCompiler;
 	friend class GDScriptCache;
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	friend class GDScriptMIRJIT;
+#endif
 	friend struct GDScriptUtilityFunctionsDefinitions;
 
 	ObjectID owner_id;

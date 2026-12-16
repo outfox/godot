@@ -39,6 +39,10 @@
 #include "core/templates/self_list.h"
 #include "core/variant/variant.h"
 
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+#include <atomic>
+#endif
+
 struct ContainerType;
 class GDScriptInstance;
 class GDScript;
@@ -342,6 +346,9 @@ private:
 	friend class GDScript;
 	friend class GDScriptCompiler;
 	friend class GDScriptByteCodeGenerator;
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	friend class GDScriptMIRJIT;
+#endif
 	friend class GDScriptLanguage;
 
 	StringName name;
@@ -364,6 +371,12 @@ private:
 	SelfList<GDScriptFunction> function_list{ this };
 	mutable Variant nil;
 	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// Lock-free execute() fast path: cached compiled GDScriptMIRJIT::Entry.
+	std::atomic<void *> mir_cache_entry = nullptr;
+	// First stack index of compiler-managed temporaries (JIT fusion).
+	int _temp_base = 0;
+#endif
 	List<StackDebug> stack_debug;
 
 	Vector<int> code;

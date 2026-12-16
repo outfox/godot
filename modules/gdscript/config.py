@@ -3,6 +3,18 @@ def can_build(env, platform):
     return True
 
 
+def get_opts(platform):
+    from SCons.Variables import BoolVariable
+
+    return [
+        BoolVariable(
+            "gdscript_mir_jit",
+            "Build experimental MIR-based GDScript runtime JIT (x86_64/arm64)",
+            False,
+        ),
+    ]
+
+
 def configure(env):
     pass
 
