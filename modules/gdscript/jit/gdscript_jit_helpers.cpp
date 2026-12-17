@@ -28,6 +28,7 @@
 #include "core/debugger/script_debugger.h"
 #include "core/object/class_db.h"
 #include "core/variant/variant_internal.h"
+#include "core/variant/variant_utility.h"
 
 // Dispatch helpers for MIR-lifted GDScript bytecode. Each case ports the
 // corresponding handler in gdscript_vm.cpp, adapting locals to JITCtx.
@@ -812,6 +813,44 @@ extern "C" double gdjit_math_du(int64_t p_kind, double p_x) {
 			return Math::log(p_x);
 		case 25:
 			return Math::exp(p_x);
+		case 2:
+			return VariantUtilityFunctions::absf(p_x);
+		case 5:
+			return VariantUtilityFunctions::signf(p_x);
+		case JIT_UTIL_SIN:
+			return VariantUtilityFunctions::sin(p_x);
+		case JIT_UTIL_COS:
+			return VariantUtilityFunctions::cos(p_x);
+		case JIT_UTIL_TAN:
+			return VariantUtilityFunctions::tan(p_x);
+		case JIT_UTIL_ASIN:
+			return VariantUtilityFunctions::asin(p_x);
+		case JIT_UTIL_ACOS:
+			return VariantUtilityFunctions::acos(p_x);
+		case JIT_UTIL_ATAN:
+			return VariantUtilityFunctions::atan(p_x);
+		case JIT_UTIL_SINH:
+			return VariantUtilityFunctions::sinh(p_x);
+		case JIT_UTIL_COSH:
+			return VariantUtilityFunctions::cosh(p_x);
+		case JIT_UTIL_TANH:
+			return VariantUtilityFunctions::tanh(p_x);
+		case JIT_UTIL_ASINH:
+			return VariantUtilityFunctions::asinh(p_x);
+		case JIT_UTIL_ACOSH:
+			return VariantUtilityFunctions::acosh(p_x);
+		case JIT_UTIL_ATANH:
+			return VariantUtilityFunctions::atanh(p_x);
+		case JIT_UTIL_DEG_TO_RAD:
+			return VariantUtilityFunctions::deg_to_rad(p_x);
+		case JIT_UTIL_RAD_TO_DEG:
+			return VariantUtilityFunctions::rad_to_deg(p_x);
+		case JIT_UTIL_LINEAR_TO_DB:
+			return VariantUtilityFunctions::linear_to_db(p_x);
+		case JIT_UTIL_DB_TO_LINEAR:
+			return VariantUtilityFunctions::db_to_linear(p_x);
+		case JIT_UTIL_RANDF:
+			return VariantUtilityFunctions::randf();
 		default:
 			return p_x;
 	}
@@ -824,16 +863,1154 @@ extern "C" int64_t gdjit_math_iu(int64_t p_kind, double p_x) {
 			return int64_t(Math::ceil(p_x));
 		case 21:
 			return int64_t(Math::round(p_x));
+		case JIT_UTIL_IS_NAN:
+			return VariantUtilityFunctions::is_nan(p_x) ? 1 : 0;
+		case JIT_UTIL_IS_INF:
+			return VariantUtilityFunctions::is_inf(p_x) ? 1 : 0;
+		case JIT_UTIL_IS_FINITE:
+			return VariantUtilityFunctions::is_finite(p_x) ? 1 : 0;
+		case JIT_UTIL_IS_ZERO_APPROX:
+			return VariantUtilityFunctions::is_zero_approx(p_x) ? 1 : 0;
 		default:
 			return int64_t(p_x);
 	}
 }
 extern "C" double gdjit_math_db(int64_t p_kind, double p_a, double p_b) {
-	if (p_kind == 23) {
-		return Math::pow(p_a, p_b);
+	switch (p_kind) {
+		case 23:
+			return Math::pow(p_a, p_b);
+		case JIT_UTIL_FMOD:
+			return VariantUtilityFunctions::fmod(p_a, p_b);
+		case JIT_UTIL_FPOSMOD:
+			return VariantUtilityFunctions::fposmod(p_a, p_b);
+		case JIT_UTIL_ATAN2:
+			return VariantUtilityFunctions::atan2(p_a, p_b);
+		case JIT_UTIL_SNAPPEDF:
+			return VariantUtilityFunctions::snappedf(p_a, p_b);
+		case JIT_UTIL_PINGPONG:
+			return VariantUtilityFunctions::pingpong(p_a, p_b);
+		case JIT_UTIL_ANGLE_DIFFERENCE:
+			return VariantUtilityFunctions::angle_difference(p_a, p_b);
+		case 8:
+			return VariantUtilityFunctions::minf(p_a, p_b);
+		case 9:
+			return VariantUtilityFunctions::maxf(p_a, p_b);
+		case JIT_UTIL_RANDF_RANGE:
+			return VariantUtilityFunctions::randf_range(p_a, p_b);
+		case JIT_UTIL_RANDN:
+			return VariantUtilityFunctions::randfn(p_a, p_b);
+		default:
+			return p_a;
+	}
+}
+extern "C" double gdjit_math_d3(int64_t p_kind, double p_a, double p_b, double p_c) {
+	switch (p_kind) {
+		case JIT_UTIL_LERPF:
+			return VariantUtilityFunctions::lerpf(p_a, p_b, p_c);
+		case JIT_UTIL_INVERSE_LERP:
+			return VariantUtilityFunctions::inverse_lerp(p_a, p_b, p_c);
+		case JIT_UTIL_SMOOTHSTEP:
+			return VariantUtilityFunctions::smoothstep(p_a, p_b, p_c);
+		case JIT_UTIL_MOVE_TOWARD:
+			return VariantUtilityFunctions::move_toward(p_a, p_b, p_c);
+		case JIT_UTIL_LERP_ANGLE:
+			return VariantUtilityFunctions::lerp_angle(p_a, p_b, p_c);
+		case JIT_UTIL_ROTATE_TOWARD:
+			return VariantUtilityFunctions::rotate_toward(p_a, p_b, p_c);
+		case JIT_UTIL_WRAPF:
+			return VariantUtilityFunctions::wrapf(p_a, p_b, p_c);
+		case 11:
+			return VariantUtilityFunctions::clampf(p_a, p_b, p_c);
+		default:
+			return p_a;
+	}
+}
+extern "C" double gdjit_math_d5(int64_t p_kind, double p_a, double p_b, double p_c, double p_d, double p_e) {
+	if (p_kind == JIT_UTIL_REMAP) {
+		return VariantUtilityFunctions::remap(p_a, p_b, p_c, p_d, p_e);
 	}
 	return p_a;
 }
+extern "C" int64_t gdjit_math_bd(int64_t p_kind, double p_a, double p_b) {
+	if (p_kind == JIT_UTIL_IS_EQUAL_APPROX) {
+		return VariantUtilityFunctions::is_equal_approx(p_a, p_b) ? 1 : 0;
+	}
+	return 0;
+}
+extern "C" int64_t gdjit_math_ii(int64_t p_kind, int64_t p_a, int64_t p_b) {
+	switch (p_kind) {
+		case JIT_UTIL_RANDI:
+			return VariantUtilityFunctions::randi();
+		case JIT_UTIL_RANDI_RANGE:
+			return VariantUtilityFunctions::randi_range(p_a, p_b);
+		case JIT_UTIL_POSMOD:
+			return VariantUtilityFunctions::posmod(p_a, p_b);
+		case JIT_UTIL_NEAREST_PO2:
+			return VariantUtilityFunctions::nearest_po2(p_a);
+		default:
+			return p_a;
+	}
+}
+extern "C" int64_t gdjit_math_iii(int64_t p_kind, int64_t p_a, int64_t p_b, int64_t p_c) {
+	if (p_kind == JIT_UTIL_WRAPI) {
+		return VariantUtilityFunctions::wrapi(p_a, p_b, p_c);
+	}
+	return p_a;
+}
+extern "C" int64_t gdjit_math_di(int64_t p_kind, double p_a, int64_t p_b) {
+	if (p_kind == JIT_UTIL_SNAPPEDI) {
+		return VariantUtilityFunctions::snappedi(p_a, p_b);
+	}
+	return int64_t(p_a);
+}
+static bool jit_arg_double(const void *p_arg, double &r_value) {
+	if (!p_arg) {
+		return false;
+	}
+	const Variant *v = (const Variant *)p_arg;
+	if (v->get_type() == Variant::FLOAT) {
+		r_value = *VariantInternal::get_float(v);
+		return true;
+	}
+	if (v->get_type() == Variant::INT) {
+		r_value = double(*VariantInternal::get_int(v));
+		return true;
+	}
+	return false;
+}
+
+static bool jit_arg_int(const void *p_arg, int64_t &r_value) {
+	if (!p_arg) {
+		return false;
+	}
+	const Variant *v = (const Variant *)p_arg;
+	if (v->get_type() != Variant::INT) {
+		return false;
+	}
+	r_value = *VariantInternal::get_int(v);
+	return true;
+}
+
+static bool jit_arg_bool(const void *p_arg, bool &r_value) {
+	if (!p_arg) {
+		return false;
+	}
+	const Variant *v = (const Variant *)p_arg;
+	if (v->get_type() != Variant::BOOL) {
+		return false;
+	}
+	r_value = v->operator bool();
+	return true;
+}
+
+static bool jit_arg_string(const void *p_arg, const String *&r_value) {
+	if (!p_arg) {
+		return false;
+	}
+	const Variant *v = (const Variant *)p_arg;
+	if (v->get_type() != Variant::STRING) {
+		return false;
+	}
+	r_value = VariantInternal::get_string(v);
+	return true;
+}
+
+static bool jit_arg_vector2(const void *p_arg, Vector2 &r_value) {
+	if (!p_arg) {
+		return false;
+	}
+	const Variant *v = (const Variant *)p_arg;
+	if (v->get_type() != Variant::VECTOR2) {
+		return false;
+	}
+	r_value = *VariantInternal::get_vector2(v);
+	return true;
+}
+
+static bool jit_arg_vector3(const void *p_arg, Vector3 &r_value) {
+	if (!p_arg) {
+		return false;
+	}
+	const Variant *v = (const Variant *)p_arg;
+	if (v->get_type() != Variant::VECTOR3) {
+		return false;
+	}
+	r_value = *VariantInternal::get_vector3(v);
+	return true;
+}
+
+extern "C" int64_t gdjit_vec2_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	(void)p_a2;
+	if (!p_dst || !p_base) {
+		return 0;
+	}
+	const Variant *base = (const Variant *)p_base;
+	if (base->get_type() != Variant::VECTOR2) {
+		return 0;
+	}
+	const Vector2 &v = *VariantInternal::get_vector2(base);
+	Variant *dst = (Variant *)p_dst;
+	switch (p_kind) {
+		case JIT_BM_VEC2_LENGTH:
+			*dst = Variant(double(v.length()));
+			return 1;
+		case JIT_BM_VEC2_LENGTH_SQUARED:
+			*dst = Variant(double(v.length_squared()));
+			return 1;
+		case JIT_BM_VEC2_NORMALIZED:
+			*dst = Variant(v.normalized());
+			return 1;
+		case JIT_BM_VEC2_DOT: {
+			Vector2 other;
+			if (!jit_arg_vector2(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.dot(other)));
+			return 1;
+		}
+		case JIT_BM_VEC2_DISTANCE_TO: {
+			Vector2 other;
+			if (!jit_arg_vector2(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.distance_to(other)));
+			return 1;
+		}
+		case JIT_BM_VEC2_DISTANCE_SQUARED_TO: {
+			Vector2 other;
+			if (!jit_arg_vector2(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.distance_squared_to(other)));
+			return 1;
+		}
+		case JIT_BM_VEC2_ANGLE:
+			*dst = Variant(double(v.angle()));
+			return 1;
+		case JIT_BM_VEC2_ANGLE_TO: {
+			Vector2 other;
+			if (!jit_arg_vector2(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.angle_to(other)));
+			return 1;
+		}
+		case JIT_BM_VEC2_ANGLE_TO_POINT: {
+			Vector2 other;
+			if (!jit_arg_vector2(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.angle_to_point(other)));
+			return 1;
+		}
+		case JIT_BM_VEC2_MOVE_TOWARD: {
+			Vector2 other;
+			double delta = 0.0;
+			if (!jit_arg_vector2(p_a0, other) || !jit_arg_double(p_a1, delta)) {
+				return 0;
+			}
+			*dst = Variant(v.move_toward(other, real_t(delta)));
+			return 1;
+		}
+		case JIT_BM_VEC2_LERP: {
+			Vector2 other;
+			double weight = 0.0;
+			if (!jit_arg_vector2(p_a0, other) || !jit_arg_double(p_a1, weight)) {
+				return 0;
+			}
+			*dst = Variant(v.lerp(other, real_t(weight)));
+			return 1;
+		}
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_vec3_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	(void)p_a2;
+	if (!p_dst || !p_base) {
+		return 0;
+	}
+	const Variant *base = (const Variant *)p_base;
+	if (base->get_type() != Variant::VECTOR3) {
+		return 0;
+	}
+	const Vector3 &v = *VariantInternal::get_vector3(base);
+	Variant *dst = (Variant *)p_dst;
+	switch (p_kind) {
+		case JIT_BM_VEC3_LENGTH:
+			*dst = Variant(double(v.length()));
+			return 1;
+		case JIT_BM_VEC3_LENGTH_SQUARED:
+			*dst = Variant(double(v.length_squared()));
+			return 1;
+		case JIT_BM_VEC3_NORMALIZED:
+			*dst = Variant(v.normalized());
+			return 1;
+		case JIT_BM_VEC3_DOT: {
+			Vector3 other;
+			if (!jit_arg_vector3(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.dot(other)));
+			return 1;
+		}
+		case JIT_BM_VEC3_CROSS: {
+			Vector3 other;
+			if (!jit_arg_vector3(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(v.cross(other));
+			return 1;
+		}
+		case JIT_BM_VEC3_DISTANCE_TO: {
+			Vector3 other;
+			if (!jit_arg_vector3(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.distance_to(other)));
+			return 1;
+		}
+		case JIT_BM_VEC3_DISTANCE_SQUARED_TO: {
+			Vector3 other;
+			if (!jit_arg_vector3(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.distance_squared_to(other)));
+			return 1;
+		}
+		case JIT_BM_VEC3_ANGLE_TO: {
+			Vector3 other;
+			if (!jit_arg_vector3(p_a0, other)) {
+				return 0;
+			}
+			*dst = Variant(double(v.angle_to(other)));
+			return 1;
+		}
+		case JIT_BM_VEC3_MOVE_TOWARD: {
+			Vector3 other;
+			double delta = 0.0;
+			if (!jit_arg_vector3(p_a0, other) || !jit_arg_double(p_a1, delta)) {
+				return 0;
+			}
+			*dst = Variant(v.move_toward(other, real_t(delta)));
+			return 1;
+		}
+		case JIT_BM_VEC3_LERP: {
+			Vector3 other;
+			double weight = 0.0;
+			if (!jit_arg_vector3(p_a0, other) || !jit_arg_double(p_a1, weight)) {
+				return 0;
+			}
+			*dst = Variant(v.lerp(other, real_t(weight)));
+			return 1;
+		}
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_array_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	(void)p_a2;
+	if (!p_base) {
+		return 0;
+	}
+	Variant *base = (Variant *)p_base;
+	if (base->get_type() != Variant::ARRAY) {
+		return 0;
+	}
+	Array *arr = VariantInternal::get_array(base);
+	Variant *dst = (Variant *)p_dst;
+	switch (p_kind) {
+		case JIT_BM_ARRAY_SIZE:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(int64_t(arr->size()));
+			return 1;
+		case JIT_BM_ARRAY_APPEND:
+		case JIT_BM_ARRAY_PUSH_FRONT: {
+			if (!p_a0) {
+				return 0;
+			}
+			const Variant *value = (const Variant *)p_a0;
+			if (p_kind == JIT_BM_ARRAY_APPEND) {
+				arr->push_back(*value);
+			} else {
+				arr->push_front(*value);
+			}
+			return 1;
+		}
+		case JIT_BM_ARRAY_POP_BACK:
+			if (!dst) {
+				return 0;
+			}
+			*dst = arr->pop_back();
+			return 1;
+		case JIT_BM_ARRAY_POP_FRONT:
+			if (!dst) {
+				return 0;
+			}
+			*dst = arr->pop_front();
+			return 1;
+		case JIT_BM_ARRAY_HAS:
+			if (!p_a0 || !dst) {
+				return 0;
+			}
+			*dst = Variant(arr->has(*(const Variant *)p_a0));
+			return 1;
+		case JIT_BM_ARRAY_FIND: {
+			if (!p_a0 || !dst) {
+				return 0;
+			}
+			int64_t from = 0;
+			if (p_a1 && !jit_arg_int(p_a1, from)) {
+				return 0;
+			}
+			*dst = Variant(int64_t(arr->find(*(const Variant *)p_a0, int(from))));
+			return 1;
+		}
+		case JIT_BM_ARRAY_CLEAR:
+			arr->clear();
+			return 1;
+		case JIT_BM_ARRAY_RESIZE: {
+			int64_t size = 0;
+			if (!jit_arg_int(p_a0, size)) {
+				return 0;
+			}
+			arr->resize(int(size));
+			return 1;
+		}
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_dict_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	(void)p_a2;
+	if (!p_base) {
+		return 0;
+	}
+	Variant *base = (Variant *)p_base;
+	if (base->get_type() != Variant::DICTIONARY) {
+		return 0;
+	}
+	Dictionary *dict = VariantInternal::get_dictionary(base);
+	Variant *dst = (Variant *)p_dst;
+	switch (p_kind) {
+		case JIT_BM_DICT_SIZE:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(int64_t(dict->size()));
+			return 1;
+		case JIT_BM_DICT_HAS:
+			if (!p_a0 || !dst) {
+				return 0;
+			}
+			*dst = Variant(dict->has(*(const Variant *)p_a0));
+			return 1;
+		case JIT_BM_DICT_GET: {
+			if (!p_a0 || !dst) {
+				return 0;
+			}
+			if (p_a1) {
+				*dst = dict->get(*(const Variant *)p_a0, *(const Variant *)p_a1);
+			} else {
+				*dst = dict->get(*(const Variant *)p_a0, Variant());
+			}
+			return 1;
+		}
+		case JIT_BM_DICT_ERASE:
+			if (!p_a0 || !dst) {
+				return 0;
+			}
+			*dst = Variant(dict->erase(*(const Variant *)p_a0));
+			return 1;
+		case JIT_BM_DICT_CLEAR:
+			dict->clear();
+			return 1;
+		case JIT_BM_DICT_KEYS:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(dict->keys());
+			return 1;
+		case JIT_BM_DICT_VALUES:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(dict->values());
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_packed_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	(void)p_a1;
+	(void)p_a2;
+	if (!p_base) {
+		return 0;
+	}
+	Variant *base = (Variant *)p_base;
+	Variant *dst = (Variant *)p_dst;
+	int64_t ival = 0;
+	double dval = 0.0;
+	if (p_kind == JIT_BM_PACKED_RESIZE && !jit_arg_int(p_a0, ival)) {
+		return 0;
+	}
+	switch (base->get_type()) {
+		case Variant::PACKED_BYTE_ARRAY: {
+			PackedByteArray *arr = VariantInternal::get_byte_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!jit_arg_int(p_a0, ival)) { return 0; }
+				arr->push_back(uint8_t(ival));
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_INT32_ARRAY: {
+			PackedInt32Array *arr = VariantInternal::get_int32_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!jit_arg_int(p_a0, ival)) { return 0; }
+				arr->push_back(int32_t(ival));
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_INT64_ARRAY: {
+			PackedInt64Array *arr = VariantInternal::get_int64_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!jit_arg_int(p_a0, ival)) { return 0; }
+				arr->push_back(ival);
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_FLOAT32_ARRAY: {
+			PackedFloat32Array *arr = VariantInternal::get_float32_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!jit_arg_double(p_a0, dval)) { return 0; }
+				arr->push_back(float(dval));
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_FLOAT64_ARRAY: {
+			PackedFloat64Array *arr = VariantInternal::get_float64_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!jit_arg_double(p_a0, dval)) { return 0; }
+				arr->push_back(dval);
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_STRING_ARRAY: {
+			PackedStringArray *arr = VariantInternal::get_string_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				const String *value = nullptr;
+				if (!jit_arg_string(p_a0, value)) { return 0; }
+				arr->push_back(*value);
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_VECTOR2_ARRAY: {
+			PackedVector2Array *arr = VariantInternal::get_vector2_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				Vector2 value;
+				if (!jit_arg_vector2(p_a0, value)) { return 0; }
+				arr->push_back(value);
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_VECTOR3_ARRAY: {
+			PackedVector3Array *arr = VariantInternal::get_vector3_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				Vector3 value;
+				if (!jit_arg_vector3(p_a0, value)) { return 0; }
+				arr->push_back(value);
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_COLOR_ARRAY: {
+			PackedColorArray *arr = VariantInternal::get_color_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!p_a0 || ((const Variant *)p_a0)->get_type() != Variant::COLOR) { return 0; }
+				arr->push_back(*VariantInternal::get_color((const Variant *)p_a0));
+				return 1;
+			}
+			return 0;
+		}
+		case Variant::PACKED_VECTOR4_ARRAY: {
+			PackedVector4Array *arr = VariantInternal::get_vector4_array(base);
+			if (p_kind == JIT_BM_PACKED_SIZE) {
+				if (!dst) { return 0; }
+				*dst = Variant(int64_t(arr->size()));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_RESIZE) {
+				arr->resize(int(ival));
+				return 1;
+			}
+			if (p_kind == JIT_BM_PACKED_APPEND) {
+				if (!p_a0 || ((const Variant *)p_a0)->get_type() != Variant::VECTOR4) { return 0; }
+				arr->push_back(*VariantInternal::get_vector4((const Variant *)p_a0));
+				return 1;
+			}
+			return 0;
+		}
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_string_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	(void)p_a2;
+	if (!p_base) {
+		return 0;
+	}
+	const Variant *base = (const Variant *)p_base;
+	if (base->get_type() != Variant::STRING) {
+		return 0;
+	}
+	const String &str = *VariantInternal::get_string(base);
+	Variant *dst = (Variant *)p_dst;
+	switch (p_kind) {
+		case JIT_BM_STRING_LENGTH:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(int64_t(str.length()));
+			return 1;
+		case JIT_BM_STRING_IS_EMPTY:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(str.is_empty());
+			return 1;
+		case JIT_BM_STRING_BEGINS_WITH: {
+			const String *needle = nullptr;
+			if (!jit_arg_string(p_a0, needle) || !dst) {
+				return 0;
+			}
+			*dst = Variant(str.begins_with(*needle));
+			return 1;
+		}
+		case JIT_BM_STRING_ENDS_WITH: {
+			const String *needle = nullptr;
+			if (!jit_arg_string(p_a0, needle) || !dst) {
+				return 0;
+			}
+			*dst = Variant(str.ends_with(*needle));
+			return 1;
+		}
+		case JIT_BM_STRING_CONTAINS: {
+			const String *needle = nullptr;
+			if (!jit_arg_string(p_a0, needle) || !dst) {
+				return 0;
+			}
+			*dst = Variant(str.contains(*needle));
+			return 1;
+		}
+		case JIT_BM_STRING_FIND: {
+			const String *needle = nullptr;
+			if (!jit_arg_string(p_a0, needle) || !dst) {
+				return 0;
+			}
+			int64_t from = 0;
+			if (p_a1 && !jit_arg_int(p_a1, from)) {
+				return 0;
+			}
+			*dst = Variant(int64_t(str.find(*needle, int(from))));
+			return 1;
+		}
+		case JIT_BM_STRING_SUBSTR: {
+			int64_t from = 0;
+			int64_t len = -1;
+			if (!jit_arg_int(p_a0, from) || !dst) {
+				return 0;
+			}
+			if (p_a1 && !jit_arg_int(p_a1, len)) {
+				return 0;
+			}
+			*dst = Variant(str.substr(int(from), int(len)));
+			return 1;
+		}
+		case JIT_BM_STRING_REPLACE: {
+			const String *what = nullptr;
+			const String *with = nullptr;
+			if (!jit_arg_string(p_a0, what) || !jit_arg_string(p_a1, with) || !dst) {
+				return 0;
+			}
+			String copy = str;
+			*dst = Variant(copy.replace(*what, *with));
+			return 1;
+		}
+		case JIT_BM_STRING_TO_LOWER:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(str.to_lower());
+			return 1;
+		case JIT_BM_STRING_TO_UPPER:
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(str.to_upper());
+			return 1;
+		case JIT_BM_STRING_STRIP_EDGES: {
+			bool left = true;
+			bool right = true;
+			if (p_a0 && !jit_arg_bool(p_a0, left)) {
+				return 0;
+			}
+			if (p_a1 && !jit_arg_bool(p_a1, right)) {
+				return 0;
+			}
+			if (!dst) {
+				return 0;
+			}
+			*dst = Variant(str.strip_edges(left, right));
+			return 1;
+		}
+		case JIT_BM_STRING_FORMAT: {
+			if (!p_a0 || !dst) {
+				return 0;
+			}
+			String placeholder = "{_}";
+			if (p_a1) {
+				const String *ph = nullptr;
+				if (!jit_arg_string(p_a1, ph)) {
+					return 0;
+				}
+				placeholder = *ph;
+			}
+			*dst = Variant(str.format(*(const Variant *)p_a0, placeholder));
+			return 1;
+		}
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_static_method(void *p_dst, void *p_a3, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	if (!p_dst) {
+		return 0;
+	}
+	Variant *dst = (Variant *)p_dst;
+	switch (p_kind) {
+		case JIT_BM_STATIC_VEC2_FROM_ANGLE: {
+			double angle = 0.0;
+			if (!jit_arg_double(p_a0, angle)) {
+				return 0;
+			}
+			*dst = Variant(Vector2::from_angle(real_t(angle)));
+			return 1;
+		}
+		case JIT_BM_STATIC_COLOR_FROM_HSV: {
+			double h = 0.0;
+			double s = 0.0;
+			double v = 0.0;
+			double a = 1.0;
+			if (!jit_arg_double(p_a0, h) || !jit_arg_double(p_a1, s) || !jit_arg_double(p_a2, v)) {
+				return 0;
+			}
+			if (p_a3 && !jit_arg_double(p_a3, a)) {
+				return 0;
+			}
+			*dst = Variant(Color::from_hsv(float(h), float(s), float(v), float(a)));
+			return 1;
+		}
+		case JIT_BM_STATIC_STRING_CHR: {
+			int64_t code = 0;
+			if (!jit_arg_int(p_a0, code)) {
+				return 0;
+			}
+			*dst = Variant(String::chr(char32_t(code)));
+			return 1;
+		}
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_vec2_from_angle(void *p_dst, double p_angle) {
+	if (!p_dst) {
+		return 0;
+	}
+	*(Variant *)p_dst = Variant(Vector2::from_angle(real_t(p_angle)));
+	return 1;
+}
+
+extern "C" int64_t gdjit_color_from_hsv(void *p_dst, double p_h, double p_s, double p_v, double p_a) {
+	if (!p_dst) {
+		return 0;
+	}
+	*(Variant *)p_dst = Variant(Color::from_hsv(float(p_h), float(p_s), float(p_v), float(p_a)));
+	return 1;
+}
+
+extern "C" int64_t gdjit_string_chr(void *p_dst, int64_t p_code) {
+	if (!p_dst) {
+		return 0;
+	}
+	*(Variant *)p_dst = Variant(String::chr(char32_t(p_code)));
+	return 1;
+}
+
+extern "C" int64_t gdjit_dynamic_method(void *p_dst, void *p_base, int64_t p_kind, const void *p_a0, const void *p_a1, const void *p_a2) {
+	if (!p_base) {
+		return 0;
+	}
+	const Variant *base = (const Variant *)p_base;
+	const Variant::Type bt = base->get_type();
+	const bool is_packed = bt >= Variant::PACKED_BYTE_ARRAY && bt <= Variant::PACKED_VECTOR4_ARRAY;
+	const auto vec_call = [&](int64_t p_v2_kind, int64_t p_v3_kind) -> int64_t {
+		if (bt == Variant::VECTOR2) {
+			return gdjit_vec2_method(p_dst, p_base, p_v2_kind, p_a0, p_a1, p_a2);
+		}
+		if (bt == Variant::VECTOR3) {
+			return gdjit_vec3_method(p_dst, p_base, p_v3_kind, p_a0, p_a1, p_a2);
+		}
+		return 0;
+	};
+	switch (p_kind) {
+		case JIT_DM_LENGTH:
+			if (bt == Variant::STRING) {
+				return gdjit_string_method(p_dst, p_base, JIT_BM_STRING_LENGTH, p_a0, p_a1, p_a2);
+			}
+			return vec_call(JIT_BM_VEC2_LENGTH, JIT_BM_VEC3_LENGTH);
+		case JIT_DM_HAS:
+			if (bt == Variant::ARRAY) {
+				return gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_HAS, p_a0, p_a1, p_a2);
+			}
+			if (bt == Variant::DICTIONARY) {
+				return gdjit_dict_method(p_dst, p_base, JIT_BM_DICT_HAS, p_a0, p_a1, p_a2);
+			}
+			return 0;
+		case JIT_DM_FIND:
+			if (bt == Variant::ARRAY) {
+				return gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_FIND, p_a0, p_a1, p_a2);
+			}
+			if (bt == Variant::STRING) {
+				return gdjit_string_method(p_dst, p_base, JIT_BM_STRING_FIND, p_a0, p_a1, p_a2);
+			}
+			return 0;
+		case JIT_DM_CLEAR:
+			if (bt == Variant::ARRAY) {
+				return gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_CLEAR, p_a0, p_a1, p_a2);
+			}
+			if (bt == Variant::DICTIONARY) {
+				return gdjit_dict_method(p_dst, p_base, JIT_BM_DICT_CLEAR, p_a0, p_a1, p_a2);
+			}
+			return 0;
+		case JIT_DM_APPEND:
+		case JIT_DM_PUSH_BACK:
+			if (bt == Variant::ARRAY) {
+				return gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_APPEND, p_a0, p_a1, p_a2);
+			}
+			if (is_packed) {
+				return gdjit_packed_method(p_dst, p_base, JIT_BM_PACKED_APPEND, p_a0, p_a1, p_a2);
+			}
+			return 0;
+		case JIT_DM_POP_BACK:
+			return bt == Variant::ARRAY ? gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_POP_BACK, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_PUSH_FRONT:
+			return bt == Variant::ARRAY ? gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_PUSH_FRONT, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_POP_FRONT:
+			return bt == Variant::ARRAY ? gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_POP_FRONT, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_RESIZE:
+			if (bt == Variant::ARRAY) {
+				return gdjit_array_method(p_dst, p_base, JIT_BM_ARRAY_RESIZE, p_a0, p_a1, p_a2);
+			}
+			if (is_packed) {
+				return gdjit_packed_method(p_dst, p_base, JIT_BM_PACKED_RESIZE, p_a0, p_a1, p_a2);
+			}
+			return 0;
+		case JIT_DM_GET:
+			return bt == Variant::DICTIONARY ? gdjit_dict_method(p_dst, p_base, JIT_BM_DICT_GET, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_ERASE:
+			return bt == Variant::DICTIONARY ? gdjit_dict_method(p_dst, p_base, JIT_BM_DICT_ERASE, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_KEYS:
+			return bt == Variant::DICTIONARY ? gdjit_dict_method(p_dst, p_base, JIT_BM_DICT_KEYS, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_VALUES:
+			return bt == Variant::DICTIONARY ? gdjit_dict_method(p_dst, p_base, JIT_BM_DICT_VALUES, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_IS_EMPTY:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_IS_EMPTY, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_BEGINS_WITH:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_BEGINS_WITH, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_ENDS_WITH:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_ENDS_WITH, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_CONTAINS:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_CONTAINS, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_SUBSTR:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_SUBSTR, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_REPLACE:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_REPLACE, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_TO_LOWER:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_TO_LOWER, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_TO_UPPER:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_TO_UPPER, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_STRIP_EDGES:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_STRIP_EDGES, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_FORMAT:
+			return bt == Variant::STRING ? gdjit_string_method(p_dst, p_base, JIT_BM_STRING_FORMAT, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_LENGTH_SQUARED:
+			return vec_call(JIT_BM_VEC2_LENGTH_SQUARED, JIT_BM_VEC3_LENGTH_SQUARED);
+		case JIT_DM_NORMALIZED:
+			return vec_call(JIT_BM_VEC2_NORMALIZED, JIT_BM_VEC3_NORMALIZED);
+		case JIT_DM_DOT:
+			return vec_call(JIT_BM_VEC2_DOT, JIT_BM_VEC3_DOT);
+		case JIT_DM_DISTANCE_TO:
+			return vec_call(JIT_BM_VEC2_DISTANCE_TO, JIT_BM_VEC3_DISTANCE_TO);
+		case JIT_DM_DISTANCE_SQUARED_TO:
+			return vec_call(JIT_BM_VEC2_DISTANCE_SQUARED_TO, JIT_BM_VEC3_DISTANCE_SQUARED_TO);
+		case JIT_DM_ANGLE:
+			return bt == Variant::VECTOR2 ? gdjit_vec2_method(p_dst, p_base, JIT_BM_VEC2_ANGLE, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_ANGLE_TO:
+			return vec_call(JIT_BM_VEC2_ANGLE_TO, JIT_BM_VEC3_ANGLE_TO);
+		case JIT_DM_ANGLE_TO_POINT:
+			return bt == Variant::VECTOR2 ? gdjit_vec2_method(p_dst, p_base, JIT_BM_VEC2_ANGLE_TO_POINT, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_CROSS:
+			return bt == Variant::VECTOR3 ? gdjit_vec3_method(p_dst, p_base, JIT_BM_VEC3_CROSS, p_a0, p_a1, p_a2) : 0;
+		case JIT_DM_MOVE_TOWARD:
+			return vec_call(JIT_BM_VEC2_MOVE_TOWARD, JIT_BM_VEC3_MOVE_TOWARD);
+		case JIT_DM_LERP:
+			return vec_call(JIT_BM_VEC2_LERP, JIT_BM_VEC3_LERP);
+		default:
+			return 0;
+	}
+}
+
+extern "C" int64_t gdjit_indexed_get(void *p_dst, const void *p_base, const void *p_index, int64_t p_getter) {
+	if (!p_dst || !p_base || !p_index || !p_getter) {
+		return 0;
+	}
+	const Variant *idx = (const Variant *)p_index;
+	if (idx->get_type() != Variant::INT) {
+		return 0;
+	}
+	typedef void (*Getter)(const Variant *, int64_t, Variant *, bool *);
+	bool oob = false;
+	reinterpret_cast<Getter>(uintptr_t(p_getter))(reinterpret_cast<const Variant *>(p_base), *VariantInternal::get_int(idx), reinterpret_cast<Variant *>(p_dst), &oob);
+	return oob ? 0 : 1;
+}
+
+extern "C" int64_t gdjit_indexed_set(void *p_base, const void *p_index, const void *p_value, int64_t p_setter) {
+	if (!p_base || !p_index || !p_value || !p_setter) {
+		return 0;
+	}
+	const Variant *idx = (const Variant *)p_index;
+	if (idx->get_type() != Variant::INT) {
+		return 0;
+	}
+	typedef void (*Setter)(Variant *, int64_t, const Variant *, bool *);
+	bool oob = false;
+	reinterpret_cast<Setter>(uintptr_t(p_setter))(reinterpret_cast<Variant *>(p_base), *VariantInternal::get_int(idx), reinterpret_cast<const Variant *>(p_value), &oob);
+	return oob ? 0 : 1;
+}
+
+extern "C" int64_t gdjit_validated_op(void *p_dst, const void *p_a, const void *p_b, int64_t p_fn) {
+	if (!p_dst || !p_a || !p_b || !p_fn) {
+		return 0;
+	}
+	typedef void (*Evaluator)(const Variant *, const Variant *, Variant *);
+	reinterpret_cast<Evaluator>(uintptr_t(p_fn))(reinterpret_cast<const Variant *>(p_a), reinterpret_cast<const Variant *>(p_b), reinterpret_cast<Variant *>(p_dst));
+	return 1;
+}
+
+extern "C" int64_t gdjit_named_get_validated(void *p_dst, const void *p_base, int64_t p_getter) {
+	if (!p_dst || !p_base || !p_getter) {
+		return 0;
+	}
+	typedef void (*Getter)(const Variant *, Variant *);
+	reinterpret_cast<Getter>(uintptr_t(p_getter))(reinterpret_cast<const Variant *>(p_base), reinterpret_cast<Variant *>(p_dst));
+	return 1;
+}
+
+extern "C" int64_t gdjit_named_set_validated(void *p_base, const void *p_value, int64_t p_setter) {
+	if (!p_base || !p_value || !p_setter) {
+		return 0;
+	}
+	typedef void (*Setter)(Variant *, const Variant *);
+	reinterpret_cast<Setter>(uintptr_t(p_setter))(reinterpret_cast<Variant *>(p_base), reinterpret_cast<const Variant *>(p_value));
+	return 1;
+}
+
+extern "C" int64_t gdjit_named_get(void *p_dst, const void *p_base, const void *p_name) {
+	if (!p_dst || !p_base || !p_name) {
+		return 0;
+	}
+	bool valid = false;
+	Variant ret = reinterpret_cast<const Variant *>(p_base)->get_named(*reinterpret_cast<const StringName *>(p_name), valid);
+	if (!valid) {
+		return 0;
+	}
+	*reinterpret_cast<Variant *>(p_dst) = ret;
+	return 1;
+}
+
+extern "C" int64_t gdjit_named_set(void *p_base, const void *p_value, const void *p_name, void *p_ctx_v) {
+	if (!p_base || !p_value || !p_name) {
+		return 0;
+	}
+	Variant *dst = reinterpret_cast<Variant *>(p_base);
+	const Variant *value = reinterpret_cast<const Variant *>(p_value);
+	const StringName &name = *reinterpret_cast<const StringName *>(p_name);
+	bool valid = false;
+	dst->set_named(name, *value, valid);
+	if (valid) {
+		return 1;
+	}
+	JITCtx *ctx = reinterpret_cast<JITCtx *>(p_ctx_v);
+	if (!ctx) {
+		return 0;
+	}
+	String err_text;
+	if (dst->is_read_only()) {
+		err_text = "Invalid assignment on read-only value (on base: '" + jit_get_var_type(dst) + "').";
+	} else {
+		Object *obj = dst->get_validated_object();
+		bool read_only_property = false;
+		if (obj) {
+			read_only_property = ClassDB::has_property(obj->get_class_name(), name) && (ClassDB::get_property_setter(obj->get_class_name(), name) == StringName());
+		}
+		if (read_only_property) {
+			err_text = vformat(R"(Cannot set value into property "%s" (on base "%s") because it is read-only.)", String(name), jit_get_var_type(dst));
+		} else {
+			err_text = "Invalid assignment of property or key '" + String(name) + "' with value of type '" + jit_get_var_type(value) + "' on a base object of type '" + jit_get_var_type(dst) + "'.";
+		}
+	}
+	return GDScriptMIRJIT::error_exit(ctx, err_text);
+}
+
+extern "C" int64_t gdjit_get_member(void *p_dst, void *p_ctx_v, const void *p_name) {
+	JITCtx *ctx = (JITCtx *)p_ctx_v;
+	if (!p_dst || !ctx || !ctx->instance || !ctx->instance->get_owner() || !p_name) {
+		return 0;
+	}
+	Variant ret;
+	if (!ClassDB::get_property(ctx->instance->get_owner(), *reinterpret_cast<const StringName *>(p_name), ret)) {
+		return 0;
+	}
+	*(Variant *)p_dst = ret;
+	return 1;
+}
+
+extern "C" int64_t gdjit_set_member(void *p_value, void *p_ctx_v, const void *p_name) {
+	JITCtx *ctx = (JITCtx *)p_ctx_v;
+	if (!p_value || !ctx || !ctx->instance || !ctx->instance->get_owner() || !p_name) {
+		return 0;
+	}
+	bool valid = false;
+	ClassDB::set_property(ctx->instance->get_owner(), *reinterpret_cast<const StringName *>(p_name), *reinterpret_cast<const Variant *>(p_value), &valid);
+	return valid ? 1 : 0;
+}
+
+extern "C" int64_t gdjit_string_format(void *p_dst, const void *p_left, const void *p_right) {
+	if (!p_dst || !p_left || !p_right) {
+		return 0;
+	}
+	const Variant *left = (const Variant *)p_left;
+	const Variant *right = (const Variant *)p_right;
+	if (left->get_type() != Variant::STRING) {
+		return 0;
+	}
+	Variant ret;
+	bool valid = false;
+	Variant::evaluate(Variant::OP_MODULE, *left, *right, ret, valid);
+	if (!valid) {
+		return 0;
+	}
+	*(Variant *)p_dst = ret;
+	return 1;
+}
+
 extern "C" int64_t gdjit_str_value(void *p_dst, const void *p_arg) {
 	Variant *dst = (Variant *)p_dst;
 	const Variant *arg = (const Variant *)p_arg;
@@ -923,7 +2100,40 @@ extern "C" int64_t gdjit_array_or_dict_size(void *p_dst, const void *p_base) {
 		*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_dictionary(base)->size()));
 		return true;
 	}
-	return false;
+	switch (base->get_type()) {
+		case Variant::PACKED_BYTE_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_byte_array(base)->size()));
+			return true;
+		case Variant::PACKED_INT32_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_int32_array(base)->size()));
+			return true;
+		case Variant::PACKED_INT64_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_int64_array(base)->size()));
+			return true;
+		case Variant::PACKED_FLOAT32_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_float32_array(base)->size()));
+			return true;
+		case Variant::PACKED_FLOAT64_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_float64_array(base)->size()));
+			return true;
+		case Variant::PACKED_STRING_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_string_array(base)->size()));
+			return true;
+		case Variant::PACKED_VECTOR2_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_vector2_array(base)->size()));
+			return true;
+		case Variant::PACKED_VECTOR3_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_vector3_array(base)->size()));
+			return true;
+		case Variant::PACKED_COLOR_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_color_array(base)->size()));
+			return true;
+		case Variant::PACKED_VECTOR4_ARRAY:
+			*(Variant *)p_dst = Variant(int64_t(VariantInternal::get_vector4_array(base)->size()));
+			return true;
+		default:
+			return false;
+	}
 }
 extern "C" int64_t gdjit_string_length(void *p_dst, const void *p_base) {
 	const Variant *base = (const Variant *)p_base;

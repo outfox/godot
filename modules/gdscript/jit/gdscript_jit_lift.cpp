@@ -240,6 +240,398 @@ int addr_type_of(int p_word) {
 	return (p_word & GDScriptFunction::ADDR_TYPE_MASK) >> GDScriptFunction::ADDR_BITS;
 }
 
+struct UtilityFastSpec {
+	const char *name;
+	int kind;
+	int argc;
+};
+
+static const UtilityFastSpec utility_fast_specs[] = {
+	{ "abs", 0, 1 },
+	{ "absi", 1, 1 },
+	{ "absf", 2, 1 },
+	{ "sign", 3, 1 },
+	{ "signi", 4, 1 },
+	{ "signf", 5, 1 },
+	{ "mini", 6, 2 },
+	{ "maxi", 7, 2 },
+	{ "minf", 8, 2 },
+	{ "maxf", 9, 2 },
+	{ "clampi", 10, 3 },
+	{ "clampf", 11, 3 },
+	{ "clamp", 12, 3 },
+	{ "floor", 13, 1 },
+	{ "ceil", 14, 1 },
+	{ "round", 15, 1 },
+	{ "floorf", 16, 1 },
+	{ "ceilf", 17, 1 },
+	{ "roundf", 18, 1 },
+	{ "floori", 19, 1 },
+	{ "ceili", 20, 1 },
+	{ "roundi", 21, 1 },
+	{ "sqrt", 22, 1 },
+	{ "pow", 23, 2 },
+	{ "log", 24, 1 },
+	{ "exp", 25, 1 },
+	{ "sin", JIT_UTIL_SIN, 1 },
+	{ "cos", JIT_UTIL_COS, 1 },
+	{ "tan", JIT_UTIL_TAN, 1 },
+	{ "asin", JIT_UTIL_ASIN, 1 },
+	{ "acos", JIT_UTIL_ACOS, 1 },
+	{ "atan", JIT_UTIL_ATAN, 1 },
+	{ "sinh", JIT_UTIL_SINH, 1 },
+	{ "cosh", JIT_UTIL_COSH, 1 },
+	{ "tanh", JIT_UTIL_TANH, 1 },
+	{ "asinh", JIT_UTIL_ASINH, 1 },
+	{ "acosh", JIT_UTIL_ACOSH, 1 },
+	{ "atanh", JIT_UTIL_ATANH, 1 },
+	{ "deg_to_rad", JIT_UTIL_DEG_TO_RAD, 1 },
+	{ "rad_to_deg", JIT_UTIL_RAD_TO_DEG, 1 },
+	{ "linear_to_db", JIT_UTIL_LINEAR_TO_DB, 1 },
+	{ "db_to_linear", JIT_UTIL_DB_TO_LINEAR, 1 },
+	{ "is_nan", JIT_UTIL_IS_NAN, 1 },
+	{ "is_inf", JIT_UTIL_IS_INF, 1 },
+	{ "is_finite", JIT_UTIL_IS_FINITE, 1 },
+	{ "is_zero_approx", JIT_UTIL_IS_ZERO_APPROX, 1 },
+	{ "fmod", JIT_UTIL_FMOD, 2 },
+	{ "fposmod", JIT_UTIL_FPOSMOD, 2 },
+	{ "atan2", JIT_UTIL_ATAN2, 2 },
+	{ "snappedf", JIT_UTIL_SNAPPEDF, 2 },
+	{ "pingpong", JIT_UTIL_PINGPONG, 2 },
+	{ "angle_difference", JIT_UTIL_ANGLE_DIFFERENCE, 2 },
+	{ "randf", JIT_UTIL_RANDF, 0 },
+	{ "randi", JIT_UTIL_RANDI, 0 },
+	{ "randf_range", JIT_UTIL_RANDF_RANGE, 2 },
+	{ "randi_range", JIT_UTIL_RANDI_RANGE, 2 },
+	{ "randfn", JIT_UTIL_RANDN, 2 },
+	{ "is_equal_approx", JIT_UTIL_IS_EQUAL_APPROX, 2 },
+	{ "posmod", JIT_UTIL_POSMOD, 2 },
+	{ "snappedi", JIT_UTIL_SNAPPEDI, 2 },
+	{ "wrapi", JIT_UTIL_WRAPI, 3 },
+	{ "nearest_po2", JIT_UTIL_NEAREST_PO2, 1 },
+	{ "lerpf", JIT_UTIL_LERPF, 3 },
+	{ "inverse_lerp", JIT_UTIL_INVERSE_LERP, 3 },
+	{ "smoothstep", JIT_UTIL_SMOOTHSTEP, 3 },
+	{ "move_toward", JIT_UTIL_MOVE_TOWARD, 3 },
+	{ "lerp_angle", JIT_UTIL_LERP_ANGLE, 3 },
+	{ "rotate_toward", JIT_UTIL_ROTATE_TOWARD, 3 },
+	{ "wrapf", JIT_UTIL_WRAPF, 3 },
+	{ "remap", JIT_UTIL_REMAP, 5 },
+};
+
+static int utility_fast_kind_from_name(const StringName &p_name) {
+	for (const UtilityFastSpec &spec : utility_fast_specs) {
+		if (p_name == StringName(spec.name)) {
+			return spec.kind;
+		}
+	}
+	return -1;
+}
+
+static int utility_fast_kind_from_validated(Variant::ValidatedUtilityFunction p_fn) {
+	if (!p_fn) {
+		return -1;
+	}
+	for (const UtilityFastSpec &spec : utility_fast_specs) {
+		if (p_fn == Variant::get_validated_utility_function(StringName(spec.name))) {
+			return spec.kind;
+		}
+	}
+	return -1;
+}
+
+static int utility_fast_arity(int p_kind) {
+	for (const UtilityFastSpec &spec : utility_fast_specs) {
+		if (spec.kind == p_kind) {
+			return spec.argc;
+		}
+	}
+	return -1;
+}
+
+enum BuiltinMethodFamily {
+	BMF_VEC2 = 1,
+	BMF_VEC3 = 2,
+	BMF_ARRAY = 3,
+	BMF_DICT = 4,
+	BMF_PACKED = 5,
+	BMF_STRING = 6,
+	BMF_STATIC = 7,
+};
+
+struct BuiltinMethodSpec {
+	Variant::Type type;
+	const char *name;
+	int family;
+	int64_t kind;
+	int min_argc;
+	int max_argc;
+};
+
+static const BuiltinMethodSpec builtin_method_specs[] = {
+	{ Variant::VECTOR2, "length", BMF_VEC2, JIT_BM_VEC2_LENGTH, 0, 0 },
+	{ Variant::VECTOR2, "length_squared", BMF_VEC2, JIT_BM_VEC2_LENGTH_SQUARED, 0, 0 },
+	{ Variant::VECTOR2, "normalized", BMF_VEC2, JIT_BM_VEC2_NORMALIZED, 0, 0 },
+	{ Variant::VECTOR2, "dot", BMF_VEC2, JIT_BM_VEC2_DOT, 1, 1 },
+	{ Variant::VECTOR2, "distance_to", BMF_VEC2, JIT_BM_VEC2_DISTANCE_TO, 1, 1 },
+	{ Variant::VECTOR2, "distance_squared_to", BMF_VEC2, JIT_BM_VEC2_DISTANCE_SQUARED_TO, 1, 1 },
+	{ Variant::VECTOR2, "angle", BMF_VEC2, JIT_BM_VEC2_ANGLE, 0, 0 },
+	{ Variant::VECTOR2, "angle_to", BMF_VEC2, JIT_BM_VEC2_ANGLE_TO, 1, 1 },
+	{ Variant::VECTOR2, "angle_to_point", BMF_VEC2, JIT_BM_VEC2_ANGLE_TO_POINT, 1, 1 },
+	{ Variant::VECTOR2, "move_toward", BMF_VEC2, JIT_BM_VEC2_MOVE_TOWARD, 2, 2 },
+	{ Variant::VECTOR2, "lerp", BMF_VEC2, JIT_BM_VEC2_LERP, 2, 2 },
+	{ Variant::VECTOR3, "length", BMF_VEC3, JIT_BM_VEC3_LENGTH, 0, 0 },
+	{ Variant::VECTOR3, "length_squared", BMF_VEC3, JIT_BM_VEC3_LENGTH_SQUARED, 0, 0 },
+	{ Variant::VECTOR3, "normalized", BMF_VEC3, JIT_BM_VEC3_NORMALIZED, 0, 0 },
+	{ Variant::VECTOR3, "dot", BMF_VEC3, JIT_BM_VEC3_DOT, 1, 1 },
+	{ Variant::VECTOR3, "cross", BMF_VEC3, JIT_BM_VEC3_CROSS, 1, 1 },
+	{ Variant::VECTOR3, "distance_to", BMF_VEC3, JIT_BM_VEC3_DISTANCE_TO, 1, 1 },
+	{ Variant::VECTOR3, "distance_squared_to", BMF_VEC3, JIT_BM_VEC3_DISTANCE_SQUARED_TO, 1, 1 },
+	{ Variant::VECTOR3, "angle_to", BMF_VEC3, JIT_BM_VEC3_ANGLE_TO, 1, 1 },
+	{ Variant::VECTOR3, "move_toward", BMF_VEC3, JIT_BM_VEC3_MOVE_TOWARD, 2, 2 },
+	{ Variant::VECTOR3, "lerp", BMF_VEC3, JIT_BM_VEC3_LERP, 2, 2 },
+	{ Variant::ARRAY, "size", BMF_ARRAY, JIT_BM_ARRAY_SIZE, 0, 0 },
+	{ Variant::ARRAY, "append", BMF_ARRAY, JIT_BM_ARRAY_APPEND, 1, 1 },
+	{ Variant::ARRAY, "push_back", BMF_ARRAY, JIT_BM_ARRAY_APPEND, 1, 1 },
+	{ Variant::ARRAY, "pop_back", BMF_ARRAY, JIT_BM_ARRAY_POP_BACK, 0, 0 },
+	{ Variant::ARRAY, "has", BMF_ARRAY, JIT_BM_ARRAY_HAS, 1, 1 },
+	{ Variant::ARRAY, "find", BMF_ARRAY, JIT_BM_ARRAY_FIND, 1, 2 },
+	{ Variant::ARRAY, "clear", BMF_ARRAY, JIT_BM_ARRAY_CLEAR, 0, 0 },
+	{ Variant::ARRAY, "resize", BMF_ARRAY, JIT_BM_ARRAY_RESIZE, 1, 1 },
+	{ Variant::ARRAY, "push_front", BMF_ARRAY, JIT_BM_ARRAY_PUSH_FRONT, 1, 1 },
+	{ Variant::ARRAY, "pop_front", BMF_ARRAY, JIT_BM_ARRAY_POP_FRONT, 0, 0 },
+	{ Variant::DICTIONARY, "size", BMF_DICT, JIT_BM_DICT_SIZE, 0, 0 },
+	{ Variant::DICTIONARY, "has", BMF_DICT, JIT_BM_DICT_HAS, 1, 1 },
+	{ Variant::DICTIONARY, "get", BMF_DICT, JIT_BM_DICT_GET, 1, 2 },
+	{ Variant::DICTIONARY, "erase", BMF_DICT, JIT_BM_DICT_ERASE, 1, 1 },
+	{ Variant::DICTIONARY, "clear", BMF_DICT, JIT_BM_DICT_CLEAR, 0, 0 },
+	{ Variant::DICTIONARY, "keys", BMF_DICT, JIT_BM_DICT_KEYS, 0, 0 },
+	{ Variant::DICTIONARY, "values", BMF_DICT, JIT_BM_DICT_VALUES, 0, 0 },
+	{ Variant::STRING, "length", BMF_STRING, JIT_BM_STRING_LENGTH, 0, 0 },
+	{ Variant::STRING, "is_empty", BMF_STRING, JIT_BM_STRING_IS_EMPTY, 0, 0 },
+	{ Variant::STRING, "begins_with", BMF_STRING, JIT_BM_STRING_BEGINS_WITH, 1, 1 },
+	{ Variant::STRING, "ends_with", BMF_STRING, JIT_BM_STRING_ENDS_WITH, 1, 1 },
+	{ Variant::STRING, "contains", BMF_STRING, JIT_BM_STRING_CONTAINS, 1, 1 },
+	{ Variant::STRING, "find", BMF_STRING, JIT_BM_STRING_FIND, 1, 2 },
+	{ Variant::STRING, "substr", BMF_STRING, JIT_BM_STRING_SUBSTR, 1, 2 },
+	{ Variant::STRING, "replace", BMF_STRING, JIT_BM_STRING_REPLACE, 2, 2 },
+	{ Variant::STRING, "to_lower", BMF_STRING, JIT_BM_STRING_TO_LOWER, 0, 0 },
+	{ Variant::STRING, "to_upper", BMF_STRING, JIT_BM_STRING_TO_UPPER, 0, 0 },
+	{ Variant::STRING, "strip_edges", BMF_STRING, JIT_BM_STRING_STRIP_EDGES, 0, 2 },
+	{ Variant::STRING, "format", BMF_STRING, JIT_BM_STRING_FORMAT, 1, 2 },
+	{ Variant::PACKED_BYTE_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_BYTE_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_BYTE_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_INT32_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_INT32_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_INT32_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_INT64_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_INT64_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_INT64_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_FLOAT32_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_FLOAT32_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_FLOAT32_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_FLOAT64_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_FLOAT64_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_FLOAT64_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_STRING_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_STRING_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_STRING_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_VECTOR2_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_VECTOR2_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_VECTOR2_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_VECTOR3_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_VECTOR3_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_VECTOR3_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_COLOR_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_COLOR_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_COLOR_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::PACKED_VECTOR4_ARRAY, "size", BMF_PACKED, JIT_BM_PACKED_SIZE, 0, 0 },
+	{ Variant::PACKED_VECTOR4_ARRAY, "append", BMF_PACKED, JIT_BM_PACKED_APPEND, 1, 1 },
+	{ Variant::PACKED_VECTOR4_ARRAY, "resize", BMF_PACKED, JIT_BM_PACKED_RESIZE, 1, 1 },
+	{ Variant::VECTOR2, "from_angle", BMF_STATIC, JIT_BM_STATIC_VEC2_FROM_ANGLE, 1, 1 },
+	{ Variant::COLOR, "from_hsv", BMF_STATIC, JIT_BM_STATIC_COLOR_FROM_HSV, 3, 4 },
+	{ Variant::STRING, "chr", BMF_STATIC, JIT_BM_STATIC_STRING_CHR, 1, 1 },
+};
+
+struct DynamicMethodSpec {
+	const char *name;
+	int64_t kind;
+	int min_argc;
+	int max_argc;
+};
+
+static const DynamicMethodSpec dynamic_method_specs[] = {
+	{ "length", JIT_DM_LENGTH, 0, 0 },
+	{ "has", JIT_DM_HAS, 1, 1 },
+	{ "find", JIT_DM_FIND, 1, 2 },
+	{ "clear", JIT_DM_CLEAR, 0, 0 },
+	{ "append", JIT_DM_APPEND, 1, 1 },
+	{ "push_back", JIT_DM_PUSH_BACK, 1, 1 },
+	{ "pop_back", JIT_DM_POP_BACK, 0, 0 },
+	{ "push_front", JIT_DM_PUSH_FRONT, 1, 1 },
+	{ "pop_front", JIT_DM_POP_FRONT, 0, 0 },
+	{ "resize", JIT_DM_RESIZE, 1, 1 },
+	{ "get", JIT_DM_GET, 1, 2 },
+	{ "erase", JIT_DM_ERASE, 1, 1 },
+	{ "keys", JIT_DM_KEYS, 0, 0 },
+	{ "values", JIT_DM_VALUES, 0, 0 },
+	{ "is_empty", JIT_DM_IS_EMPTY, 0, 0 },
+	{ "begins_with", JIT_DM_BEGINS_WITH, 1, 1 },
+	{ "ends_with", JIT_DM_ENDS_WITH, 1, 1 },
+	{ "contains", JIT_DM_CONTAINS, 1, 1 },
+	{ "substr", JIT_DM_SUBSTR, 1, 2 },
+	{ "replace", JIT_DM_REPLACE, 2, 2 },
+	{ "to_lower", JIT_DM_TO_LOWER, 0, 0 },
+	{ "to_upper", JIT_DM_TO_UPPER, 0, 0 },
+	{ "strip_edges", JIT_DM_STRIP_EDGES, 0, 2 },
+	{ "format", JIT_DM_FORMAT, 1, 2 },
+	{ "length_squared", JIT_DM_LENGTH_SQUARED, 0, 0 },
+	{ "normalized", JIT_DM_NORMALIZED, 0, 0 },
+	{ "dot", JIT_DM_DOT, 1, 1 },
+	{ "distance_to", JIT_DM_DISTANCE_TO, 1, 1 },
+	{ "distance_squared_to", JIT_DM_DISTANCE_SQUARED_TO, 1, 1 },
+	{ "angle", JIT_DM_ANGLE, 0, 0 },
+	{ "angle_to", JIT_DM_ANGLE_TO, 1, 1 },
+	{ "angle_to_point", JIT_DM_ANGLE_TO_POINT, 1, 1 },
+	{ "cross", JIT_DM_CROSS, 1, 1 },
+	{ "move_toward", JIT_DM_MOVE_TOWARD, 2, 2 },
+	{ "lerp", JIT_DM_LERP, 2, 2 },
+};
+
+struct InlineMemberSpec {
+	Variant::Type type;
+	const char *name;
+	int comp;
+};
+
+static const InlineMemberSpec inline_member_specs[] = {
+	{ Variant::VECTOR2, "x", 0 },
+	{ Variant::VECTOR2, "y", 1 },
+	{ Variant::VECTOR3, "x", 0 },
+	{ Variant::VECTOR3, "y", 1 },
+	{ Variant::VECTOR3, "z", 2 },
+	{ Variant::VECTOR4, "x", 0 },
+	{ Variant::VECTOR4, "y", 1 },
+	{ Variant::VECTOR4, "z", 2 },
+	{ Variant::VECTOR4, "w", 3 },
+	{ Variant::COLOR, "r", 0 },
+	{ Variant::COLOR, "g", 1 },
+	{ Variant::COLOR, "b", 2 },
+	{ Variant::COLOR, "a", 3 },
+};
+
+static const InlineMemberSpec *find_inline_member_getter(Variant::ValidatedGetter p_fn) {
+	if (!p_fn) {
+		return nullptr;
+	}
+	for (const InlineMemberSpec &spec : inline_member_specs) {
+		if (p_fn == Variant::get_member_validated_getter(spec.type, StringName(spec.name))) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+static const InlineMemberSpec *find_inline_member_setter(Variant::ValidatedSetter p_fn) {
+	if (!p_fn) {
+		return nullptr;
+	}
+	for (const InlineMemberSpec &spec : inline_member_specs) {
+		if (p_fn == Variant::get_member_validated_setter(spec.type, StringName(spec.name))) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+static const InlineMemberSpec *find_inline_member_by_name(const StringName &p_name) {
+	for (const InlineMemberSpec &spec : inline_member_specs) {
+		if (p_name == StringName(spec.name)) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+static const DynamicMethodSpec *find_dynamic_method_spec(const StringName &p_name) {
+	for (const DynamicMethodSpec &spec : dynamic_method_specs) {
+		if (p_name == StringName(spec.name)) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+static const BuiltinMethodSpec *find_static_method_spec(Variant::Type p_type, const StringName &p_name) {
+	for (const BuiltinMethodSpec &spec : builtin_method_specs) {
+		if (spec.family == BMF_STATIC && spec.type == p_type && p_name == StringName(spec.name)) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+static const BuiltinMethodSpec *find_builtin_method_spec(Variant::ValidatedBuiltInMethod p_fn) {
+	if (!p_fn) {
+		return nullptr;
+	}
+	for (const BuiltinMethodSpec &spec : builtin_method_specs) {
+		if (p_fn == Variant::get_validated_builtin_method(spec.type, StringName(spec.name))) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+static int utility_fast_ret_type(int p_kind) {
+	switch (p_kind) {
+		case JIT_UTIL_RANDI:
+		case JIT_UTIL_RANDI_RANGE:
+		case JIT_UTIL_POSMOD:
+		case JIT_UTIL_SNAPPEDI:
+		case JIT_UTIL_WRAPI:
+		case JIT_UTIL_NEAREST_PO2:
+			return 1;
+		case JIT_UTIL_SIN:
+		case JIT_UTIL_COS:
+		case JIT_UTIL_TAN:
+		case JIT_UTIL_ASIN:
+		case JIT_UTIL_ACOS:
+		case JIT_UTIL_ATAN:
+		case JIT_UTIL_SINH:
+		case JIT_UTIL_COSH:
+		case JIT_UTIL_TANH:
+		case JIT_UTIL_ASINH:
+		case JIT_UTIL_ACOSH:
+		case JIT_UTIL_ATANH:
+		case JIT_UTIL_DEG_TO_RAD:
+		case JIT_UTIL_RAD_TO_DEG:
+		case JIT_UTIL_LINEAR_TO_DB:
+		case JIT_UTIL_DB_TO_LINEAR:
+		case JIT_UTIL_FMOD:
+		case JIT_UTIL_FPOSMOD:
+		case JIT_UTIL_ATAN2:
+		case JIT_UTIL_SNAPPEDF:
+		case JIT_UTIL_PINGPONG:
+		case JIT_UTIL_ANGLE_DIFFERENCE:
+		case JIT_UTIL_RANDF:
+		case JIT_UTIL_RANDF_RANGE:
+		case JIT_UTIL_RANDN:
+		case JIT_UTIL_LERPF:
+		case JIT_UTIL_INVERSE_LERP:
+		case JIT_UTIL_SMOOTHSTEP:
+		case JIT_UTIL_MOVE_TOWARD:
+		case JIT_UTIL_LERP_ANGLE:
+		case JIT_UTIL_ROTATE_TOWARD:
+		case JIT_UTIL_WRAPF:
+		case JIT_UTIL_REMAP:
+			return 2;
+		default:
+			return 0;
+	}
+}
+
 // Decoded instruction boundaries, leaders, and default-argument
 // targets for one function body. Produced by prescan_code() and used
 // for the top-level function and for every inlined target alike (a
@@ -1394,138 +1786,26 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 					int ret_type = 0;
 					int kind = -1;
 					const int u_argc = call_count - 1;
-					if (u_argc >= 1 && 3 >= u_argc) {
+					if (u_argc >= 0 && 5 >= u_argc) {
+						int fast_kind = -1;
 						if (op == GDScriptFunction::OPCODE_CALL_UTILITY_VALIDATED && p_fn->_utilities_ptr) {
 							const int u_id = p_code[ip + 3 + call_count];
 							if (u_id >= 0 && p_fn->_utilities_count > u_id && p_fn->_utilities_ptr[u_id]) {
-								const Variant::ValidatedUtilityFunction ufn = p_fn->_utilities_ptr[u_id];
-								if (u_argc == 1) {
-									if (ufn == Variant::get_validated_utility_function("abs")) {
-										kind = 0;
-									} else if (ufn == Variant::get_validated_utility_function("absi")) {
-										kind = 1;
-									} else if (ufn == Variant::get_validated_utility_function("absf")) {
-										kind = 2;
-									} else if (ufn == Variant::get_validated_utility_function("sign")) {
-										kind = 3;
-									} else if (ufn == Variant::get_validated_utility_function("signi")) {
-										kind = 4;
-									} else if (ufn == Variant::get_validated_utility_function("signf")) {
-										kind = 5;
-									} else if (ufn == Variant::get_validated_utility_function("floor")) {
-										kind = 13;
-									} else if (ufn == Variant::get_validated_utility_function("ceil")) {
-										kind = 14;
-									} else if (ufn == Variant::get_validated_utility_function("round")) {
-										kind = 15;
-									} else if (ufn == Variant::get_validated_utility_function("floorf")) {
-										kind = 16;
-									} else if (ufn == Variant::get_validated_utility_function("ceilf")) {
-										kind = 17;
-									} else if (ufn == Variant::get_validated_utility_function("roundf")) {
-										kind = 18;
-									} else if (ufn == Variant::get_validated_utility_function("floori")) {
-										kind = 19;
-									} else if (ufn == Variant::get_validated_utility_function("ceili")) {
-										kind = 20;
-									} else if (ufn == Variant::get_validated_utility_function("roundi")) {
-										kind = 21;
-									} else if (ufn == Variant::get_validated_utility_function("sqrt")) {
-										kind = 22;
-									} else if (ufn == Variant::get_validated_utility_function("log")) {
-										kind = 24;
-									} else if (ufn == Variant::get_validated_utility_function("exp")) {
-										kind = 25;
-									}
-								} else if (u_argc == 2) {
-									if (ufn == Variant::get_validated_utility_function("mini")) {
-										kind = 6;
-									} else if (ufn == Variant::get_validated_utility_function("maxi")) {
-										kind = 7;
-									} else if (ufn == Variant::get_validated_utility_function("minf")) {
-										kind = 8;
-									} else if (ufn == Variant::get_validated_utility_function("maxf")) {
-										kind = 9;
-									} else if (ufn == Variant::get_validated_utility_function("pow")) {
-										kind = 23;
-									}
-								} else {
-									if (ufn == Variant::get_validated_utility_function("clampi")) {
-										kind = 10;
-									} else if (ufn == Variant::get_validated_utility_function("clampf")) {
-										kind = 11;
-									} else if (ufn == Variant::get_validated_utility_function("clamp")) {
-										kind = 12;
-									}
-								}
+								fast_kind = utility_fast_kind_from_validated(p_fn->_utilities_ptr[u_id]);
 							}
 						} else if (op == GDScriptFunction::OPCODE_CALL_UTILITY && p_fn->_global_names_ptr) {
 							const int u_id = p_code[ip + 3 + call_count];
 							if (u_id >= 0 && u_id < p_fn->_global_names_count) {
-								const StringName &uname = p_fn->_global_names_ptr[u_id];
-								if (u_argc == 1) {
-									if (uname == StringName("abs")) {
-										kind = 0;
-									} else if (uname == StringName("absi")) {
-										kind = 1;
-									} else if (uname == StringName("absf")) {
-										kind = 2;
-									} else if (uname == StringName("sign")) {
-										kind = 3;
-									} else if (uname == StringName("signi")) {
-										kind = 4;
-									} else if (uname == StringName("signf")) {
-										kind = 5;
-									} else if (uname == StringName("floor")) {
-										kind = 13;
-									} else if (uname == StringName("ceil")) {
-										kind = 14;
-									} else if (uname == StringName("round")) {
-										kind = 15;
-									} else if (uname == StringName("floorf")) {
-										kind = 16;
-									} else if (uname == StringName("ceilf")) {
-										kind = 17;
-									} else if (uname == StringName("roundf")) {
-										kind = 18;
-									} else if (uname == StringName("floori")) {
-										kind = 19;
-									} else if (uname == StringName("ceili")) {
-										kind = 20;
-									} else if (uname == StringName("roundi")) {
-										kind = 21;
-									} else if (uname == StringName("sqrt")) {
-										kind = 22;
-									} else if (uname == StringName("log")) {
-										kind = 24;
-									} else if (uname == StringName("exp")) {
-										kind = 25;
-									}
-								} else if (u_argc == 2) {
-									if (uname == StringName("mini")) {
-										kind = 6;
-									} else if (uname == StringName("maxi")) {
-										kind = 7;
-									} else if (uname == StringName("minf")) {
-										kind = 8;
-									} else if (uname == StringName("maxf")) {
-										kind = 9;
-									} else if (uname == StringName("pow")) {
-										kind = 23;
-									}
-								} else {
-									if (uname == StringName("clampi")) {
-										kind = 10;
-									} else if (uname == StringName("clampf")) {
-										kind = 11;
-									} else if (uname == StringName("clamp")) {
-										kind = 12;
-									}
-								}
+								fast_kind = utility_fast_kind_from_name(p_fn->_global_names_ptr[u_id]);
 							}
 						}
+						if (fast_kind >= 0 && utility_fast_arity(fast_kind) == u_argc) {
+							kind = fast_kind;
+						}
 					}
-					if (kind == 1 || kind == 4 || kind == 6 || kind == 7 || kind == 10 || kind == 19 || kind == 20 || kind == 21) {
+					if (kind >= 26) {
+						ret_type = utility_fast_ret_type(kind);
+					} else if (kind == 1 || kind == 4 || kind == 6 || kind == 7 || kind == 10 || kind == 19 || kind == 20 || kind == 21) {
 						ret_type = 1;
 					} else if (kind == 2 || kind == 5 || kind == 8 || kind == 9 || kind == 11 || (kind >= 13 && kind <= 18) || kind == 22 || kind == 23 || kind == 24 || kind == 25) {
 						ret_type = 2;
@@ -2822,6 +3102,43 @@ struct LiftBuild {
 	MIR_item_t math_iu_import_item = nullptr;
 	MIR_item_t math_db_proto_item = nullptr;
 	MIR_item_t math_db_import_item = nullptr;
+	MIR_item_t math_d3_proto_item = nullptr;
+	MIR_item_t math_d3_import_item = nullptr;
+	MIR_item_t math_d5_proto_item = nullptr;
+	MIR_item_t math_d5_import_item = nullptr;
+	MIR_item_t math_bd_proto_item = nullptr;
+	MIR_item_t math_bd_import_item = nullptr;
+	MIR_item_t math_ii_proto_item = nullptr;
+	MIR_item_t math_ii_import_item = nullptr;
+	MIR_item_t math_iii_proto_item = nullptr;
+	MIR_item_t math_iii_import_item = nullptr;
+	MIR_item_t math_di_proto_item = nullptr;
+	MIR_item_t math_di_import_item = nullptr;
+	MIR_item_t method_proto_item = nullptr;
+	MIR_item_t vec2_method_import_item = nullptr;
+	MIR_item_t vec3_method_import_item = nullptr;
+	MIR_item_t array_method_import_item = nullptr;
+	MIR_item_t dict_method_import_item = nullptr;
+	MIR_item_t packed_method_import_item = nullptr;
+	MIR_item_t string_method_import_item = nullptr;
+	MIR_item_t static_method_import_item = nullptr;
+	MIR_item_t dynamic_method_import_item = nullptr;
+	MIR_item_t from_angle_proto_item = nullptr;
+	MIR_item_t from_angle_import_item = nullptr;
+	MIR_item_t color_from_hsv_proto_item = nullptr;
+	MIR_item_t color_from_hsv_import_item = nullptr;
+	MIR_item_t string_chr_import_item = nullptr;
+	MIR_item_t indexed_get_import_item = nullptr;
+	MIR_item_t indexed_set_import_item = nullptr;
+	MIR_item_t string_format_import_item = nullptr;
+	MIR_item_t validated_op_import_item = nullptr;
+	MIR_item_t named_get_validated_import_item = nullptr;
+	MIR_item_t named_set_validated_import_item = nullptr;
+	MIR_item_t named_get_import_item = nullptr;
+	MIR_item_t named_set_import_item = nullptr;
+	MIR_item_t get_member_import_item = nullptr;
+	MIR_item_t set_member_import_item = nullptr;
+	MIR_item_t tri_proto_item = nullptr;
 	MIR_item_t str_value_import_item = nullptr;
 	MIR_item_t op_proto_item = nullptr;
 	MIR_item_t op_import_item = nullptr;
@@ -2847,6 +3164,9 @@ struct LiftBuild {
 	MIR_reg_t da_reg = 0;
 	MIR_reg_t db_reg = 0;
 	MIR_reg_t dc_reg = 0;
+	MIR_reg_t dd_reg = 0;
+	MIR_reg_t de_reg = 0;
+	MIR_reg_t df_reg = 0;
 	MIR_reg_t str_ptr_reg = 0;
 	MIR_reg_t fa_reg = 0;
 	MIR_reg_t fb_reg = 0;
@@ -3273,6 +3593,59 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	MIR_var_t math_db_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_D, "a", 0 }, { MIR_T_D, "b", 0 } };
 	build->math_db_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_db_proto", 1, math_d_res, 3, math_db_args);
 	build->math_db_import_item = MIR_new_import(ctx, "gdjit_math_db");
+	MIR_var_t math_d3_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_D, "a", 0 }, { MIR_T_D, "b", 0 }, { MIR_T_D, "c", 0 } };
+	build->math_d3_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_d3_proto", 1, math_d_res, 4, math_d3_args);
+	build->math_d3_import_item = MIR_new_import(ctx, "gdjit_math_d3");
+	MIR_var_t math_d5_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_D, "a", 0 }, { MIR_T_D, "b", 0 }, { MIR_T_D, "c", 0 }, { MIR_T_D, "d", 0 }, { MIR_T_D, "e", 0 } };
+	build->math_d5_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_d5_proto", 1, math_d_res, 6, math_d5_args);
+	build->math_d5_import_item = MIR_new_import(ctx, "gdjit_math_d5");
+	MIR_var_t math_bd_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_D, "a", 0 }, { MIR_T_D, "b", 0 } };
+	build->math_bd_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_bd_proto", 1, callee_res, 3, math_bd_args);
+	build->math_bd_import_item = MIR_new_import(ctx, "gdjit_math_bd");
+	MIR_var_t math_ii_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_I64, "a", 0 }, { MIR_T_I64, "b", 0 } };
+	build->math_ii_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_ii_proto", 1, callee_res, 3, math_ii_args);
+	build->math_ii_import_item = MIR_new_import(ctx, "gdjit_math_ii");
+	MIR_var_t math_iii_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_I64, "a", 0 }, { MIR_T_I64, "b", 0 }, { MIR_T_I64, "c", 0 } };
+	build->math_iii_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_iii_proto", 1, callee_res, 4, math_iii_args);
+	build->math_iii_import_item = MIR_new_import(ctx, "gdjit_math_iii");
+	MIR_var_t math_di_args[] = { { MIR_T_I64, "kind", 0 }, { MIR_T_D, "a", 0 }, { MIR_T_I64, "b", 0 } };
+	build->math_di_proto_item = MIR_new_proto_arr(ctx, "gdjit_math_di_proto", 1, callee_res, 3, math_di_args);
+	build->math_di_import_item = MIR_new_import(ctx, "gdjit_math_di");
+	MIR_var_t method_args[] = {
+		{ MIR_T_I64, "dst", 0 }, { MIR_T_I64, "base", 0 }, { MIR_T_I64, "kind", 0 },
+		{ MIR_T_I64, "a0", 0 }, { MIR_T_I64, "a1", 0 }, { MIR_T_I64, "a2", 0 }
+	};
+	build->method_proto_item = MIR_new_proto_arr(ctx, "gdjit_method_proto", 1, callee_res, 6, method_args);
+	build->vec2_method_import_item = MIR_new_import(ctx, "gdjit_vec2_method");
+	build->vec3_method_import_item = MIR_new_import(ctx, "gdjit_vec3_method");
+	build->array_method_import_item = MIR_new_import(ctx, "gdjit_array_method");
+	build->dict_method_import_item = MIR_new_import(ctx, "gdjit_dict_method");
+	build->packed_method_import_item = MIR_new_import(ctx, "gdjit_packed_method");
+	build->string_method_import_item = MIR_new_import(ctx, "gdjit_string_method");
+	build->static_method_import_item = MIR_new_import(ctx, "gdjit_static_method");
+	build->dynamic_method_import_item = MIR_new_import(ctx, "gdjit_dynamic_method");
+	MIR_var_t from_angle_args[] = { { MIR_T_I64, "dst", 0 }, { MIR_T_D, "angle", 0 } };
+	build->from_angle_proto_item = MIR_new_proto_arr(ctx, "gdjit_from_angle_proto", 1, callee_res, 2, from_angle_args);
+	build->from_angle_import_item = MIR_new_import(ctx, "gdjit_vec2_from_angle");
+	MIR_var_t color_hsv_args[] = {
+		{ MIR_T_I64, "dst", 0 }, { MIR_T_D, "h", 0 }, { MIR_T_D, "s", 0 },
+		{ MIR_T_D, "v", 0 }, { MIR_T_D, "a", 0 }
+	};
+	build->color_from_hsv_proto_item = MIR_new_proto_arr(ctx, "gdjit_color_hsv_proto", 1, callee_res, 5, color_hsv_args);
+	build->color_from_hsv_import_item = MIR_new_import(ctx, "gdjit_color_from_hsv");
+	build->string_chr_import_item = MIR_new_import(ctx, "gdjit_string_chr");
+	build->indexed_get_import_item = MIR_new_import(ctx, "gdjit_indexed_get");
+	build->indexed_set_import_item = MIR_new_import(ctx, "gdjit_indexed_set");
+	MIR_var_t tri_args[] = { { MIR_T_I64, "a0", 0 }, { MIR_T_I64, "a1", 0 }, { MIR_T_I64, "a2", 0 } };
+	build->tri_proto_item = MIR_new_proto_arr(ctx, "gdjit_tri_proto", 1, callee_res, 3, tri_args);
+	build->string_format_import_item = MIR_new_import(ctx, "gdjit_string_format");
+	build->validated_op_import_item = MIR_new_import(ctx, "gdjit_validated_op");
+	build->named_get_validated_import_item = MIR_new_import(ctx, "gdjit_named_get_validated");
+	build->named_set_validated_import_item = MIR_new_import(ctx, "gdjit_named_set_validated");
+	build->named_get_import_item = MIR_new_import(ctx, "gdjit_named_get");
+	build->named_set_import_item = MIR_new_import(ctx, "gdjit_named_set");
+	build->get_member_import_item = MIR_new_import(ctx, "gdjit_get_member");
+	build->set_member_import_item = MIR_new_import(ctx, "gdjit_set_member");
 	build->str_value_import_item = MIR_new_import(ctx, "gdjit_str_value");
 	MIR_var_t op_args[] = { { MIR_T_I64, "dst", 0 }, { MIR_T_I64, "a", 0 }, { MIR_T_I64, "b", 0 }, { MIR_T_I64, "op", 0 } };
 	build->op_proto_item = MIR_new_proto_arr(ctx, "gdjit_op_proto", 1, callee_res, 4, op_args);
@@ -3304,6 +3677,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	build->da_reg = MIR_new_func_reg(ctx, func, MIR_T_D, "da");
 	build->db_reg = MIR_new_func_reg(ctx, func, MIR_T_D, "db");
 	build->dc_reg = MIR_new_func_reg(ctx, func, MIR_T_D, "dc");
+	build->dd_reg = MIR_new_func_reg(ctx, func, MIR_T_D, "dd");
+	build->de_reg = MIR_new_func_reg(ctx, func, MIR_T_D, "de");
+	build->df_reg = MIR_new_func_reg(ctx, func, MIR_T_D, "df");
 	build->str_ptr_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, "strptr");
 	build->fa_reg = MIR_new_func_reg(ctx, func, MIR_T_F, "fa");
 	build->fb_reg = MIR_new_func_reg(ctx, func, MIR_T_F, "fb");
@@ -5037,6 +5413,136 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			fi.final_slot = ds;
 			return fi;
 		};
+		const auto emit_static_specialized = [&](int p_opcode, int p_cur_ip, int p_incr, int p_ret_word, int p_argc, const int *p_arg_words, int64_t p_kind) -> bool {
+			if (!fast_probe().ok || p_argc < 1 || p_argc > 4) {
+				return false;
+			}
+			const int rslot = p_ret_word & GDScriptFunction::ADDR_MASK;
+			bool ok = addr_type_of(p_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && rslot >= 0 && body.fn->_stack_size > rslot;
+			if (ok) {
+				int tmp = 0;
+				if (promo_reg_for(rslot, tmp) || (body.unbox_active && body.typed_slots.has(rslot))) {
+					ok = false;
+				}
+			}
+			int need[4] = { 0, 0, 0, 0 }; // 0 = double, 1 = int
+			if (p_kind == JIT_BM_STATIC_VEC2_FROM_ANGLE) {
+				need[0] = 0;
+			} else if (p_kind == JIT_BM_STATIC_COLOR_FROM_HSV) {
+				need[0] = need[1] = need[2] = 0;
+				if (p_argc == 4) {
+					need[3] = 0;
+				}
+			} else if (p_kind == JIT_BM_STATIC_STRING_CHR) {
+				need[0] = 1;
+			} else {
+				ok = false;
+			}
+			for (int ai = 0; ok && p_argc > ai; ai++) {
+				const int w = p_arg_words[ai];
+				const int sl = w & GDScriptFunction::ADDR_MASK;
+				if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
+					if (sl < 0 || body.fn->_stack_size <= sl || (body.unbox_active && body.typed_slots.has(sl))) {
+						ok = false;
+					}
+				} else if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+					if (!body.fn->_constants_ptr || sl < 0 || body.fn->_constant_count <= sl) {
+						ok = false;
+					} else {
+						const Variant::Type vt = body.fn->_constants_ptr[sl].get_type();
+						if ((need[ai] == 0 && vt != Variant::INT && vt != Variant::FLOAT) || (need[ai] == 1 && vt != Variant::INT)) {
+							ok = false;
+						}
+					}
+				} else {
+					ok = false;
+				}
+			}
+			if (!ok) {
+				return false;
+			}
+			const FastProbe &probe = fast_probe();
+			const int64_t vs = int64_t(sizeof(Variant));
+			const MIR_label_t fb = MIR_new_label(ctx);
+			const MIR_label_t after = MIR_new_label(ctx);
+			const MIR_reg_t stack = ensure_stack();
+			for (int ai = 0; p_argc > ai; ai++) {
+				const int w = p_arg_words[ai];
+				if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
+					const int sl = w & GDScriptFunction::ADDR_MASK;
+					int pt = 0;
+					const MIR_reg_t pr = promo_reg_for(sl, pt);
+					if (pr) {
+						emit_promo_store(sl, pr, pt, stack);
+					}
+				}
+			}
+			emit_ptr_compute(p_ret_word, build->ia_reg, fb);
+			const auto load_double = [&](const int w, MIR_reg_t dreg) {
+				const int sl = w & GDScriptFunction::ADDR_MASK;
+				if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+					const Variant &cv = body.fn->_constants_ptr[sl];
+					const double dv = cv.get_type() == Variant::INT ? double(int64_t(cv)) : double(cv);
+					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), MIR_new_double_op(ctx, dv)));
+				} else {
+					const MIR_label_t dbl = MIR_new_label(ctx);
+					const MIR_label_t done = MIR_new_label(ctx);
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(sl) * vs + int64_t(probe.type_off), stack, 0, MIR_scale_t(1))));
+					append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, dbl), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+					append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(sl) * vs + int64_t(probe.int_data_off), stack, 0, MIR_scale_t(1))));
+					append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, build->walk_reg)));
+					emit_jmp(done);
+					append_insn(dbl);
+					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(sl) * vs + int64_t(probe.float_data_off), stack, 0, MIR_scale_t(1))));
+					append_insn(done);
+				}
+			};
+			const auto load_int = [&](const int w, MIR_reg_t ireg) {
+				const int sl = w & GDScriptFunction::ADDR_MASK;
+				if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, ireg), MIR_new_int_op(ctx, int64_t(body.fn->_constants_ptr[sl]))));
+				} else {
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(sl) * vs + int64_t(probe.type_off), stack, 0, MIR_scale_t(1))));
+					append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, ireg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(sl) * vs + int64_t(probe.int_data_off), stack, 0, MIR_scale_t(1))));
+				}
+			};
+			if (p_kind == JIT_BM_STATIC_VEC2_FROM_ANGLE) {
+				load_double(p_arg_words[0], build->da_reg);
+				append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->from_angle_proto_item), MIR_new_ref_op(ctx, build->from_angle_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->da_reg)));
+			} else if (p_kind == JIT_BM_STATIC_COLOR_FROM_HSV) {
+				load_double(p_arg_words[0], build->da_reg);
+				load_double(p_arg_words[1], build->db_reg);
+				load_double(p_arg_words[2], build->dc_reg);
+				if (p_argc == 4) {
+					load_double(p_arg_words[3], build->dd_reg);
+				} else {
+					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->dd_reg), MIR_new_double_op(ctx, 1.0)));
+				}
+				append_insn(MIR_new_call_insn(ctx, size_t(8), MIR_new_ref_op(ctx, build->color_from_hsv_proto_item), MIR_new_ref_op(ctx, build->color_from_hsv_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg), MIR_new_reg_op(ctx, build->dc_reg), MIR_new_reg_op(ctx, build->dd_reg)));
+			} else {
+				load_int(p_arg_words[0], build->ib_reg);
+				append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->vassign_proto_item), MIR_new_ref_op(ctx, build->string_chr_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg)));
+			}
+			append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+			emit_jmp(after);
+			append_insn(fb);
+			if (body.promo && body.promo->active && body.promo->active_loop) {
+				promo_sync_loop(*body.promo->active_loop, true);
+			}
+			promo_sync_typed();
+			const int args_id = append_args_for(body.entry, body.code, p_cur_ip, p_incr);
+			emit_dispatch_imm(body.ctx_reg, p_opcode, args_id, p_cur_ip, 0, 0);
+			emit_beq_imm(body.err3_label, 3, build->res_reg);
+			emit_bf(fail_for(p_cur_ip));
+			if (body.promo && body.promo->active && body.promo->active_loop) {
+				promo_reload_loop(*body.promo->active_loop);
+			}
+			promo_reload_typed();
+			append_insn(after);
+			return true;
+		};
 		for (int i = 0; pre->insn_count > i; i++) {
 			pending_after_label = nullptr;
 			const int cur_ip = pre->insns[i].ip;
@@ -5271,6 +5777,88 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							}
 							promo_reload_typed();
 							append_insn(bo_after);
+							continue;
+						}
+					}
+				}
+				if (probe.ok && op_idx >= 0 && body.fn->_operator_funcs_count > op_idx && body.fn->_operator_funcs_ptr) {
+					const Variant::ValidatedOperatorEvaluator opfn = body.fn->_operator_funcs_ptr[op_idx];
+					Variant::Type fmt_rhs = Variant::NIL;
+					int fmt_matches = 0;
+					for (int ft = 0; ft < Variant::VARIANT_MAX; ft++) {
+						const Variant::ValidatedOperatorEvaluator vfn = Variant::get_validated_operator_evaluator(Variant::OP_MODULE, Variant::STRING, Variant::Type(ft));
+						if (vfn && vfn == opfn) {
+							fmt_rhs = Variant::Type(ft);
+							fmt_matches++;
+						}
+					}
+					if (fmt_matches == 1) {
+						const int f_as = a_word & GDScriptFunction::ADDR_MASK;
+						const int f_bs = b_word & GDScriptFunction::ADDR_MASK;
+						const int f_ds = dst_word & GDScriptFunction::ADDR_MASK;
+						const bool f_ac = addr_type_of(a_word) == GDScriptFunction::ADDR_TYPE_CONSTANT;
+						const bool f_bc = addr_type_of(b_word) == GDScriptFunction::ADDR_TYPE_CONSTANT;
+						bool f_ok = addr_type_of(dst_word) == GDScriptFunction::ADDR_TYPE_STACK && f_ds >= 0 && body.fn->_stack_size > f_ds;
+						if (f_ok) {
+							int ftmp = 0;
+							if (promo_reg_for(f_ds, ftmp) || (body.unbox_active && body.typed_slots.has(f_ds))) {
+								f_ok = false;
+							}
+						}
+						if (f_ok) {
+							if (f_ac) {
+								f_ok = body.fn->_constants_ptr && f_as >= 0 && body.fn->_constant_count > f_as && body.fn->_constants_ptr[f_as].get_type() == Variant::STRING;
+							} else {
+								f_ok = addr_type_of(a_word) == GDScriptFunction::ADDR_TYPE_STACK && f_as >= 0 && body.fn->_stack_size > f_as && !(body.unbox_active && body.typed_slots.has(f_as));
+							}
+						}
+						if (f_ok) {
+							if (f_bc) {
+								f_ok = body.fn->_constants_ptr && f_bs >= 0 && body.fn->_constant_count > f_bs && body.fn->_constants_ptr[f_bs].get_type() == fmt_rhs;
+							} else {
+								f_ok = addr_type_of(b_word) == GDScriptFunction::ADDR_TYPE_STACK && f_bs >= 0 && body.fn->_stack_size > f_bs && !(body.unbox_active && body.typed_slots.has(f_bs));
+							}
+						}
+						if (f_ok) {
+							const MIR_label_t f_fb = MIR_new_label(ctx);
+							const MIR_label_t f_after = MIR_new_label(ctx);
+							const int64_t f_vs = int64_t(sizeof(Variant));
+							const MIR_reg_t f_stack = ensure_stack();
+							if (!f_bc) {
+								int fbt = 0;
+								const MIR_reg_t fbreg = promo_reg_for(f_bs, fbt);
+								if (fbreg) {
+									emit_promo_store(f_bs, fbreg, fbt, f_stack);
+								}
+							}
+							if (!f_ac) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(f_as) * f_vs + int64_t(probe.type_off), f_stack, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, f_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::STRING))));
+							}
+							if (!f_bc) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(f_bs) * f_vs + int64_t(probe.type_off), f_stack, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, f_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(fmt_rhs))));
+							}
+							emit_ptr_compute(dst_word, build->ia_reg, f_fb);
+							emit_ptr_compute(a_word, build->ib_reg, f_fb);
+							emit_ptr_compute(b_word, build->t1_reg, f_fb);
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_int_op(ctx, int64_t(uintptr_t(opfn)))));
+							append_insn(MIR_new_call_insn(ctx, size_t(7), MIR_new_ref_op(ctx, build->op_proto_item), MIR_new_ref_op(ctx, build->validated_op_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->t1_reg), MIR_new_reg_op(ctx, build->walk_reg)));
+							emit_jmp(f_after);
+							append_insn(f_fb);
+							if (body.promo && body.promo->active && body.promo->active_loop) {
+								promo_sync_loop(*body.promo->active_loop, true);
+							}
+							promo_sync_typed();
+							const int f_args = append_args_for(body.entry, bcode, cur_ip, incr);
+							emit_dispatch_imm(body.ctx_reg, opcode, f_args, cur_ip, 0, 0);
+							emit_beq_imm(body.err3_label, 3, build->res_reg);
+							emit_bf(fail_for(cur_ip));
+							if (body.promo && body.promo->active && body.promo->active_loop) {
+								promo_reload_loop(*body.promo->active_loop);
+							}
+							promo_reload_typed();
+							append_insn(f_after);
 							continue;
 						}
 					}
@@ -7186,18 +7774,31 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(dst_slot) * variant_size + coff, stack_reg5, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->da_reg)));
 							}
 							emit_jmp(after_label);
-} else if (op_word == Variant::OP_ADD && fb_dom == int(Variant::STRING)) {
-							fb_miss_needed = true;
-							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(a_slot) * variant_size + int64_t(probe.type_off), stack_reg5, 0, MIR_scale_t(1))));
-							append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::STRING))));
-							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(b_slot) * variant_size + int64_t(probe.type_off), stack_reg5, 0, MIR_scale_t(1))));
-							append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::STRING))));
+					} else if ((op_word == Variant::OP_ADD || op_word == Variant::OP_MODULE) && fb_dom == int(Variant::STRING)) {
+						fb_miss_needed = true;
+						if (op_word == Variant::OP_MODULE) {
+							if (!a_is_const_op) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(a_slot) * variant_size + int64_t(probe.type_off), stack_reg5, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::STRING))));
+							}
 							emit_ptr_compute(dst_word, build->ia_reg, helper_label);
 							emit_ptr_compute(a_word, build->ib_reg, helper_label);
 							emit_ptr_compute(b_word, build->t1_reg, helper_label);
-							emit_string_add_call(build->ia_reg, build->ib_reg, build->t1_reg);
-							append_insn(MIR_new_insn(ctx, MIR_BF, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg)));
+							append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->tri_proto_item), MIR_new_ref_op(ctx, build->string_format_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->t1_reg)));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
 							emit_jmp(after_label);
+						} else {
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(a_slot) * variant_size + int64_t(probe.type_off), stack_reg5, 0, MIR_scale_t(1))));
+						append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::STRING))));
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(b_slot) * variant_size + int64_t(probe.type_off), stack_reg5, 0, MIR_scale_t(1))));
+						append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::STRING))));
+						emit_ptr_compute(dst_word, build->ia_reg, helper_label);
+						emit_ptr_compute(a_word, build->ib_reg, helper_label);
+						emit_ptr_compute(b_word, build->t1_reg, helper_label);
+						emit_string_add_call(build->ia_reg, build->ib_reg, build->t1_reg);
+						append_insn(MIR_new_insn(ctx, MIR_BF, MIR_new_label_op(ctx, fb_miss_label), MIR_new_reg_op(ctx, build->tag_reg)));
+						emit_jmp(after_label);
+						}
 						} else if (is_negate) {
 							if (!a_is_const_op) {
 								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(a_slot) * variant_size + int64_t(probe.type_off), stack_reg5, 0, MIR_scale_t(1))));
@@ -7540,6 +8141,333 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_beq_imm(end_label, 2, build->res_reg);
 					append_insn(after_label);
 					continue;
+				}
+			}
+			if ((opcode == GDScriptFunction::OPCODE_GET_NAMED || opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_NAMED || opcode == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED) && fast_probe().ok && !body.unbox_active) {
+				const int mn_w0 = bcode[cur_ip + 1];
+				const int mn_w1 = bcode[cur_ip + 2];
+				const int mn_aux = bcode[cur_ip + 3];
+				const bool mn_get = opcode == GDScriptFunction::OPCODE_GET_NAMED || opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED;
+				const bool mn_validated = opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED;
+				bool mn_ok = true;
+				int64_t mn_aux_ptr = 0;
+				if (mn_validated) {
+					if (opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED) {
+						if (!body.fn->_getters_ptr || mn_aux < 0 || body.fn->_getters_count <= mn_aux) {
+							mn_ok = false;
+						} else {
+							mn_aux_ptr = int64_t(uintptr_t(body.fn->_getters_ptr[mn_aux]));
+						}
+					} else {
+						if (!body.fn->_setters_ptr || mn_aux < 0 || body.fn->_setters_count <= mn_aux) {
+							mn_ok = false;
+						} else {
+							mn_aux_ptr = int64_t(uintptr_t(body.fn->_setters_ptr[mn_aux]));
+						}
+					}
+				} else {
+					if (!body.fn->_global_names_ptr || mn_aux < 0 || body.fn->_global_names_count <= mn_aux) {
+						mn_ok = false;
+					} else {
+						mn_aux_ptr = int64_t(uintptr_t(&body.fn->_global_names_ptr[mn_aux]));
+					}
+				}
+				const auto mn_addr_ok = [&](int p_w, bool p_allow_const, bool p_allow_promo) {
+					const int at = addr_type_of(p_w);
+					const int idx = p_w & GDScriptFunction::ADDR_MASK;
+					if (at == GDScriptFunction::ADDR_TYPE_STACK) {
+						if (idx < 0 || body.fn->_stack_size <= idx) {
+							return false;
+						}
+						int tmp = 0;
+						if (promo_reg_for(idx, tmp) && !p_allow_promo) {
+							return false;
+						}
+						return true;
+					}
+					if (at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+						return p_allow_const && body.fn->_constants_ptr && idx >= 0 && body.fn->_constant_count > idx;
+					}
+					if (at == GDScriptFunction::ADDR_TYPE_MEMBER) {
+						return idx >= 0;
+					}
+					return false;
+				};
+				if (mn_ok) {
+					if (mn_get) {
+						mn_ok = mn_addr_ok(mn_w0, true, false) && mn_addr_ok(mn_w1, false, false);
+					} else {
+						mn_ok = mn_addr_ok(mn_w0, false, false) && mn_addr_ok(mn_w1, true, true);
+					}
+				}
+				if (mn_ok) {
+					const MIR_label_t mn_fb = MIR_new_label(ctx);
+					const MIR_label_t mn_after = MIR_new_label(ctx);
+					const MIR_reg_t mn_stack = ensure_stack();
+					if (!mn_get && addr_type_of(mn_w1) == GDScriptFunction::ADDR_TYPE_STACK) {
+						const int vslot = mn_w1 & GDScriptFunction::ADDR_MASK;
+						int vtype = 0;
+						const MIR_reg_t vreg = promo_reg_for(vslot, vtype);
+						if (vreg) {
+							emit_promo_store(vslot, vreg, vtype, mn_stack);
+						}
+					}
+					if (mn_get) {
+						emit_ptr_compute(mn_w0, build->ib_reg, mn_fb);
+						emit_ptr_compute(mn_w1, build->ia_reg, mn_fb);
+					} else {
+						emit_ptr_compute(mn_w0, build->ia_reg, mn_fb);
+						emit_ptr_compute(mn_w1, build->ib_reg, mn_fb);
+					}
+					const InlineMemberSpec *im = nullptr;
+					if (mn_validated) {
+						im = mn_get ? find_inline_member_getter(body.fn->_getters_ptr[mn_aux]) : find_inline_member_setter(body.fn->_setters_ptr[mn_aux]);
+					} else if (body.fn->_global_names_ptr) {
+						im = find_inline_member_by_name(body.fn->_global_names_ptr[mn_aux]);
+					}
+					if (im) {
+						const FastProbe &mprobe = fast_probe();
+						const bool mf32 = im->type == Variant::COLOR || sizeof(real_t) == 4;
+						const int64_t mcsize = mf32 ? 4 : 8;
+						const int64_t mcoff = int64_t(mprobe.int_data_off) + int64_t(im->comp) * mcsize;
+						if (!mn_validated) {
+							const MIR_label_t mt_ok = MIR_new_label(ctx);
+							if (mn_get) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(mprobe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
+							} else {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(mprobe.type_off), build->ia_reg, 0, MIR_scale_t(1))));
+							}
+							if (im->type == Variant::COLOR) {
+								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mt_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::COLOR))));
+							} else {
+								if (im->comp < 2) {
+									append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mt_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::VECTOR2))));
+								}
+								if (im->comp < 3) {
+									append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mt_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::VECTOR3))));
+								}
+								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mt_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::VECTOR4))));
+							}
+							emit_jmp(mn_fb);
+							append_insn(mt_ok);
+							if (!mn_get) {
+								const MIR_label_t mv_ok = MIR_new_label(ctx);
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(mprobe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mv_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+								emit_jmp(mn_fb);
+								append_insn(mv_ok);
+							}
+						}
+						if (mn_get) {
+							const MIR_label_t md_ok = MIR_new_label(ctx);
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(mprobe.type_off), build->ia_reg, 0, MIR_scale_t(1))));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, md_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, md_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, md_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::BOOL))));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, md_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::NIL))));
+							emit_jmp(mn_fb);
+							append_insn(md_ok);
+							if (mf32) {
+								append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_mem_op(ctx, MIR_T_F, mcoff, build->ib_reg, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+							} else {
+								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, mcoff, build->ib_reg, 0, MIR_scale_t(1))));
+							}
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(mprobe.type_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(mprobe.float_data_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->da_reg)));
+						} else {
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(mprobe.float_data_off), build->ib_reg, 0, MIR_scale_t(1))));
+							if (mf32) {
+								append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, build->da_reg)));
+								append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, mcoff, build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->fa_reg)));
+							} else {
+								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, mcoff, build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->da_reg)));
+							}
+						}
+					} else {
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, mn_aux_ptr)));
+						MIR_item_t mn_import = nullptr;
+						if (mn_get) {
+							mn_import = mn_validated ? build->named_get_validated_import_item : build->named_get_import_item;
+						} else {
+							mn_import = mn_validated ? build->named_set_validated_import_item : build->named_set_import_item;
+						}
+						if (!mn_get && !mn_validated) {
+							append_insn(MIR_new_call_insn(ctx, size_t(7), MIR_new_ref_op(ctx, build->op_proto_item), MIR_new_ref_op(ctx, mn_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, body.ctx_reg)));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, body.err3_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 3)));
+						} else {
+							append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->tri_proto_item), MIR_new_ref_op(ctx, mn_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+						}
+						append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mn_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+					}
+					emit_jmp(mn_after);
+					append_insn(mn_fb);
+					if (body.promo && body.promo->active && body.promo->active_loop) {
+						promo_sync_loop(*body.promo->active_loop, true);
+					}
+					promo_sync_typed();
+					const int mn_args = append_args_for(body.entry, bcode, cur_ip, incr);
+					emit_dispatch_imm(body.ctx_reg, opcode, mn_args, cur_ip, 0, 0);
+					emit_beq_imm(body.err3_label, 3, build->res_reg);
+					emit_bf(fail_for(cur_ip));
+					if (body.promo && body.promo->active && body.promo->active_loop) {
+						promo_reload_loop(*body.promo->active_loop);
+					}
+					promo_reload_typed();
+					append_insn(mn_after);
+					continue;
+				}
+			}
+			if ((opcode == GDScriptFunction::OPCODE_GET_MEMBER || opcode == GDScriptFunction::OPCODE_SET_MEMBER) && fast_probe().ok && !body.unbox_active) {
+				const int gm_w = bcode[cur_ip + 1];
+				const int gm_name = bcode[cur_ip + 2];
+				const bool gm_get = opcode == GDScriptFunction::OPCODE_GET_MEMBER;
+				bool gm_ok = body.fn->_global_names_ptr && gm_name >= 0 && body.fn->_global_names_count > gm_name;
+				const int gm_at = addr_type_of(gm_w);
+				const int gm_slot = gm_w & GDScriptFunction::ADDR_MASK;
+				if (gm_ok) {
+					if (gm_at == GDScriptFunction::ADDR_TYPE_STACK) {
+						if (gm_slot < 0 || body.fn->_stack_size <= gm_slot) {
+							gm_ok = false;
+						} else {
+							int tmp = 0;
+							if (promo_reg_for(gm_slot, tmp) && gm_get) {
+								gm_ok = false;
+							}
+						}
+					} else if (gm_at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+						gm_ok = !gm_get && body.fn->_constants_ptr && gm_slot >= 0 && body.fn->_constant_count > gm_slot;
+					} else if (gm_at == GDScriptFunction::ADDR_TYPE_MEMBER) {
+						gm_ok = gm_slot >= 0;
+					} else {
+						gm_ok = false;
+					}
+				}
+				if (gm_ok) {
+					const MIR_label_t gm_fb = MIR_new_label(ctx);
+					const MIR_label_t gm_after = MIR_new_label(ctx);
+					const MIR_reg_t gm_stack = ensure_stack();
+					if (!gm_get && gm_at == GDScriptFunction::ADDR_TYPE_STACK) {
+						int vt = 0;
+						const MIR_reg_t vr = promo_reg_for(gm_slot, vt);
+						if (vr) {
+							emit_promo_store(gm_slot, vr, vt, gm_stack);
+						}
+					}
+					emit_ptr_compute(gm_w, build->ia_reg, gm_fb);
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, int64_t(uintptr_t(&body.fn->_global_names_ptr[gm_name])))));
+					append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->tri_proto_item), MIR_new_ref_op(ctx, gm_get ? build->get_member_import_item : build->set_member_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, body.ctx_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+					append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, gm_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+					emit_jmp(gm_after);
+					append_insn(gm_fb);
+					if (body.promo && body.promo->active && body.promo->active_loop) {
+						promo_sync_loop(*body.promo->active_loop, true);
+					}
+					promo_sync_typed();
+					const int gm_args = append_args_for(body.entry, bcode, cur_ip, incr);
+					emit_dispatch_imm(body.ctx_reg, opcode, gm_args, cur_ip, 0, 0);
+					emit_beq_imm(body.err3_label, 3, build->res_reg);
+					emit_bf(fail_for(cur_ip));
+					if (body.promo && body.promo->active && body.promo->active_loop) {
+						promo_reload_loop(*body.promo->active_loop);
+					}
+					promo_reload_typed();
+					append_insn(gm_after);
+					continue;
+				}
+			}
+			if ((opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED) && fast_probe().ok && !body.unbox_active) {
+				const int pk_index = bcode[cur_ip + 4];
+				bool pk_is_get = opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED;
+				bool pk_supported = false;
+				int64_t pk_fn_ptr = 0;
+				if (pk_is_get && body.fn->_indexed_getters_ptr && pk_index >= 0 && body.fn->_indexed_getters_count > pk_index) {
+					const Variant::ValidatedIndexedGetter getter = body.fn->_indexed_getters_ptr[pk_index];
+					for (int pt = int(Variant::PACKED_BYTE_ARRAY); pt <= int(Variant::PACKED_VECTOR4_ARRAY); pt++) {
+						if (getter == Variant::get_member_validated_indexed_getter(Variant::Type(pt))) {
+							pk_supported = true;
+							pk_fn_ptr = int64_t(uintptr_t(getter));
+							break;
+						}
+					}
+				} else if (!pk_is_get && body.fn->_indexed_setters_ptr && pk_index >= 0 && body.fn->_indexed_setters_count > pk_index) {
+					const Variant::ValidatedIndexedSetter setter = body.fn->_indexed_setters_ptr[pk_index];
+					for (int pt = int(Variant::PACKED_BYTE_ARRAY); pt <= int(Variant::PACKED_VECTOR4_ARRAY); pt++) {
+						if (setter == Variant::get_member_validated_indexed_setter(Variant::Type(pt))) {
+							pk_supported = true;
+							pk_fn_ptr = int64_t(uintptr_t(setter));
+							break;
+						}
+					}
+				}
+				if (pk_supported) {
+					const int pk_base_word = bcode[cur_ip + 1];
+					const int pk_index_word = bcode[cur_ip + 2];
+					const int pk_other_word = bcode[cur_ip + 3];
+					const int pk_base_slot = pk_base_word & GDScriptFunction::ADDR_MASK;
+					const int pk_index_slot = pk_index_word & GDScriptFunction::ADDR_MASK;
+					const int pk_other_slot = pk_other_word & GDScriptFunction::ADDR_MASK;
+					bool pk_ok = addr_type_of(pk_base_word) == GDScriptFunction::ADDR_TYPE_STACK && pk_base_slot >= 0 && body.fn->_stack_size > pk_base_slot && addr_type_of(pk_other_word) == GDScriptFunction::ADDR_TYPE_STACK && pk_other_slot >= 0 && body.fn->_stack_size > pk_other_slot;
+					if (pk_ok) {
+						int pktmp = 0;
+						if (promo_reg_for(pk_base_slot, pktmp) || (pk_is_get && promo_reg_for(pk_other_slot, pktmp))) {
+							pk_ok = false;
+						}
+					}
+					if (pk_ok) {
+						if (addr_type_of(pk_index_word) == GDScriptFunction::ADDR_TYPE_STACK) {
+							pk_ok = pk_index_slot >= 0 && body.fn->_stack_size > pk_index_slot;
+						} else if (addr_type_of(pk_index_word) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+							pk_ok = body.fn->_constants_ptr && pk_index_slot >= 0 && body.fn->_constant_count > pk_index_slot;
+						} else {
+							pk_ok = false;
+						}
+					}
+					if (pk_ok) {
+						const MIR_label_t pk_fb = MIR_new_label(ctx);
+						const MIR_label_t pk_after = MIR_new_label(ctx);
+						const MIR_reg_t pk_stack = ensure_stack();
+						if (addr_type_of(pk_index_word) == GDScriptFunction::ADDR_TYPE_STACK) {
+							int pkit = 0;
+							const MIR_reg_t pkir = promo_reg_for(pk_index_slot, pkit);
+							if (pkir) {
+								emit_promo_store(pk_index_slot, pkir, pkit, pk_stack);
+							}
+						}
+						if (!pk_is_get) {
+							int pkot = 0;
+							const MIR_reg_t pkor = promo_reg_for(pk_other_slot, pkot);
+							if (pkor) {
+								emit_promo_store(pk_other_slot, pkor, pkot, pk_stack);
+							}
+						}
+						emit_ptr_compute(pk_other_word, build->ia_reg, pk_fb);
+						emit_ptr_compute(pk_base_word, build->ib_reg, pk_fb);
+						emit_ptr_compute(pk_index_word, build->walk_reg, pk_fb);
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, pk_fn_ptr)));
+						if (pk_is_get) {
+							append_insn(MIR_new_call_insn(ctx, size_t(7), MIR_new_ref_op(ctx, build->op_proto_item), MIR_new_ref_op(ctx, build->indexed_get_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+						} else {
+							append_insn(MIR_new_call_insn(ctx, size_t(7), MIR_new_ref_op(ctx, build->op_proto_item), MIR_new_ref_op(ctx, build->indexed_set_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+						}
+						append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, pk_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+						emit_jmp(pk_after);
+						append_insn(pk_fb);
+						if (body.promo && body.promo->active && body.promo->active_loop) {
+							promo_sync_loop(*body.promo->active_loop, true);
+						}
+						promo_sync_typed();
+						const int pk_args = append_args_for(body.entry, bcode, cur_ip, incr);
+						emit_dispatch_imm(body.ctx_reg, opcode, pk_args, cur_ip, 0, 0);
+						emit_beq_imm(body.err3_label, 3, build->res_reg);
+						emit_bf(fail_for(cur_ip));
+						if (body.promo && body.promo->active && body.promo->active_loop) {
+							promo_reload_loop(*body.promo->active_loop);
+						}
+						promo_reload_typed();
+						append_insn(pk_after);
+						continue;
+					}
 				}
 			}
 			if ((opcode == GDScriptFunction::OPCODE_GET_KEYED || opcode == GDScriptFunction::OPCODE_SET_KEYED || opcode == GDScriptFunction::OPCODE_GET_KEYED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_KEYED_VALIDATED || opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED) && (array_probe().ok || dict_probe().ok) && fast_probe().ok) {
@@ -8129,6 +9057,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							noarg_import = build->array_size_import_item;
 						} else if (body.fn->_builtin_methods_ptr[b_method_idx] == Variant::get_validated_builtin_method(Variant::DICTIONARY, StringName("size"))) {
 							noarg_import = build->dict_size_import_item;
+						} else {
+							const BuiltinMethodSpec *nsp = find_builtin_method_spec(body.fn->_builtin_methods_ptr[b_method_idx]);
+							if (nsp && nsp->family == BMF_PACKED && nsp->kind == JIT_BM_PACKED_SIZE) {
+								noarg_import = build->array_or_dict_size_import_item;
+							}
 						}
 						if (noarg_import) {
 							bool noarg_shape = addr_type_of(b_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && b_ret_slot >= 0 && body.fn->_stack_size > b_ret_slot;
@@ -8294,6 +9227,166 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 				}
 			}
+			if ((opcode == GDScriptFunction::OPCODE_CALL_RETURN || opcode == GDScriptFunction::OPCODE_CALL) && fast_probe().ok && !body.unbox_active) {
+				const int dcount = bcode[cur_ip + 1];
+				if (dcount >= 2 && cur_ip + 3 + dcount < body.fn->_code_size) {
+					const int d_nargs = dcount - 2;
+					const int d_argc_word = bcode[cur_ip + 2 + dcount];
+					const int d_name_idx = bcode[cur_ip + 3 + dcount];
+					if (d_nargs >= 0 && d_nargs <= 3 && d_argc_word == d_nargs && d_name_idx >= 0 && d_name_idx < body.fn->_global_names_count && body.fn->_global_names_ptr) {
+						const DynamicMethodSpec *dsp = find_dynamic_method_spec(body.fn->_global_names_ptr[d_name_idx]);
+						if (dsp && d_nargs >= dsp->min_argc && d_nargs <= dsp->max_argc) {
+							const int d_base_word = bcode[cur_ip + 2 + d_nargs];
+							const int d_ret_word = bcode[cur_ip + 3 + d_nargs];
+							const bool d_call_stmt = opcode == GDScriptFunction::OPCODE_CALL;
+							const int d_base_slot = d_base_word & GDScriptFunction::ADDR_MASK;
+							bool d_shape_ok = addr_type_of(d_base_word) == GDScriptFunction::ADDR_TYPE_STACK && d_base_slot >= 0 && body.fn->_stack_size > d_base_slot;
+							if (d_shape_ok) {
+								int dtmp = 0;
+								if (promo_reg_for(d_base_slot, dtmp) || (body.unbox_active && body.typed_slots.has(d_base_slot))) {
+									d_shape_ok = false;
+								}
+							}
+							if (d_shape_ok && !d_call_stmt) {
+								const int d_ret_slot = d_ret_word & GDScriptFunction::ADDR_MASK;
+								d_shape_ok = addr_type_of(d_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && d_ret_slot >= 0 && body.fn->_stack_size > d_ret_slot;
+								if (d_shape_ok) {
+									int dtmp = 0;
+									if (promo_reg_for(d_ret_slot, dtmp) || (body.unbox_active && body.typed_slots.has(d_ret_slot))) {
+										d_shape_ok = false;
+									}
+								}
+							}
+							for (int di = 0; d_shape_ok && d_nargs > di; di++) {
+								const int dw = bcode[cur_ip + 2 + di];
+								const int ds = dw & GDScriptFunction::ADDR_MASK;
+								if (addr_type_of(dw) == GDScriptFunction::ADDR_TYPE_STACK) {
+									if (ds < 0 || body.fn->_stack_size <= ds || (body.unbox_active && body.typed_slots.has(ds))) {
+										d_shape_ok = false;
+									}
+								} else if (addr_type_of(dw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+									if (!body.fn->_constants_ptr || ds < 0 || body.fn->_constant_count <= ds) {
+										d_shape_ok = false;
+									}
+								} else {
+									d_shape_ok = false;
+								}
+							}
+							if (d_shape_ok) {
+								const MIR_label_t d_fb = MIR_new_label(ctx);
+								const MIR_label_t d_after = MIR_new_label(ctx);
+								const MIR_reg_t d_stack = ensure_stack();
+								for (int di = 0; d_nargs > di; di++) {
+									const int dw = bcode[cur_ip + 2 + di];
+									if (addr_type_of(dw) == GDScriptFunction::ADDR_TYPE_STACK) {
+										const int ds = dw & GDScriptFunction::ADDR_MASK;
+										int dt = 0;
+										const MIR_reg_t dpr = promo_reg_for(ds, dt);
+										if (dpr) {
+											emit_promo_store(ds, dpr, dt, d_stack);
+										}
+									}
+								}
+								if (d_call_stmt) {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, 0)));
+								} else {
+									emit_ptr_compute(d_ret_word, build->ia_reg, d_fb);
+								}
+								emit_ptr_compute(d_base_word, build->ib_reg, d_fb);
+								if (d_nargs >= 1) {
+									emit_ptr_compute(bcode[cur_ip + 2], build->walk_reg, d_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_int_op(ctx, 0)));
+								}
+								if (d_nargs >= 2) {
+									emit_ptr_compute(bcode[cur_ip + 3], build->walk_key_reg, d_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_int_op(ctx, 0)));
+								}
+								if (d_nargs >= 3) {
+									emit_ptr_compute(bcode[cur_ip + 4], build->dict_tmp_reg, d_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_tmp_reg), MIR_new_int_op(ctx, 0)));
+								}
+								MIR_item_t d_import = build->dynamic_method_import_item;
+								int64_t d_kind = dsp->kind;
+								const StringName &dname = body.fn->_global_names_ptr[d_name_idx];
+								if (dname == StringName("is_empty")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_IS_EMPTY;
+								} else if (dname == StringName("begins_with")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_BEGINS_WITH;
+								} else if (dname == StringName("ends_with")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_ENDS_WITH;
+								} else if (dname == StringName("contains")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_CONTAINS;
+								} else if (dname == StringName("substr")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_SUBSTR;
+								} else if (dname == StringName("replace")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_REPLACE;
+								} else if (dname == StringName("to_lower")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_TO_LOWER;
+								} else if (dname == StringName("to_upper")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_TO_UPPER;
+								} else if (dname == StringName("strip_edges")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_STRIP_EDGES;
+								} else if (dname == StringName("format")) {
+									d_import = build->string_method_import_item;
+									d_kind = JIT_BM_STRING_FORMAT;
+								} else if (dname == StringName("get")) {
+									d_import = build->dict_method_import_item;
+									d_kind = JIT_BM_DICT_GET;
+								} else if (dname == StringName("erase")) {
+									d_import = build->dict_method_import_item;
+									d_kind = JIT_BM_DICT_ERASE;
+								} else if (dname == StringName("keys")) {
+									d_import = build->dict_method_import_item;
+									d_kind = JIT_BM_DICT_KEYS;
+								} else if (dname == StringName("values")) {
+									d_import = build->dict_method_import_item;
+									d_kind = JIT_BM_DICT_VALUES;
+								} else if (dname == StringName("pop_back")) {
+									d_import = build->array_method_import_item;
+									d_kind = JIT_BM_ARRAY_POP_BACK;
+								} else if (dname == StringName("push_front")) {
+									d_import = build->array_method_import_item;
+									d_kind = JIT_BM_ARRAY_PUSH_FRONT;
+								} else if (dname == StringName("pop_front")) {
+									d_import = build->array_method_import_item;
+									d_kind = JIT_BM_ARRAY_POP_FRONT;
+								}
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_int_op(ctx, d_kind)));
+								append_insn(MIR_new_call_insn(ctx, size_t(9), MIR_new_ref_op(ctx, build->method_proto_item), MIR_new_ref_op(ctx, d_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_reg_op(ctx, build->dict_tmp_reg)));
+								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, d_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+								emit_jmp(d_after);
+								append_insn(d_fb);
+								if (body.promo && body.promo->active && body.promo->active_loop) {
+									promo_sync_loop(*body.promo->active_loop, true);
+								}
+								promo_sync_typed();
+								const int d_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+								emit_dispatch_imm(body.ctx_reg, opcode, d_args_id, cur_ip, 0, 0);
+								emit_beq_imm(body.err3_label, 3, build->res_reg);
+								emit_bf(fail_for(cur_ip));
+								if (body.promo && body.promo->active && body.promo->active_loop) {
+									promo_reload_loop(*body.promo->active_loop);
+								}
+								promo_reload_typed();
+								append_insn(d_after);
+								continue;
+							}
+						}
+					}
+				}
+			}
 			if (opcode == GDScriptFunction::OPCODE_CALL_RETURN && fast_probe().ok && !body.unbox_active) {
 				const int crcount = bcode[cur_ip + 1];
 				const int crargc = crcount >= 0 && cur_ip + 2 + crcount < body.fn->_code_size ? bcode[cur_ip + 2 + crcount] : -1;
@@ -8392,6 +9485,262 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 				}
 			}
+			if (opcode == GDScriptFunction::OPCODE_CALL_BUILTIN_TYPE_VALIDATED && fast_probe().ok && !body.unbox_active) {
+				const int bcount = bcode[cur_ip + 1];
+				if (bcount >= 2 && cur_ip + 5 + (bcount - 2) < body.fn->_code_size) {
+					const int b_argc = bcount - 2;
+					const int b_argc_word = bcode[cur_ip + 2 + bcount];
+					const int b_method_idx = bcode[cur_ip + 3 + bcount];
+					if (b_argc >= 0 && b_argc <= 4 && b_argc_word == b_argc && b_method_idx >= 0 && body.fn->_builtin_methods_count > b_method_idx && body.fn->_builtin_methods_ptr) {
+						const BuiltinMethodSpec *msp = find_builtin_method_spec(body.fn->_builtin_methods_ptr[b_method_idx]);
+						if (msp && b_argc >= msp->min_argc && b_argc <= msp->max_argc && (msp->family == BMF_STATIC || b_argc <= 3)) {
+							const int m_base_word = bcode[cur_ip + 2 + b_argc];
+							const int m_ret_word = bcode[cur_ip + 3 + b_argc];
+							if (msp->family == BMF_STATIC) {
+								int sargs[4] = { 0, 0, 0, 0 };
+								for (int si = 0; si < b_argc; si++) {
+									sargs[si] = bcode[cur_ip + 2 + si];
+								}
+								if (emit_static_specialized(opcode, cur_ip, incr, m_ret_word, b_argc, sargs, msp->kind)) {
+									continue;
+								}
+							}
+							const int m_base_slot = m_base_word & GDScriptFunction::ADDR_MASK;
+							const int m_ret_slot = m_ret_word & GDScriptFunction::ADDR_MASK;
+							bool m_shape_ok = addr_type_of(m_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && m_ret_slot >= 0 && body.fn->_stack_size > m_ret_slot;
+							if (m_shape_ok) {
+								int mtmp = 0;
+								if (promo_reg_for(m_ret_slot, mtmp) || (body.unbox_active && body.typed_slots.has(m_ret_slot))) {
+									m_shape_ok = false;
+								}
+							}
+							const int m_base_type = addr_type_of(m_base_word);
+							if (m_shape_ok && msp->family != BMF_STATIC) {
+								if (m_base_type == GDScriptFunction::ADDR_TYPE_STACK) {
+									if (m_base_slot < 0 || body.fn->_stack_size <= m_base_slot) {
+										m_shape_ok = false;
+									} else {
+										int mtmp = 0;
+										if (promo_reg_for(m_base_slot, mtmp) || (body.unbox_active && body.typed_slots.has(m_base_slot))) {
+											m_shape_ok = false;
+										}
+									}
+								} else if (m_base_type == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+									if (!body.fn->_constants_ptr || m_base_slot < 0 || body.fn->_constant_count <= m_base_slot) {
+										m_shape_ok = false;
+									}
+								} else {
+									m_shape_ok = false;
+								}
+							}
+							for (int mi = 0; m_shape_ok && b_argc > mi; mi++) {
+								const int mw = bcode[cur_ip + 2 + mi];
+								const int ms = mw & GDScriptFunction::ADDR_MASK;
+								if (addr_type_of(mw) == GDScriptFunction::ADDR_TYPE_STACK) {
+									if (ms < 0 || body.fn->_stack_size <= ms || (body.unbox_active && body.typed_slots.has(ms))) {
+										m_shape_ok = false;
+									}
+								} else if (addr_type_of(mw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+									if (!body.fn->_constants_ptr || ms < 0 || body.fn->_constant_count <= ms) {
+										m_shape_ok = false;
+									}
+								} else {
+									m_shape_ok = false;
+								}
+							}
+							if (m_shape_ok) {
+								MIR_item_t m_import = nullptr;
+								switch (msp->family) {
+									case BMF_VEC2:
+										m_import = build->vec2_method_import_item;
+										break;
+									case BMF_VEC3:
+										m_import = build->vec3_method_import_item;
+										break;
+									case BMF_ARRAY:
+										m_import = build->array_method_import_item;
+										break;
+									case BMF_DICT:
+										m_import = build->dict_method_import_item;
+										break;
+									case BMF_PACKED:
+										m_import = build->packed_method_import_item;
+										break;
+									case BMF_STRING:
+										m_import = build->string_method_import_item;
+										break;
+									case BMF_STATIC:
+										m_import = build->static_method_import_item;
+										break;
+									default:
+										break;
+								}
+								if (m_import) {
+									const MIR_label_t m_fb = MIR_new_label(ctx);
+									const MIR_label_t m_after = MIR_new_label(ctx);
+									const MIR_reg_t m_stack = ensure_stack();
+									for (int mi = 0; b_argc > mi; mi++) {
+										const int mw = bcode[cur_ip + 2 + mi];
+										if (addr_type_of(mw) == GDScriptFunction::ADDR_TYPE_STACK) {
+											const int ms = mw & GDScriptFunction::ADDR_MASK;
+											int mst = 0;
+											const MIR_reg_t mpr = promo_reg_for(ms, mst);
+											if (mpr) {
+												emit_promo_store(ms, mpr, mst, m_stack);
+											}
+										}
+									}
+									emit_ptr_compute(m_ret_word, build->ia_reg, m_fb);
+									if (msp->family == BMF_STATIC) {
+										if (b_argc >= 4) {
+											emit_ptr_compute(bcode[cur_ip + 5], build->ib_reg, m_fb);
+										} else {
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
+										}
+									} else {
+										emit_ptr_compute(m_base_word, build->ib_reg, m_fb);
+									}
+									if (b_argc >= 1) {
+										emit_ptr_compute(bcode[cur_ip + 2], build->walk_reg, m_fb);
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_int_op(ctx, 0)));
+									}
+									if (b_argc >= 2) {
+										emit_ptr_compute(bcode[cur_ip + 3], build->walk_key_reg, m_fb);
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_int_op(ctx, 0)));
+									}
+									if (b_argc >= 3) {
+										emit_ptr_compute(bcode[cur_ip + 4], build->dict_tmp_reg, m_fb);
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_tmp_reg), MIR_new_int_op(ctx, 0)));
+									}
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_int_op(ctx, msp->kind)));
+									append_insn(MIR_new_call_insn(ctx, size_t(9), MIR_new_ref_op(ctx, build->method_proto_item), MIR_new_ref_op(ctx, m_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_reg_op(ctx, build->dict_tmp_reg)));
+									append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, m_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+									emit_jmp(m_after);
+									append_insn(m_fb);
+									if (body.promo && body.promo->active && body.promo->active_loop) {
+										promo_sync_loop(*body.promo->active_loop, true);
+									}
+									promo_sync_typed();
+									const int m_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+									emit_dispatch_imm(body.ctx_reg, opcode, m_args_id, cur_ip, 0, 0);
+									emit_beq_imm(body.err3_label, 3, build->res_reg);
+									emit_bf(fail_for(cur_ip));
+									if (body.promo && body.promo->active && body.promo->active_loop) {
+										promo_reload_loop(*body.promo->active_loop);
+									}
+									promo_reload_typed();
+									append_insn(m_after);
+									continue;
+								}
+							}
+						}
+					}
+				}
+			}
+			if (opcode == GDScriptFunction::OPCODE_CALL_BUILTIN_STATIC && fast_probe().ok && !body.unbox_active) {
+				const int scount = bcode[cur_ip + 1];
+				if (scount >= 1 && cur_ip + 5 + scount < body.fn->_code_size) {
+					const int s_argc = scount - 1;
+					const int s_ret_word = bcode[cur_ip + 2 + s_argc];
+					const int s_type = bcode[cur_ip + 3 + s_argc];
+					const int s_name_idx = bcode[cur_ip + 4 + s_argc];
+					const int s_argc_word = bcode[cur_ip + 5 + s_argc];
+					if (s_argc >= 0 && s_argc <= 4 && s_argc_word == s_argc && s_type >= 0 && s_type < Variant::VARIANT_MAX && s_name_idx >= 0 && s_name_idx < body.fn->_global_names_count && body.fn->_global_names_ptr) {
+						const BuiltinMethodSpec *ssp = find_static_method_spec(Variant::Type(s_type), body.fn->_global_names_ptr[s_name_idx]);
+						if (ssp && s_argc >= ssp->min_argc && s_argc <= ssp->max_argc) {
+							int sargs[4] = { 0, 0, 0, 0 };
+							for (int si = 0; si < s_argc; si++) {
+								sargs[si] = bcode[cur_ip + 2 + si];
+							}
+							if (emit_static_specialized(opcode, cur_ip, incr, s_ret_word, s_argc, sargs, ssp->kind)) {
+								continue;
+							}
+							const int s_ret_slot = s_ret_word & GDScriptFunction::ADDR_MASK;
+							bool s_shape_ok = addr_type_of(s_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && s_ret_slot >= 0 && body.fn->_stack_size > s_ret_slot;
+							if (s_shape_ok) {
+								int stmp = 0;
+								if (promo_reg_for(s_ret_slot, stmp) || (body.unbox_active && body.typed_slots.has(s_ret_slot))) {
+									s_shape_ok = false;
+								}
+							}
+							for (int si = 0; s_shape_ok && s_argc > si; si++) {
+								const int sw = bcode[cur_ip + 2 + si];
+								const int ss = sw & GDScriptFunction::ADDR_MASK;
+								if (addr_type_of(sw) == GDScriptFunction::ADDR_TYPE_STACK) {
+									if (ss < 0 || body.fn->_stack_size <= ss || (body.unbox_active && body.typed_slots.has(ss))) {
+										s_shape_ok = false;
+									}
+								} else if (addr_type_of(sw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+									if (!body.fn->_constants_ptr || ss < 0 || body.fn->_constant_count <= ss) {
+										s_shape_ok = false;
+									}
+								} else {
+									s_shape_ok = false;
+								}
+							}
+							if (s_shape_ok) {
+								const MIR_label_t s_fb = MIR_new_label(ctx);
+								const MIR_label_t s_after = MIR_new_label(ctx);
+								const MIR_reg_t s_stack = ensure_stack();
+								for (int si = 0; s_argc > si; si++) {
+									const int sw = bcode[cur_ip + 2 + si];
+									if (addr_type_of(sw) == GDScriptFunction::ADDR_TYPE_STACK) {
+										const int ss = sw & GDScriptFunction::ADDR_MASK;
+										int st = 0;
+										const MIR_reg_t spr = promo_reg_for(ss, st);
+										if (spr) {
+											emit_promo_store(ss, spr, st, s_stack);
+										}
+									}
+								}
+								emit_ptr_compute(s_ret_word, build->ia_reg, s_fb);
+								if (s_argc >= 4) {
+									emit_ptr_compute(bcode[cur_ip + 5], build->ib_reg, s_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
+								}
+								if (s_argc >= 1) {
+									emit_ptr_compute(bcode[cur_ip + 2], build->walk_reg, s_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_int_op(ctx, 0)));
+								}
+								if (s_argc >= 2) {
+									emit_ptr_compute(bcode[cur_ip + 3], build->walk_key_reg, s_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_int_op(ctx, 0)));
+								}
+								if (s_argc >= 3) {
+									emit_ptr_compute(bcode[cur_ip + 4], build->dict_tmp_reg, s_fb);
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_tmp_reg), MIR_new_int_op(ctx, 0)));
+								}
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_int_op(ctx, ssp->kind)));
+								append_insn(MIR_new_call_insn(ctx, size_t(9), MIR_new_ref_op(ctx, build->method_proto_item), MIR_new_ref_op(ctx, build->static_method_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_reg_op(ctx, build->dict_tmp_reg)));
+								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, s_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+								emit_jmp(s_after);
+								append_insn(s_fb);
+								if (body.promo && body.promo->active && body.promo->active_loop) {
+									promo_sync_loop(*body.promo->active_loop, true);
+								}
+								promo_sync_typed();
+								const int s_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+								emit_dispatch_imm(body.ctx_reg, opcode, s_args_id, cur_ip, 0, 0);
+								emit_beq_imm(body.err3_label, 3, build->res_reg);
+								emit_bf(fail_for(cur_ip));
+								if (body.promo && body.promo->active && body.promo->active_loop) {
+									promo_reload_loop(*body.promo->active_loop);
+								}
+								promo_reload_typed();
+								append_insn(s_after);
+								continue;
+							}
+						}
+					}
+				}
+			}
 			if ((opcode == GDScriptFunction::OPCODE_CALL_UTILITY_VALIDATED || opcode == GDScriptFunction::OPCODE_CALL_UTILITY) && fast_probe().ok) {
 				const int ucount = bcode[cur_ip + 1];
 				if (ucount >= 1) {
@@ -8400,134 +9749,23 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const int u_id = bcode[cur_ip + 3 + ucount];
 					int u_kind = -1;
 					bool u_is_str = false;
-					if (u_argc_word == u_argc && u_argc >= 1 && u_argc <= 3) {
+					if (u_argc_word == u_argc && u_argc >= 0 && u_argc <= 5) {
 						if (opcode == GDScriptFunction::OPCODE_CALL_UTILITY_VALIDATED && body.fn->_utilities_ptr && u_id >= 0 && u_id < body.fn->_utilities_count) {
 							const Variant::ValidatedUtilityFunction ufn = body.fn->_utilities_ptr[u_id];
 							if (ufn) {
-								const auto u_is = [&ufn](const char *p_name) {
-									return ufn == Variant::get_validated_utility_function(StringName(p_name));
-								};
-								if (u_argc == 1) {
-									if (u_is("abs")) {
-										u_kind = 0;
-									} else if (u_is("absi")) {
-										u_kind = 1;
-									} else if (u_is("absf")) {
-										u_kind = 2;
-									} else if (u_is("sign")) {
-										u_kind = 3;
-									} else if (u_is("signi")) {
-										u_kind = 4;
-									} else if (u_is("signf")) {
-										u_kind = 5;
-									} else if (u_is("floor")) {
-										u_kind = 13;
-									} else if (u_is("ceil")) {
-										u_kind = 14;
-									} else if (u_is("round")) {
-										u_kind = 15;
-									} else if (u_is("floorf")) {
-										u_kind = 16;
-									} else if (u_is("ceilf")) {
-										u_kind = 17;
-									} else if (u_is("roundf")) {
-										u_kind = 18;
-									} else if (u_is("floori")) {
-										u_kind = 19;
-									} else if (u_is("ceili")) {
-										u_kind = 20;
-									} else if (u_is("roundi")) {
-										u_kind = 21;
-									} else if (u_is("sqrt")) {
-										u_kind = 22;
-									} else if (u_is("log")) {
-										u_kind = 24;
-									} else if (u_is("exp")) {
-										u_kind = 25;
-									}
-								} else if (u_argc == 2) {
-									if (u_is("mini")) {
-										u_kind = 6;
-									} else if (u_is("maxi")) {
-										u_kind = 7;
-									} else if (u_is("minf")) {
-										u_kind = 8;
-									} else if (u_is("maxf")) {
-										u_kind = 9;
-									} else if (u_is("pow")) {
-										u_kind = 23;
-									}
-								} else {
-									if (u_is("clampi")) {
-										u_kind = 10;
-									} else if (u_is("clampf")) {
-										u_kind = 11;
-									} else if (u_is("clamp")) {
-										u_kind = 12;
-									}
+								const int fk = utility_fast_kind_from_validated(ufn);
+								if (fk >= 0 && utility_fast_arity(fk) == u_argc) {
+									u_kind = fk;
 								}
 							}
 						} else if (opcode == GDScriptFunction::OPCODE_CALL_UTILITY && body.fn->_global_names_ptr && u_id >= 0 && u_id < body.fn->_global_names_count) {
 							const StringName &uname = body.fn->_global_names_ptr[u_id];
-							if (u_argc == 1) {
-								if (uname == StringName("abs")) {
-									u_kind = 0;
-								} else if (uname == StringName("absi")) {
-									u_kind = 1;
-								} else if (uname == StringName("absf")) {
-									u_kind = 2;
-								} else if (uname == StringName("sign")) {
-									u_kind = 3;
-								} else if (uname == StringName("signi")) {
-									u_kind = 4;
-								} else if (uname == StringName("signf")) {
-									u_kind = 5;
-								} else if (uname == StringName("floor")) {
-									u_kind = 13;
-								} else if (uname == StringName("ceil")) {
-									u_kind = 14;
-								} else if (uname == StringName("round")) {
-									u_kind = 15;
-								} else if (uname == StringName("floorf")) {
-									u_kind = 16;
-								} else if (uname == StringName("ceilf")) {
-									u_kind = 17;
-								} else if (uname == StringName("roundf")) {
-									u_kind = 18;
-								} else if (uname == StringName("floori")) {
-									u_kind = 19;
-								} else if (uname == StringName("ceili")) {
-									u_kind = 20;
-								} else if (uname == StringName("roundi")) {
-									u_kind = 21;
-								} else if (uname == StringName("sqrt")) {
-									u_kind = 22;
-								} else if (uname == StringName("log")) {
-									u_kind = 24;
-								} else if (uname == StringName("exp")) {
-									u_kind = 25;
-								} else if (uname == StringName("str")) {
-									u_is_str = true;
-								}
-							} else if (u_argc == 2) {
-								if (uname == StringName("mini")) {
-									u_kind = 6;
-								} else if (uname == StringName("maxi")) {
-									u_kind = 7;
-								} else if (uname == StringName("minf")) {
-									u_kind = 8;
-								} else if (uname == StringName("maxf")) {
-									u_kind = 9;
-								} else if (uname == StringName("pow")) {
-									u_kind = 23;
-								}
+							if (uname == StringName("str") && u_argc == 1) {
+								u_is_str = true;
 							} else {
-								if (uname == StringName("clampi")) {
-									u_kind = 10;
-								} else if (uname == StringName("clampf")) {
-									u_kind = 11;
-								} else if (uname == StringName("clamp")) {
-									u_kind = 12;
+								const int fk = utility_fast_kind_from_name(uname);
+								if (fk >= 0 && utility_fast_arity(fk) == u_argc) {
+									u_kind = fk;
 								}
 							}
 						}
@@ -8640,6 +9878,231 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(u_dst_slot) * u_vs + int64_t(u_probe.float_data_off), u_stack, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->dc_reg)));
 								}
 								emit_jmp(u_after);
+							}
+							{
+								enum NewScalarCat { NSC_NONE, NSC_D0, NSC_I0, NSC_D1, NSC_I1, NSC_D2, NSC_I2, NSC_B2, NSC_D3, NSC_I3, NSC_DI, NSC_D5 };
+								NewScalarCat nsc = NSC_NONE;
+								if (u_kind == JIT_UTIL_RANDF) {
+									nsc = NSC_D0;
+								} else if (u_kind == JIT_UTIL_RANDI) {
+									nsc = NSC_I0;
+								} else if (u_kind == 2 || u_kind == 5 || (u_kind >= JIT_UTIL_SIN && u_kind <= JIT_UTIL_DB_TO_LINEAR)) {
+									nsc = NSC_D1;
+								} else if (u_kind >= JIT_UTIL_IS_NAN && u_kind <= JIT_UTIL_IS_ZERO_APPROX) {
+									nsc = NSC_I1;
+								} else if (u_kind == 8 || u_kind == 9 || (u_kind >= JIT_UTIL_FMOD && u_kind <= JIT_UTIL_ANGLE_DIFFERENCE) || u_kind == JIT_UTIL_RANDF_RANGE || u_kind == JIT_UTIL_RANDN) {
+									nsc = NSC_D2;
+								} else if (u_kind == JIT_UTIL_IS_EQUAL_APPROX) {
+									nsc = NSC_B2;
+								} else if (u_kind == JIT_UTIL_RANDI_RANGE || u_kind == JIT_UTIL_POSMOD || u_kind == JIT_UTIL_NEAREST_PO2) {
+									nsc = NSC_I2;
+								} else if (u_kind == 11 || (u_kind >= JIT_UTIL_LERPF && u_kind <= JIT_UTIL_WRAPF)) {
+									nsc = NSC_D3;
+								} else if (u_kind == JIT_UTIL_WRAPI) {
+									nsc = NSC_I3;
+								} else if (u_kind == JIT_UTIL_SNAPPEDI) {
+									nsc = NSC_DI;
+								} else if (u_kind == JIT_UTIL_REMAP) {
+									nsc = NSC_D5;
+								}
+								bool nsc_ok = !u_is_str && nsc != NSC_NONE;
+								int nsc_need[5] = { 0, 0, 0, 0, 0 };
+								int nsc_ret = 2;
+								switch (nsc) {
+									case NSC_D0:
+									case NSC_D1:
+										nsc_need[0] = 0;
+										nsc_ret = 2;
+										break;
+									case NSC_I0:
+										nsc_ret = 1;
+										break;
+									case NSC_I1:
+										nsc_need[0] = 0;
+										nsc_ret = 3;
+										break;
+									case NSC_D2:
+										nsc_need[0] = 0;
+										nsc_need[1] = 0;
+										nsc_ret = 2;
+										break;
+									case NSC_B2:
+										nsc_need[0] = 0;
+										nsc_need[1] = 0;
+										nsc_ret = 3;
+										break;
+									case NSC_I2:
+										nsc_need[0] = 1;
+										nsc_need[1] = 1;
+										nsc_ret = 1;
+										break;
+									case NSC_D3:
+										nsc_need[0] = 0;
+										nsc_need[1] = 0;
+										nsc_need[2] = 0;
+										nsc_ret = 2;
+										break;
+									case NSC_I3:
+										nsc_need[0] = 1;
+										nsc_need[1] = 1;
+										nsc_need[2] = 1;
+										nsc_ret = 1;
+										break;
+									case NSC_DI:
+										nsc_need[0] = 0;
+										nsc_need[1] = 1;
+										nsc_ret = 1;
+										break;
+									case NSC_D5:
+										nsc_need[0] = 0;
+										nsc_need[1] = 0;
+										nsc_need[2] = 0;
+										nsc_need[3] = 0;
+										nsc_need[4] = 0;
+										nsc_ret = 2;
+										break;
+									default:
+										nsc_ok = false;
+										break;
+								}
+								if (nsc_ok && utility_fast_arity(u_kind) != u_argc) {
+									nsc_ok = false;
+								}
+								for (int ai = 0; nsc_ok && ai < u_argc; ai++) {
+									const int uw = bcode[cur_ip + 2 + ai];
+									if (addr_type_of(uw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+										const int ci = uw & GDScriptFunction::ADDR_MASK;
+										if (!body.fn->_constants_ptr || ci < 0 || ci >= body.fn->_constant_count) {
+											nsc_ok = false;
+											break;
+										}
+										const Variant::Type vt = body.fn->_constants_ptr[ci].get_type();
+										if ((nsc_need[ai] == 0 && vt != Variant::INT && vt != Variant::FLOAT) || (nsc_need[ai] == 1 && vt != Variant::INT)) {
+											nsc_ok = false;
+										}
+									}
+								}
+								if (nsc_ok) {
+									const auto nsc_dst_ok = MIR_new_label(ctx);
+									if (!promo_slot_safe_at(cur_ip, u_dst_slot)) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(u_dst_slot) * u_vs + int64_t(u_probe.type_off), u_stack, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, nsc_dst_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+										append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, nsc_dst_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+										append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, nsc_dst_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::BOOL))));
+										append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, nsc_dst_ok), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::NIL))));
+										emit_jmp(u_fallback);
+										append_insn(nsc_dst_ok);
+									}
+									const auto nsc_load_double = [&](int p_ai, MIR_reg_t p_dreg) {
+										const int uw = bcode[cur_ip + 2 + p_ai];
+										const int usl = uw & GDScriptFunction::ADDR_MASK;
+										if (addr_type_of(uw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+											const Variant &cv = body.fn->_constants_ptr[usl];
+											const double dv = cv.get_type() == Variant::INT ? double(int64_t(cv)) : double(cv);
+											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dreg), MIR_new_double_op(ctx, dv)));
+										} else {
+											const MIR_label_t nsc_dbl = MIR_new_label(ctx);
+											const MIR_label_t nsc_done = MIR_new_label(ctx);
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(usl) * u_vs + int64_t(u_probe.type_off), u_stack, 0, MIR_scale_t(1))));
+											append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, nsc_dbl), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+											append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, u_fallback), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(usl) * u_vs + int64_t(u_probe.int_data_off), u_stack, 0, MIR_scale_t(1))));
+											append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, p_dreg), MIR_new_reg_op(ctx, build->walk_reg)));
+											emit_jmp(nsc_done);
+											append_insn(nsc_dbl);
+											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dreg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(usl) * u_vs + int64_t(u_probe.float_data_off), u_stack, 0, MIR_scale_t(1))));
+											append_insn(nsc_done);
+										}
+									};
+									const auto nsc_load_int = [&](int p_ai, MIR_reg_t p_ireg) {
+										const int uw = bcode[cur_ip + 2 + p_ai];
+										const int usl = uw & GDScriptFunction::ADDR_MASK;
+										if (addr_type_of(uw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_ireg), MIR_new_int_op(ctx, int64_t(body.fn->_constants_ptr[usl]))));
+										} else {
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(usl) * u_vs + int64_t(u_probe.type_off), u_stack, 0, MIR_scale_t(1))));
+											append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, u_fallback), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_ireg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(usl) * u_vs + int64_t(u_probe.int_data_off), u_stack, 0, MIR_scale_t(1))));
+										}
+									};
+									MIR_reg_t nsc_dres = build->dc_reg;
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_int_op(ctx, u_kind)));
+									switch (nsc) {
+										case NSC_D0:
+											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_double_op(ctx, 0.0)));
+											append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->math_du_proto_item), MIR_new_ref_op(ctx, build->math_du_import_item), MIR_new_reg_op(ctx, nsc_dres), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg)));
+											break;
+										case NSC_I0:
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, 0)));
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
+											append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->math_ii_proto_item), MIR_new_ref_op(ctx, build->math_ii_import_item), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg)));
+											break;
+										case NSC_D1:
+											nsc_load_double(0, build->da_reg);
+											append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->math_du_proto_item), MIR_new_ref_op(ctx, build->math_du_import_item), MIR_new_reg_op(ctx, nsc_dres), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg)));
+											break;
+										case NSC_I1:
+											nsc_load_double(0, build->da_reg);
+											append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->math_iu_proto_item), MIR_new_ref_op(ctx, build->math_iu_import_item), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg)));
+											break;
+										case NSC_D2:
+											nsc_load_double(0, build->da_reg);
+											nsc_load_double(1, build->db_reg);
+											append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->math_db_proto_item), MIR_new_ref_op(ctx, build->math_db_import_item), MIR_new_reg_op(ctx, nsc_dres), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg)));
+											break;
+										case NSC_B2:
+											nsc_load_double(0, build->da_reg);
+											nsc_load_double(1, build->db_reg);
+											append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->math_bd_proto_item), MIR_new_ref_op(ctx, build->math_bd_import_item), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg)));
+											break;
+										case NSC_I2:
+											nsc_load_int(0, build->ia_reg);
+											if (u_argc >= 2) {
+												nsc_load_int(1, build->ib_reg);
+											} else {
+												append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
+											}
+											append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->math_ii_proto_item), MIR_new_ref_op(ctx, build->math_ii_import_item), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg)));
+											break;
+										case NSC_D3:
+											nsc_load_double(0, build->da_reg);
+											nsc_load_double(1, build->db_reg);
+											nsc_load_double(2, build->dc_reg);
+											nsc_dres = build->dd_reg;
+											append_insn(MIR_new_call_insn(ctx, size_t(7), MIR_new_ref_op(ctx, build->math_d3_proto_item), MIR_new_ref_op(ctx, build->math_d3_import_item), MIR_new_reg_op(ctx, nsc_dres), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg), MIR_new_reg_op(ctx, build->dc_reg)));
+											break;
+										case NSC_I3:
+											nsc_load_int(0, build->ia_reg);
+											nsc_load_int(1, build->ib_reg);
+											nsc_load_int(2, build->t0_reg);
+											append_insn(MIR_new_call_insn(ctx, size_t(7), MIR_new_ref_op(ctx, build->math_iii_proto_item), MIR_new_ref_op(ctx, build->math_iii_import_item), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+											break;
+										case NSC_DI:
+											nsc_load_double(0, build->da_reg);
+											nsc_load_int(1, build->ia_reg);
+											append_insn(MIR_new_call_insn(ctx, size_t(6), MIR_new_ref_op(ctx, build->math_di_proto_item), MIR_new_ref_op(ctx, build->math_di_import_item), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->ia_reg)));
+											break;
+										case NSC_D5:
+											nsc_load_double(0, build->da_reg);
+											nsc_load_double(1, build->db_reg);
+											nsc_load_double(2, build->dc_reg);
+											nsc_load_double(3, build->dd_reg);
+											nsc_load_double(4, build->de_reg);
+											nsc_dres = build->df_reg;
+											append_insn(MIR_new_call_insn(ctx, size_t(9), MIR_new_ref_op(ctx, build->math_d5_proto_item), MIR_new_ref_op(ctx, build->math_d5_import_item), MIR_new_reg_op(ctx, nsc_dres), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg), MIR_new_reg_op(ctx, build->dc_reg), MIR_new_reg_op(ctx, build->dd_reg), MIR_new_reg_op(ctx, build->de_reg)));
+											break;
+										default:
+											break;
+									}
+									if (nsc_ret == 2) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(u_dst_slot) * u_vs + int64_t(u_probe.type_off), u_stack, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(u_dst_slot) * u_vs + int64_t(u_probe.float_data_off), u_stack, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, nsc_dres)));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(u_dst_slot) * u_vs + int64_t(u_probe.type_off), u_stack, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(nsc_ret == 3 ? Variant::BOOL : Variant::INT))));
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(u_dst_slot) * u_vs + int64_t(u_probe.int_data_off), u_stack, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->walk_reg)));
+									}
+									emit_jmp(u_after);
+								}
 							}
 							if (u_inline_int) {
 								const auto u_load_int = [&](int p_ai, MIR_reg_t p_reg) {
@@ -8787,11 +10250,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const bool csrc_stack = addr_type_of(csrc_word) == GDScriptFunction::ADDR_TYPE_STACK && csrc_slot >= 0 && body.fn->_stack_size > csrc_slot;
 					bool cshape_ok = cvt == Variant::INT || cvt == Variant::FLOAT;
 					cshape_ok = cshape_ok && addr_type_of(cdst_word_s) == GDScriptFunction::ADDR_TYPE_STACK && cdst_slot_s >= 0 && body.fn->_stack_size > cdst_slot_s;
-					const bool csrc_const_numeric = csrc_const && body.fn->_constants_ptr && csrc_slot >= 0 && body.fn->_constant_count > csrc_slot && (body.fn->_constants_ptr[csrc_slot].get_type() == Variant::INT || body.fn->_constants_ptr[csrc_slot].get_type() == Variant::FLOAT);
+					const Variant::Type csrc_const_type = csrc_const && body.fn->_constants_ptr && csrc_slot >= 0 && body.fn->_constant_count > csrc_slot ? body.fn->_constants_ptr[csrc_slot].get_type() : Variant::NIL;
+					const bool csrc_const_numeric = csrc_const && (csrc_const_type == Variant::INT || csrc_const_type == Variant::FLOAT || (cvt == Variant::INT && csrc_const_type == Variant::BOOL));
 					if (cshape_ok && (csrc_stack || csrc_const_numeric)) {
 						if (csrc_stack) {
-							int ctmp = 0;
-							if (promo_reg_for(csrc_slot, ctmp) || (body.unbox_active && body.typed_slots.has(csrc_slot))) {
+							if (body.unbox_active && body.typed_slots.has(csrc_slot)) {
 								cshape_ok = false;
 							}
 						}
@@ -8836,6 +10299,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->ia_reg)));
 									c_store_float(build->da_reg);
 								}
+							} else if (st == Variant::BOOL && cvt == Variant::INT) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, bool(body.fn->_constants_ptr[csrc_slot]) ? 1 : 0)));
+								c_store_int(build->ia_reg);
 							} else {
 								const double cv = double(body.fn->_constants_ptr[csrc_slot]);
 								if (cvt == Variant::FLOAT) {
@@ -8849,8 +10315,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							}
 						} else {
 							const int csrc_known_type = body.promo && body.promo->active && body.promo->active_loop ? promo_slot_type_at(cur_ip, csrc_slot) : 0;
+							int csrc_promo_type = 0;
+							const MIR_reg_t csrc_promoreg = csrc_stack ? promo_reg_for(csrc_slot, csrc_promo_type) : MIR_reg_t(0);
 							if (csrc_known_type == 1) {
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(csrc_slot) * cvs + int64_t(cprobe.int_data_off), c_stack, 0, MIR_scale_t(1))));
+								if (csrc_promoreg) {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, csrc_promoreg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(csrc_slot) * cvs + int64_t(cprobe.int_data_off), c_stack, 0, MIR_scale_t(1))));
+								}
 								if (cvt == Variant::INT) {
 									c_store_int(build->ia_reg);
 								} else {
@@ -8858,7 +10330,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									c_store_float(build->da_reg);
 								}
 							} else if (csrc_known_type == 2) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(csrc_slot) * cvs + int64_t(cprobe.float_data_off), c_stack, 0, MIR_scale_t(1))));
+								if (csrc_promoreg) {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, csrc_promoreg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(csrc_slot) * cvs + int64_t(cprobe.float_data_off), c_stack, 0, MIR_scale_t(1))));
+								}
 								if (cvt == Variant::FLOAT) {
 									c_store_float(build->da_reg);
 								} else {
@@ -8866,9 +10342,17 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									c_store_int(build->ia_reg);
 								}
 							} else {
-							const MIR_label_t c_src_int = MIR_new_label(ctx);
+								if (csrc_promoreg) {
+									emit_promo_store(csrc_slot, csrc_promoreg, csrc_promo_type, c_stack);
+								}
+								const MIR_label_t c_src_int = MIR_new_label(ctx);
+							const MIR_label_t c_src_bool = MIR_new_label(ctx);
+							const bool csrc_allow_bool = cvt == Variant::INT;
 							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(csrc_slot) * cvs + int64_t(cprobe.type_off), c_stack, 0, MIR_scale_t(1))));
 							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, c_src_int), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+							if (csrc_allow_bool) {
+								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, c_src_bool), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::BOOL))));
+							}
 							append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, c_fallback), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
 							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(csrc_slot) * cvs + int64_t(cprobe.float_data_off), c_stack, 0, MIR_scale_t(1))));
 							if (cvt == Variant::FLOAT) {
@@ -8885,6 +10369,12 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							} else {
 								append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->ia_reg)));
 								c_store_float(build->da_reg);
+							}
+							if (csrc_allow_bool) {
+								emit_jmp(c_after);
+								append_insn(c_src_bool);
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(csrc_slot) * cvs + int64_t(cprobe.int_data_off), c_stack, 0, MIR_scale_t(1))));
+								c_store_int(build->ia_reg);
 							}
 							}
 						}
@@ -8973,11 +10463,24 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const MIR_reg_t stack_reg9 = ensure_stack();
 					auto dtit = body.typed_slots.find(cdst_slot);
 					const bool dst_typed_vec = body.unbox_active && dtit && dtit->value == (cvt == Variant::VECTOR2 ? 3 : 4);
+					const bool c_f32 = sizeof(real_t) == 4;
+					const int64_t c_comp_size = c_f32 ? 4 : 8;
 					const auto emit_store_comp = [&](int p_ci, MIR_reg_t p_val) {
 						if (dst_typed_vec) {
 							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_ci == 0 ? promo_reg_lo(cdst_slot) : p_ci == 1 ? promo_reg_hi(cdst_slot) : promo_reg_third(cdst_slot)), MIR_new_reg_op(ctx, p_val)));
+						} else if (c_f32) {
+							append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, p_val)));
+							append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, int64_t(cdst_slot) * variant_size + int64_t(probe.int_data_off) + int64_t(p_ci) * c_comp_size, stack_reg9, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->fa_reg)));
 						} else {
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(cdst_slot) * variant_size + int64_t(probe.int_data_off) + int64_t(p_ci) * 8, stack_reg9, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, p_val)));
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(cdst_slot) * variant_size + int64_t(probe.int_data_off) + int64_t(p_ci) * c_comp_size, stack_reg9, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, p_val)));
+						}
+					};
+					const auto emit_load_comp = [&](int64_t p_base_off, int p_ci, MIR_reg_t p_base_reg) {
+						if (c_f32) {
+							append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_mem_op(ctx, MIR_T_F, p_base_off + int64_t(probe.int_data_off) + int64_t(p_ci) * c_comp_size, p_base_reg, 0, MIR_scale_t(1))));
+							append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+						} else {
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, p_base_off + int64_t(probe.int_data_off) + int64_t(p_ci) * c_comp_size, p_base_reg, 0, MIR_scale_t(1))));
 						}
 					};
 					if (!dst_typed_vec) {
@@ -9021,9 +10524,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							if (src_typed_vec) {
 								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, ci2 == 0 ? promo_reg_lo(s0) : ci2 == 1 ? promo_reg_hi(s0) : promo_reg_third(s0))));
 							} else if (addr_type_of(w0) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(s0) * variant_size + int64_t(probe.int_data_off) + int64_t(ci2) * 8, build->t0_reg, 0, MIR_scale_t(1))));
+								emit_load_comp(int64_t(s0) * variant_size, ci2, build->t0_reg);
 							} else {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(s0) * variant_size + int64_t(probe.int_data_off) + int64_t(ci2) * 8, stack_reg9, 0, MIR_scale_t(1))));
+								emit_load_comp(int64_t(s0) * variant_size, ci2, stack_reg9);
 							}
 							emit_store_comp(ci2, build->da_reg);
 						}
