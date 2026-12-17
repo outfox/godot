@@ -115,24 +115,6 @@ void *GDScriptMIRJIT::emit_native(Entry &p_entry, String &r_error, TierMode p_ti
 		MIR_load_external(ctx, "gdjit_dict_try_set", (void *)&gdjit_dict_try_set);
 		MIR_load_external(ctx, "gdjit_array_set_guard", (void *)&gdjit_array_set_guard);
 		MIR_load_external(ctx, "gdjit_dict_set_guard", (void *)&gdjit_dict_set_guard);
-		MIR_load_external(ctx, "gdjit_math_op", (void *)&gdjit_math_op);
-		MIR_load_external(ctx, "gdjit_math_du", (void *)&gdjit_math_du);
-		MIR_load_external(ctx, "gdjit_math_iu", (void *)&gdjit_math_iu);
-		MIR_load_external(ctx, "gdjit_math_db", (void *)&gdjit_math_db);
-		MIR_load_external(ctx, "gdjit_math_d3", (void *)&gdjit_math_d3);
-		MIR_load_external(ctx, "gdjit_math_d5", (void *)&gdjit_math_d5);
-		MIR_load_external(ctx, "gdjit_math_bd", (void *)&gdjit_math_bd);
-		MIR_load_external(ctx, "gdjit_math_ii", (void *)&gdjit_math_ii);
-		MIR_load_external(ctx, "gdjit_math_iii", (void *)&gdjit_math_iii);
-		MIR_load_external(ctx, "gdjit_math_di", (void *)&gdjit_math_di);
-		MIR_load_external(ctx, "gdjit_vec2_method", (void *)&gdjit_vec2_method);
-		MIR_load_external(ctx, "gdjit_vec3_method", (void *)&gdjit_vec3_method);
-		MIR_load_external(ctx, "gdjit_array_method", (void *)&gdjit_array_method);
-		MIR_load_external(ctx, "gdjit_dict_method", (void *)&gdjit_dict_method);
-		MIR_load_external(ctx, "gdjit_packed_method", (void *)&gdjit_packed_method);
-		MIR_load_external(ctx, "gdjit_string_method", (void *)&gdjit_string_method);
-		MIR_load_external(ctx, "gdjit_static_method", (void *)&gdjit_static_method);
-		MIR_load_external(ctx, "gdjit_dynamic_method", (void *)&gdjit_dynamic_method);
 		MIR_load_external(ctx, "gdjit_vec2_from_angle", (void *)&gdjit_vec2_from_angle);
 		MIR_load_external(ctx, "gdjit_color_from_hsv", (void *)&gdjit_color_from_hsv);
 		MIR_load_external(ctx, "gdjit_string_chr", (void *)&gdjit_string_chr);
@@ -149,6 +131,9 @@ void *GDScriptMIRJIT::emit_native(Entry &p_entry, String &r_error, TierMode p_ti
 		MIR_load_external(ctx, "gdjit_str_value", (void *)&gdjit_str_value);
 		MIR_load_external(ctx, "gdjit_variant_operator", (void *)&gdjit_variant_operator);
 		MIR_load_external(ctx, "gdjit_loop_osr", (void *)&gdjit_loop_osr);
+		gdjit_register_helper_externals([](void *p_ctx, const char *p_name, void *p_ptr) {
+			MIR_load_external(reinterpret_cast<MIR_context_t>(p_ctx), p_name, p_ptr);
+		}, ctx);
 		MIR_gen_init(ctx);
 	int opt_level = 2;
 	if (const char *env_level = std::getenv("GODOT_GDSCRIPT_MIR_OPT_LEVEL")) {

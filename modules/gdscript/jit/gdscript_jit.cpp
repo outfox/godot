@@ -77,6 +77,24 @@ void GDScriptMIRJIT::free_entry_mir(Entry &p_entry) {
 		p_entry.call_mf_scripts = nullptr;
 	}
 	p_entry.call_mf_count = 0;
+	if (p_entry.call_native_methods) {
+		memdelete_arr(p_entry.call_native_methods);
+		p_entry.call_native_methods = nullptr;
+	}
+	if (p_entry.call_native_types) {
+		memdelete_arr(p_entry.call_native_types);
+		p_entry.call_native_types = nullptr;
+	}
+	p_entry.call_native_count = 0;
+	if (p_entry.prop_cache_type) {
+		memdelete_arr(p_entry.prop_cache_type);
+		p_entry.prop_cache_type = nullptr;
+	}
+	if (p_entry.prop_cache_member) {
+		memdelete_arr(p_entry.prop_cache_member);
+		p_entry.prop_cache_member = nullptr;
+	}
+	p_entry.prop_cache_count = 0;
 	if (p_entry.tier2_mir_ctx) {
 		gdjit_mir_finish_ctx(p_entry.tier2_mir_ctx);
 		p_entry.tier2_mir_ctx = nullptr;
@@ -109,6 +127,8 @@ static void alloc_feedback_for(GDScriptMIRJIT::Entry *p_entry, int p_code_size) 
 		fb.mask.store(0, std::memory_order_relaxed);
 		fb.top1_count.store(0, std::memory_order_relaxed);
 		fb.top2_count.store(0, std::memory_order_relaxed);
+		fb.call_target.store(nullptr, std::memory_order_relaxed);
+		fb.call_target_conflict.store(0, std::memory_order_relaxed);
 		fb.top1_type = -1;
 		fb.top2_type = -1;
 	}
@@ -320,8 +340,9 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 					tier2_used = true;
 				}
 				p_ctx.entry = entry;
+				p_ctx.owner_entry = entry;
 				bool tier2_try = false;
-				if (feedback_enabled.load(std::memory_order_relaxed)) {
+				if (feedback_enabled.load(std::memory_order_relaxed) && entry->tier2_state.load(std::memory_order_relaxed) == 0) {
 					const uint64_t execs = entry->exec_count.fetch_add(1, std::memory_order_relaxed) + 1;
 					if (execs == 100000 && tier2_enabled.load(std::memory_order_relaxed) && entry->tier2_state.load(std::memory_order_relaxed) == 0) {
 						tier2_try = true;
@@ -340,6 +361,12 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 				p_ctx.call_mf_cache = entry->call_mf_cache;
 				p_ctx.call_mf_scripts = entry->call_mf_scripts;
 				p_ctx.call_mf_count = entry->call_mf_count;
+				p_ctx.call_native_methods = entry->call_native_methods;
+				p_ctx.call_native_types = entry->call_native_types;
+				p_ctx.call_native_count = entry->call_native_count;
+				p_ctx.prop_cache_type = entry->prop_cache_type;
+				p_ctx.prop_cache_member = entry->prop_cache_member;
+				p_ctx.prop_cache_count = entry->prop_cache_count;
 				hazard_depth++;
 			} else {
 				hazard_slots[my_slot].store(nullptr, std::memory_order_release);
@@ -401,11 +428,18 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 		entry = e;
 		entry->active.increment();
 		p_ctx.entry = entry;
+		p_ctx.owner_entry = entry;
 		p_ctx.shadow_constants_vec = &entry->shadow_constants;
 		p_ctx.call_arg_lists = &entry->call_arg_lists;
 				p_ctx.call_mf_cache = entry->call_mf_cache;
 				p_ctx.call_mf_scripts = entry->call_mf_scripts;
 				p_ctx.call_mf_count = entry->call_mf_count;
+				p_ctx.call_native_methods = entry->call_native_methods;
+				p_ctx.call_native_types = entry->call_native_types;
+				p_ctx.call_native_count = entry->call_native_count;
+				p_ctx.prop_cache_type = entry->prop_cache_type;
+				p_ctx.prop_cache_member = entry->prop_cache_member;
+				p_ctx.prop_cache_count = entry->prop_cache_count;
 		p_fn->mir_cache_entry.store(entry, std::memory_order_release);
 	}
 	gdjit_debugger_active_flag = EngineDebugger::is_active() ? 1 : 0;

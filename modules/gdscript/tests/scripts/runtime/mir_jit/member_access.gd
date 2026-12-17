@@ -33,6 +33,12 @@ func test():
 	var v3u = Vector3(1.0, 2.0, 3.0)
 	v3u.z = 4.0
 	print(v3u.x, " ", v3u.z)
+	var rv4 := Vector4(ax, ay, 1.5, 2.5)
+	print(rv4, " ", Vector4(rv4))
+	var col := Color(0.5, 0.25, 0.75, ax)
+	print(col, " ", Color(col))
+	var col3 := Color(ax, 0.25, ay)
+	print(col3)
 	var holder := Holder.new()
 	print(holder.move())
 	holder.free()
