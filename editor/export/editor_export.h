@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/core_globals.h"
 #include "editor/export/editor_export_platform.h"
 #include "editor/export/editor_export_plugin.h"
 
@@ -73,6 +74,12 @@ public:
 	static int decode_platform_from_id(int p_id) { return p_id / 10000; }
 	static int decode_device_from_id(int p_id) { return p_id % 10000; }
 
+	// 2dog: an editor inside a libgodot host exports packs only; the host's own publish builds the playable game.
+	static bool is_full_export_blocked() { return CoreGlobals::libgodot_host_instance; }
+	static String get_full_export_blocked_message();
+	// 2dog: set by libgodot_export_pack (or an editor given "++ --2dog-host-pack"); the host supplies the runtime.
+	static bool is_host_pack();
+
 	void add_export_platform(const Ref<EditorExportPlatform> &p_platform);
 	int get_export_platform_count() const;
 	int get_export_platform_index_by_name(const String &p_name);
@@ -99,4 +106,5 @@ public:
 	void connect_presets_runnable_updated(const Callable &p_target);
 
 	EditorExport();
+	~EditorExport();
 };

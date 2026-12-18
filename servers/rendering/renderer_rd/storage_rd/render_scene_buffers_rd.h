@@ -68,6 +68,7 @@ class RenderSceneBuffersRD : public RenderSceneBuffers {
 
 private:
 	bool can_be_storage = true;
+	bool raster_dof = false;
 	bool force_hdr = false;
 	uint32_t max_cluster_elements = 512;
 	RD::DataFormat preferred_data_format = RD::DATA_FORMAT_MAX;
@@ -191,6 +192,8 @@ public:
 	// info from our renderer
 	void set_can_be_storage(const bool p_can_be_storage) { can_be_storage = p_can_be_storage; }
 	bool get_can_be_storage() const { return can_be_storage; }
+	void set_raster_dof(const bool p_raster_dof) { raster_dof = p_raster_dof; }
+	bool get_raster_dof() const { return raster_dof; }
 	void set_max_cluster_elements(const uint32_t p_max_elements) { max_cluster_elements = p_max_elements; }
 	uint32_t get_max_cluster_elements() { return max_cluster_elements; }
 	void set_preferred_data_format(const RD::DataFormat p_preferred_data_format) { preferred_data_format = p_preferred_data_format; }
@@ -334,6 +337,8 @@ public:
 		return samplers;
 	}
 
+	static RSE::ViewportMSAA get_supported_msaa(RSE::ViewportMSAA p_requested, VectorView<RD::DataFormat> p_formats);
+
 	_FORCE_INLINE_ static RD::TextureSamples msaa_to_samples(RSE::ViewportMSAA p_msaa) {
 		switch (p_msaa) {
 			case RSE::VIEWPORT_MSAA_DISABLED:
@@ -350,26 +355,8 @@ public:
 		}
 	}
 
-	_FORCE_INLINE_ static RSE::ViewportMSAA samples_to_msaa(RD::TextureSamples p_samples) {
-		switch (p_samples) {
-			case RD::TEXTURE_SAMPLES_1:
-				return RSE::VIEWPORT_MSAA_DISABLED;
-			case RD::TEXTURE_SAMPLES_2:
-				return RSE::VIEWPORT_MSAA_2X;
-			case RD::TEXTURE_SAMPLES_4:
-				return RSE::VIEWPORT_MSAA_4X;
-			case RD::TEXTURE_SAMPLES_8:
-				return RSE::VIEWPORT_MSAA_8X;
-			default:
-				DEV_ASSERT(false && "Unknown sample count.");
-				return RSE::VIEWPORT_MSAA_DISABLED;
-		}
-	}
-
 	static uint32_t get_color_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
 	static RD::DataFormat get_depth_format(bool p_resolve, bool p_msaa, bool p_storage);
-	static RSE::ViewportMSAA get_nearest_supported_msaa(RSE::ViewportMSAA p_msaa, RD::DataFormat p_format, uint32_t p_usage_bits);
-	static RSE::ViewportMSAA get_nearest_supported_msaa_3d(RSE::ViewportMSAA p_msaa, bool p_storage);
 	static uint32_t get_depth_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
 	static RD::DataFormat get_velocity_format();
 	static uint32_t get_velocity_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);

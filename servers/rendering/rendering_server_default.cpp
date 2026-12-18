@@ -271,6 +271,23 @@ void RenderingServerDefault::_finish() {
 	memdelete(RSG::rasterizer);
 	memdelete(RSG::scene);
 	memdelete(RSG::camera_attributes);
+
+	// 2dog: clear RSG pointers so restarted engines cannot access destroyed renderers.
+	// 2dog: feature overrides may query them before the next rasterizer initializes.
+	RSG::canvas = nullptr;
+	RSG::viewport = nullptr;
+	RSG::rasterizer = nullptr;
+	RSG::scene = nullptr;
+	RSG::camera_attributes = nullptr;
+	RSG::utilities = nullptr;
+	RSG::light_storage = nullptr;
+	RSG::material_storage = nullptr;
+	RSG::mesh_storage = nullptr;
+	RSG::particles_storage = nullptr;
+	RSG::texture_storage = nullptr;
+	RSG::gi = nullptr;
+	RSG::fog = nullptr;
+	RSG::canvas_render = nullptr;
 }
 
 void RenderingServerDefault::init() {
@@ -325,11 +342,9 @@ uint64_t RenderingServerDefault::get_rendering_info(RSE::RenderingInfo p_info) {
 	return RSG::utilities->get_rendering_info(p_info);
 }
 
-#ifdef RD_ENABLED
 RenderingDeviceEnums::DeviceType RenderingServerDefault::get_video_adapter_type() const {
 	return RSG::utilities->get_video_adapter_type();
 }
-#endif // RD_ENABLED
 
 void RenderingServerDefault::set_frame_profiling_enabled(bool p_enable) {
 	RSG::utilities->capturing_timestamps = p_enable;

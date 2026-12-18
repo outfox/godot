@@ -148,7 +148,13 @@ void main() {
 		vec2 dir = params.vertical ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
 
 		// Fetch linear depth of current pixel:
+#ifdef RENDER_DRIVER_WEBGPU
+		ivec2 depth_size = textureSize(source_depth, 0);
+		ivec2 depth_texel = clamp(ivec2(uv * vec2(depth_size)), ivec2(0), depth_size - ivec2(1));
+		float depth = texelFetch(source_depth, depth_texel, 0).r * 2.0 - 1.0;
+#else
 		float depth = texture(source_depth, uv).r * 2.0 - 1.0;
+#endif
 		float depth_scale;
 
 		if (params.orthogonal) {

@@ -35,6 +35,10 @@
 #include "gdscript_byte_codegen.h"
 #include "gdscript_cache.h"
 #include "gdscript_utility_functions.h"
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: hook GDScript compilation into the MIR JIT.
+#include "jit/gdscript_jit.h"
+#endif
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -2539,6 +2543,10 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 	if (!is_implicit_initializer && !is_implicit_ready && !p_for_lambda) {
 		p_script->member_functions[func_name] = gd_function;
 	}
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: lift each compiled GDScript function to MIR ahead of first call.
+	GDScriptMIRJIT::lift_aot(gd_function);
+#endif
 
 	memdelete(codegen.generator);
 
@@ -2673,6 +2681,10 @@ GDScriptFunction *GDScriptCompiler::_make_static_initializer(Error &r_error, GDS
 	codegen.generator->set_initial_line(p_class->start_line);
 
 	GDScriptFunction *gd_function = codegen.generator->write_end();
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: lift the static initializer to MIR after bytecode generation.
+	GDScriptMIRJIT::lift_aot(gd_function);
+#endif
 
 	memdelete(codegen.generator);
 

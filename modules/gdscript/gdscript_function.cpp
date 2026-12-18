@@ -35,6 +35,11 @@
 #include "core/object/class_db.h"
 #include "core/variant/container_type_validate.h"
 
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: MIR JIT entry teardown removes cached native entries.
+#include "jit/gdscript_jit.h"
+#endif
+
 bool GDScriptDataType::is_type_exact(const ContainerType &p_container_type) const {
 	if (p_container_type.script.is_valid()) {
 		return (kind == SCRIPT || kind == GDSCRIPT) && script_type == p_container_type.script.ptr();
@@ -214,6 +219,12 @@ GDScriptFunction::GDScriptFunction() {
 }
 
 GDScriptFunction::~GDScriptFunction() {
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: invalidate the cached MIR entry for this function on teardown.
+	if (GDScriptMIRJIT::get_singleton()) {
+		GDScriptMIRJIT::get_singleton()->erase(this);
+	}
+#endif
 	get_script()->member_functions.erase(name);
 
 	for (int i = 0; i < lambdas.size(); i++) {

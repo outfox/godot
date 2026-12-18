@@ -2092,6 +2092,11 @@ String OS_Windows::get_executable_path() const {
 	return s;
 }
 
+// 2dog: a .NET host's ApplicationIcon (IDI_APPLICATION) stays in place of the default Godot icon, like a macOS bundle's.
+String OS_Windows::get_bundle_icon_path() const {
+	return FindResource(nullptr, IDI_APPLICATION, RT_GROUP_ICON) ? get_executable_path() : String();
+}
+
 bool OS_Windows::has_environment(const String &p_var) const {
 	return GetEnvironmentVariableW((LPCWSTR)(p_var.utf16().get_data()), nullptr, 0) > 0;
 }

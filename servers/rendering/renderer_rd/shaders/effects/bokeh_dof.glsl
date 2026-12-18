@@ -30,7 +30,13 @@ layout(set = 1, binding = 0) uniform sampler2D source_bokeh;
 #ifdef MODE_GEN_BLUR_SIZE
 
 float get_depth_at_pos(vec2 uv) {
+#ifdef RENDER_DRIVER_WEBGPU
+	ivec2 depth_size = textureSize(source_depth, 0);
+	ivec2 depth_texel = clamp(ivec2(uv * vec2(depth_size)), ivec2(0), depth_size - ivec2(1));
+	float depth = texelFetch(source_depth, depth_texel, 0).x * 2.0 - 1.0;
+#else
 	float depth = textureLod(source_depth, uv, 0.0).x * 2.0 - 1.0;
+#endif
 	if (params.orthogonal) {
 		depth = -(depth * (params.z_far - params.z_near) - (params.z_far + params.z_near)) / 2.0;
 	} else {

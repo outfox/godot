@@ -45,6 +45,7 @@
 #define HANDLE_HALF_SIZE 9.5
 
 bool EditorNode3DGizmo::is_editable() const {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL_V(spatial_node, false);
 	ERR_FAIL_COND_V(!spatial_node->is_inside_tree(), false);
 	Node *edited_root = spatial_node->get_tree()->get_edited_scene_root();
@@ -212,7 +213,7 @@ void EditorNode3DGizmo::commit_subgizmos(const Vector<int> &p_ids, const Vector<
 
 void EditorNode3DGizmo::set_node_3d(Node3D *p_node) {
 	ERR_FAIL_NULL(p_node);
-	spatial_node = p_node;
+	spatial_node_id = p_node->get_instance_id();
 }
 
 void EditorNode3DGizmo::Instance::create_instance(Node3D *p_base, bool p_hidden) {
@@ -232,6 +233,7 @@ void EditorNode3DGizmo::Instance::create_instance(Node3D *p_base, bool p_hidden)
 }
 
 void EditorNode3DGizmo::add_mesh(const Ref<Mesh> &p_mesh, const Ref<Material> &p_material, const Transform3D &p_xform, const Ref<SkinReference> &p_skin_reference) {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 	ERR_FAIL_COND_MSG(p_mesh.is_null(), "EditorNode3DGizmo.add_mesh() requires a valid Mesh resource.");
 
@@ -253,6 +255,7 @@ void EditorNode3DGizmo::add_mesh(const Ref<Mesh> &p_mesh, const Ref<Material> &p
 }
 
 void EditorNode3DGizmo::_update_bvh() {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 
 	if (hidden && !gizmo_plugin->is_selectable_when_hidden()) {
@@ -291,6 +294,7 @@ void EditorNode3DGizmo::add_vertices(const Vector<Vector3> &p_vertices, const Re
 		return;
 	}
 
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 	Instance ins;
 
@@ -335,6 +339,7 @@ void EditorNode3DGizmo::add_vertices(const Vector<Vector3> &p_vertices, const Re
 }
 
 void EditorNode3DGizmo::add_unscaled_billboard(const Ref<Material> &p_material, real_t p_scale, const Color &p_modulate) {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 	Instance ins;
 
@@ -404,6 +409,7 @@ void EditorNode3DGizmo::add_handles(const Vector<Vector3> &p_handles, const Ref<
 		return;
 	}
 
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 
 	Vector<Vector3> &handle_list = p_secondary ? secondary_handles : handles;
@@ -482,8 +488,6 @@ void EditorNode3DGizmo::add_handles(const Vector<Vector3> &p_handles, const Ref<
 }
 
 void EditorNode3DGizmo::add_solid_box(const Ref<Material> &p_material, Vector3 p_size, Vector3 p_position, const Transform3D &p_xform) {
-	ERR_FAIL_NULL(spatial_node);
-
 	Array arrays;
 	arrays.resize(RSE::ARRAY_MAX);
 	BoxMesh::create_mesh_array(arrays, p_size);
@@ -504,6 +508,7 @@ void EditorNode3DGizmo::add_solid_box(const Ref<Material> &p_material, Vector3 p
 }
 
 bool EditorNode3DGizmo::intersect_frustum(const Camera3D *p_camera, const Vector<Plane> &p_frustum) {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL_V(spatial_node, false);
 	ERR_FAIL_COND_V(!valid, false);
 
@@ -590,6 +595,7 @@ void EditorNode3DGizmo::handles_intersect_ray(Camera3D *p_camera, const Vector2 
 	r_id = -1;
 	r_secondary = false;
 
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 	ERR_FAIL_COND(!valid);
 
@@ -649,6 +655,7 @@ void EditorNode3DGizmo::handles_intersect_ray(Camera3D *p_camera, const Vector2 
 }
 
 bool EditorNode3DGizmo::intersect_ray(Camera3D *p_camera, const Point2 &p_point, Vector3 &r_pos, Vector3 &r_normal) {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL_V(spatial_node, false);
 	ERR_FAIL_COND_V(!valid, false);
 
@@ -794,6 +801,7 @@ Vector<int> EditorNode3DGizmo::get_subgizmo_selection() const {
 }
 
 void EditorNode3DGizmo::create() {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 	ERR_FAIL_COND(valid);
 	valid = true;
@@ -810,6 +818,7 @@ void EditorNode3DGizmo::create() {
 }
 
 void EditorNode3DGizmo::transform() {
+	Node3D *spatial_node = get_node_3d();
 	ERR_FAIL_NULL(spatial_node);
 	ERR_FAIL_COND(!valid);
 	for (int i = 0; i < instances.size(); i++) {
@@ -821,7 +830,6 @@ void EditorNode3DGizmo::transform() {
 
 void EditorNode3DGizmo::free() {
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
-	ERR_FAIL_NULL(spatial_node);
 	ERR_FAIL_COND(!valid);
 
 	for (int i = 0; i < instances.size(); i++) {
@@ -894,7 +902,7 @@ EditorNode3DGizmo::EditorNode3DGizmo() {
 	billboard_handle = false;
 	hidden = false;
 	selected = false;
-	spatial_node = nullptr;
+	spatial_node_id = ObjectID();
 	gizmo_plugin = nullptr;
 	selectable_icon_size = -1.0f;
 }
@@ -1076,7 +1084,7 @@ Ref<EditorNode3DGizmo> EditorNode3DGizmoPlugin::get_gizmo(Node3D *p_spatial) {
 	ref->set_node_3d(p_spatial);
 	ref->set_hidden(current_state == HIDDEN);
 
-	current_gizmos.insert(ref.ptr());
+	current_gizmos.insert(ref->get_instance_id());
 	return ref;
 }
 
@@ -1223,8 +1231,11 @@ void EditorNode3DGizmoPlugin::commit_subgizmos(const EditorNode3DGizmo *p_gizmo,
 
 void EditorNode3DGizmoPlugin::set_state(int p_state) {
 	current_state = p_state;
-	for (EditorNode3DGizmo *current : current_gizmos) {
-		current->set_hidden(current_state == HIDDEN);
+	for (const ObjectID &current_id : current_gizmos) {
+		EditorNode3DGizmo *current = ObjectDB::get_instance<EditorNode3DGizmo>(current_id);
+		if (current) {
+			current->set_hidden(current_state == HIDDEN);
+		}
 	}
 }
 
@@ -1233,7 +1244,9 @@ int EditorNode3DGizmoPlugin::get_state() const {
 }
 
 void EditorNode3DGizmoPlugin::unregister_gizmo(EditorNode3DGizmo *p_gizmo) {
-	current_gizmos.erase(p_gizmo);
+	if (p_gizmo) {
+		current_gizmos.erase(p_gizmo->get_instance_id());
+	}
 }
 
 EditorNode3DGizmoPlugin::EditorNode3DGizmoPlugin() {
@@ -1241,11 +1254,24 @@ EditorNode3DGizmoPlugin::EditorNode3DGizmoPlugin() {
 }
 
 EditorNode3DGizmoPlugin::~EditorNode3DGizmoPlugin() {
-	for (EditorNode3DGizmo *current : current_gizmos) {
+	HashSet<ObjectID> gizmos(current_gizmos);
+	current_gizmos.clear();
+	const bool editor_alive = Node3DEditor::get_singleton() != nullptr;
+	for (const ObjectID &current_id : gizmos) {
+		EditorNode3DGizmo *current = ObjectDB::get_instance<EditorNode3DGizmo>(current_id);
+		if (!current) {
+			continue;
+		}
 		current->set_plugin(nullptr);
-		current->get_node_3d()->remove_gizmo(current);
+		if (!editor_alive) {
+			continue;
+		}
+		Node3D *node_3d = current->get_node_3d();
+		if (node_3d && !node_3d->is_queued_for_deletion()) {
+			node_3d->remove_gizmo(current);
+		}
 	}
-	if (Node3DEditor::get_singleton()) {
+	if (editor_alive) {
 		Node3DEditor::get_singleton()->update_all_gizmos();
 	}
 }
