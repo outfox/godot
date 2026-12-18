@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 func test():
 	print(int(2.9), " ", int(-2.9), " ", float(3), " ", float(-3))
 	print(int(7), " ", float(2.5))

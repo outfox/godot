@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 func fib(n: int) -> int:
 	if n <= 1:
 		return n

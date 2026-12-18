@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 class Holder extends Node2D:
 	func move() -> Vector2:
 		position = Vector2(5.0, 6.0)

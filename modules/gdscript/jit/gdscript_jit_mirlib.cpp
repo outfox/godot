@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// 2dog: this file is part of https://2dog.dev
 #include "gdscript_jit.h"
 
 #include "mir/mir-gen.h"
@@ -39,6 +41,37 @@ extern "C" void gdjit_mir_finish_ctx(void *p_ctx) {
 	}
 }
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static void *gdjit_mir_code_map(size_t p_len, void *) {
+	return VirtualAlloc(nullptr, p_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+static int gdjit_mir_code_unmap(void *p_addr, size_t, void *) {
+	// MEM_RELEASE requires a zero size; passing the mapped length fails.
+	return VirtualFree(p_addr, 0, MEM_RELEASE) ? 0 : -1;
+}
+static int gdjit_mir_code_protect(void *p_addr, size_t p_len, MIR_mem_protect_t p_prot, void *) {
+	const DWORD prot = p_prot == PROT_WRITE_EXEC ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+	DWORD old_prot = 0;
+	return VirtualProtect(p_addr, p_len, prot, &old_prot) ? 0 : -1;
+}
+static struct MIR_code_alloc gdjit_mir_code_alloc = {
+	gdjit_mir_code_map,
+	gdjit_mir_code_unmap,
+	gdjit_mir_code_protect,
+	nullptr
+};
+#endif
+
+extern "C" void *gdjit_mir_init_ctx() {
+#ifdef _WIN32
+	return reinterpret_cast<void *>(MIR_init2(nullptr, &gdjit_mir_code_alloc));
+#else
+	return reinterpret_cast<void *>(MIR_init2(nullptr, nullptr));
+#endif
+}
+
 void *GDScriptMIRJIT::emit_native(Entry &p_entry, String &r_error, TierMode p_tier) {
 	MIR_context_t ctx = reinterpret_cast<MIR_context_t>(p_tier == TierMode::Tier2 ? p_entry.tier2_mir_ctx : p_entry.mir_ctx);
 	MIR_module_t module = reinterpret_cast<MIR_module_t>(p_tier == TierMode::Tier2 ? p_entry.tier2_module : p_entry.module);
@@ -75,7 +108,6 @@ void *GDScriptMIRJIT::emit_native(Entry &p_entry, String &r_error, TierMode p_ti
 	MIR_load_external(ctx, "gdjit_class_assign", (void *)&gdjit_class_assign);
 	MIR_load_external(ctx, "gdjit_variant_assign", (void *)&gdjit_variant_assign);
 	MIR_load_external(ctx, "gdjit_variant_dtor", (void *)&gdjit_variant_dtor);
-	MIR_load_external(ctx, "gdjit_obj_unref_zero", (void *)&gdjit_obj_unref_zero);
 	MIR_set_error_func(ctx, &mir_error_throw);
 	if (setjmp(mir_jmp) != 0) {
 		mir_trap_active = false;

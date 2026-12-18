@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 class Worker:
 	func aabb_loop(n: int) -> float:
 		var a := AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 2.0, 3.0))

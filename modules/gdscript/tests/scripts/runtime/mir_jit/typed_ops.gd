@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 func fadd(a: float, b: float) -> float:
 	return a + b
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// 2dog: this file is part of https://2dog.dev
 #include "gdscript_jit.h"
 
 #include "../gdscript.h"
@@ -66,35 +68,19 @@ void GDScriptMIRJIT::free_entry_mir(Entry &p_entry) {
 	p_entry.func_item = nullptr;
 	p_entry.dispatch_proto = nullptr;
 	p_entry.code = nullptr;
-	if (p_entry.inline_blocks) {
-		memfree(p_entry.inline_blocks);
-		p_entry.inline_blocks = nullptr;
-	}
 	if (p_entry.call_mf_cache) {
 		memdelete_arr(p_entry.call_mf_cache);
 		p_entry.call_mf_cache = nullptr;
-	}
-	if (p_entry.call_mf_scripts) {
-		memdelete_arr(p_entry.call_mf_scripts);
-		p_entry.call_mf_scripts = nullptr;
 	}
 	p_entry.call_mf_count = 0;
 	if (p_entry.call_native_methods) {
 		memdelete_arr(p_entry.call_native_methods);
 		p_entry.call_native_methods = nullptr;
 	}
-	if (p_entry.call_native_types) {
-		memdelete_arr(p_entry.call_native_types);
-		p_entry.call_native_types = nullptr;
-	}
 	p_entry.call_native_count = 0;
-	if (p_entry.prop_cache_type) {
-		memdelete_arr(p_entry.prop_cache_type);
-		p_entry.prop_cache_type = nullptr;
-	}
-	if (p_entry.prop_cache_member) {
-		memdelete_arr(p_entry.prop_cache_member);
-		p_entry.prop_cache_member = nullptr;
+	if (p_entry.prop_cache) {
+		memdelete_arr(p_entry.prop_cache);
+		p_entry.prop_cache = nullptr;
 	}
 	p_entry.prop_cache_count = 0;
 	if (p_entry.tier2_mir_ctx) {
@@ -118,7 +104,8 @@ static void stamp_fingerprint(const int *p_code, int p_size, const Variant *p_co
 }
 static thread_local bool tier2_building_tls = false;
 static void alloc_feedback_for(GDScriptMIRJIT::Entry *p_entry, int p_code_size) {
-	if (!p_entry || p_entry->feedback || !p_entry->mir_built || 0 >= p_code_size) {
+	GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
+	if (!p_entry || p_entry->feedback || !p_entry->mir_built || 0 >= p_code_size || !jit || !jit->feedback_enabled.load(std::memory_order_relaxed)) {
 		return;
 	}
 	p_entry->feedback = memnew_arr(GDScriptMIRJIT::SiteFeedback, p_code_size);
@@ -139,7 +126,7 @@ void GDScriptMIRJIT::maybe_build_tier2_locked(Entry *p_entry, GDScriptFunction *
 	if (!p_entry || tier2_building_tls || !p_fn) {
 		return;
 	}
-	if (!tier2_enabled.load(std::memory_order_relaxed) || !feedback_enabled.load(std::memory_order_relaxed) || p_entry->tier2_blacklisted) {
+	if (!tier2_enabled.load(std::memory_order_relaxed) || !feedback_enabled.load(std::memory_order_relaxed) || p_entry->tier2_blacklisted.load(std::memory_order_relaxed)) {
 		return;
 	}
 	const int st = p_entry->tier2_state.load(std::memory_order_relaxed);
@@ -147,7 +134,7 @@ void GDScriptMIRJIT::maybe_build_tier2_locked(Entry *p_entry, GDScriptFunction *
 		return;
 	}
 	if (p_entry->tier2_deopts.load(std::memory_order_relaxed) > 10000) {
-		p_entry->tier2_blacklisted = true;
+		p_entry->tier2_blacklisted.store(true, std::memory_order_release);
 		p_entry->tier2_state.store(3, std::memory_order_release);
 		return;
 	}
@@ -171,7 +158,7 @@ void GDScriptMIRJIT::maybe_build_tier2_locked(Entry *p_entry, GDScriptFunction *
 		}
 	}
 	if (!ready && p_entry->tier2_state.load(std::memory_order_relaxed) != 3) {
-		p_entry->tier2_blacklisted = true;
+		p_entry->tier2_blacklisted.store(true, std::memory_order_release);
 		p_entry->tier2_state.store(3, std::memory_order_release);
 	}
 	tier2_building_tls = false;
@@ -191,14 +178,14 @@ bool GDScriptMIRJIT::build_tier2_for_osr(Entry *p_entry, GDScriptFunction *p_fn)
 	if (st == 2 && p_entry->tier2_code) {
 		return true;
 	}
-	if (st == 1 || st == 3 || p_entry->tier2_blacklisted) {
+	if (st == 1 || st == 3 || p_entry->tier2_blacklisted.load(std::memory_order_relaxed)) {
 		return false;
 	}
 	MutexLock lock(mutex);
 	if (p_entry->tier2_state.load(std::memory_order_relaxed) == 2 && p_entry->tier2_code) {
 		return true;
 	}
-	if (p_entry->tier2_state.load(std::memory_order_relaxed) == 1 || p_entry->tier2_state.load(std::memory_order_relaxed) == 3 || p_entry->tier2_blacklisted) {
+	if (p_entry->tier2_state.load(std::memory_order_relaxed) == 1 || p_entry->tier2_state.load(std::memory_order_relaxed) == 3 || p_entry->tier2_blacklisted.load(std::memory_order_relaxed)) {
 		return false;
 	}
 	maybe_build_tier2_locked(p_entry, p_fn, true);
@@ -213,7 +200,7 @@ void GDScriptMIRJIT::maybe_build_tier2(Entry *p_entry, GDScriptFunction *p_fn) {
 		return;
 	}
 	const int st = p_entry->tier2_state.load(std::memory_order_relaxed);
-	if (st == 1 || st == 2 || st == 3 || p_entry->tier2_blacklisted) {
+	if (st == 1 || st == 2 || st == 3 || p_entry->tier2_blacklisted.load(std::memory_order_relaxed)) {
 		return;
 	}
 	if (200000 > p_entry->samples_total.load(std::memory_order_relaxed) && 100000 > p_entry->exec_count.load(std::memory_order_relaxed) && !(p_entry->tier2_deopts.load(std::memory_order_relaxed) > 10000)) {
@@ -361,13 +348,10 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 				p_ctx.shadow_constants_vec = &entry->shadow_constants;
 				p_ctx.call_arg_lists = &entry->call_arg_lists;
 				p_ctx.call_mf_cache = entry->call_mf_cache;
-				p_ctx.call_mf_scripts = entry->call_mf_scripts;
 				p_ctx.call_mf_count = entry->call_mf_count;
 				p_ctx.call_native_methods = entry->call_native_methods;
-				p_ctx.call_native_types = entry->call_native_types;
 				p_ctx.call_native_count = entry->call_native_count;
-				p_ctx.prop_cache_type = entry->prop_cache_type;
-				p_ctx.prop_cache_member = entry->prop_cache_member;
+				p_ctx.prop_cache = entry->prop_cache;
 				p_ctx.prop_cache_count = entry->prop_cache_count;
 				hazard_depth++;
 			} else {
@@ -434,13 +418,10 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 		p_ctx.shadow_constants_vec = &entry->shadow_constants;
 		p_ctx.call_arg_lists = &entry->call_arg_lists;
 				p_ctx.call_mf_cache = entry->call_mf_cache;
-				p_ctx.call_mf_scripts = entry->call_mf_scripts;
 				p_ctx.call_mf_count = entry->call_mf_count;
 				p_ctx.call_native_methods = entry->call_native_methods;
-				p_ctx.call_native_types = entry->call_native_types;
 				p_ctx.call_native_count = entry->call_native_count;
-				p_ctx.prop_cache_type = entry->prop_cache_type;
-				p_ctx.prop_cache_member = entry->prop_cache_member;
+				p_ctx.prop_cache = entry->prop_cache;
 				p_ctx.prop_cache_count = entry->prop_cache_count;
 		p_fn->mir_cache_entry.store(entry, std::memory_order_release);
 	}
@@ -448,7 +429,11 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 	typedef JITResult (*NativeFn)(void *);
 	JITResult result = reinterpret_cast<NativeFn>(code)(&p_ctx);
 	if (tier2_used && result == JITResult::Deopt && entry) {
-		entry->tier2_deopts.fetch_add(1, std::memory_order_relaxed);
+		const uint64_t deopts = entry->tier2_deopts.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (deopts > 10000) {
+			entry->tier2_blacklisted.store(true, std::memory_order_release);
+			entry->tier2_state.store(3, std::memory_order_release);
+		}
 	}
 	if (my_slot >= 0) {
 		hazard_depth--;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// 2dog: this file is part of https://2dog.dev
 #pragma once
 
 #include "../gdscript_function.h"
@@ -20,7 +22,15 @@ class GDScriptInstance;
 
 enum class JITResult { Done = 0, Deopt = 1 };
 
-struct JITCtx;
+// Seqlock-published key/value cache slot. Readers accept a pair only if the
+// sequence number is unchanged and even across both loads; writers take the
+// odd sequence with a CAS so concurrent updates never publish a mismatched
+// key/value pair.
+struct JITCacheSlot {
+	std::atomic<uint32_t> seq{ 0 };
+	std::atomic<void *> key{ nullptr };
+	std::atomic<void *> value{ nullptr };
+};
 
 struct JITCtx {
 	GDScriptFunction *fn = nullptr;
@@ -39,14 +49,11 @@ struct JITCtx {
 	int osr_ip = 0;
 	int defarg = 0;
 	int stack_size = 0;
-	std::atomic<GDScriptFunction *> *call_mf_cache = nullptr;
-	GDScript **call_mf_scripts = nullptr;
+	JITCacheSlot *call_mf_cache = nullptr;
 	int call_mf_count = 0;
-	std::atomic<void *> *call_native_methods = nullptr;
-	void **call_native_types = nullptr;
+	JITCacheSlot *call_native_methods = nullptr;
 	int call_native_count = 0;
-	void **prop_cache_type = nullptr;
-	void **prop_cache_member = nullptr;
+	JITCacheSlot *prop_cache = nullptr;
 	int prop_cache_count = 0;
 	void *entry = nullptr; // GDScriptMIRJIT::Entry (opaque here)
 	void *owner_entry = nullptr; // Top-level Entry for inlined children (opaque here)
@@ -83,11 +90,10 @@ extern "C" void gdjit_self_assign(void *p_slot, void *p_instance);
 extern "C" void gdjit_class_assign(void *p_slot, void *p_script);
 extern "C" void gdjit_variant_assign(void *p_dst, void *p_src);
 extern "C" void gdjit_variant_dtor(void *p_slot);
-extern "C" void gdjit_obj_unref_zero(void *p_obj);
 extern "C" void gdjit_feedback_miss(void *p_ctx, int64_t p_ip);
 extern "C" int64_t gdjit_string_add(void *p_dst, void *p_a, void *p_b);
 extern "C" int64_t gdjit_vec2_rotated(void *p_dst, void *p_base, double p_angle);
-extern "C" int64_t gdjit_validated_bind_call(const void *p_method, void *p_receiver, const void *p_args, int64_t p_argc, Variant *p_dst);
+extern "C" int64_t gdjit_validated_bind_call(const void *p_method, const void *p_receiver, const void *p_args, int64_t p_argc, Variant *p_dst);
 extern "C" uint64_t gdjit_variant_hash(const void *p_key);
 extern "C" uint64_t gdjit_dict_capacity(uint64_t p_capidx);
 extern "C" int64_t gdjit_string_equal(const void *p_a, const void *p_b);
@@ -148,25 +154,21 @@ public:
 		void *module = nullptr; // MIR_module_t
 		void *func_item = nullptr; // MIR_item_t
 		void *dispatch_proto = nullptr; // MIR_item_t
-		void *inline_blocks = nullptr; // opaque lifter scratch (freed with entry)
 		void *code = nullptr; // generated native code (JITResult (*)(void*))
 		Vector<Variant> shadow_constants;
 		Vector<Vector<int32_t>> call_arg_lists;
 		int inline_site_count = 0;
-		std::atomic<GDScriptFunction *> *call_mf_cache = nullptr;
-		GDScript **call_mf_scripts = nullptr;
+		JITCacheSlot *call_mf_cache = nullptr;
 		int call_mf_count = 0;
-		std::atomic<void *> *call_native_methods = nullptr;
-		void **call_native_types = nullptr;
+		JITCacheSlot *call_native_methods = nullptr;
 		int call_native_count = 0;
-		void **prop_cache_type = nullptr;
-		void **prop_cache_member = nullptr;
+		JITCacheSlot *prop_cache = nullptr;
 		int prop_cache_count = 0;
 		SiteFeedback *feedback = nullptr;
 		int feedback_size = 0;
 		std::atomic<uint64_t> exec_count{ 0 };
 		std::atomic<uint64_t> tier2_deopts{ 0 };
-		bool tier2_blacklisted = false;
+		std::atomic<bool> tier2_blacklisted{ false };
 		void *tier2_mir_ctx = nullptr;
 		void *tier2_module = nullptr;
 		void *tier2_code = nullptr;

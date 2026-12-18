@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 class Worker:
 	func stress_all(n: int):
 		var v2 := Vector2(1.0, 2.0)

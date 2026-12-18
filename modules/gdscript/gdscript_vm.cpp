@@ -38,6 +38,7 @@
 #include "core/profiling/profiling.h"
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: try the MIR JIT before interpreting a GDScript function.
 #include "jit/gdscript_jit.h"
 #endif
 
@@ -718,6 +719,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	Variant *variant_addresses[ADDR_TYPE_MAX] = { stack, _constants_ptr, p_instance ? p_instance->members.ptr() : nullptr };
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: execute hot functions through the MIR JIT; deopt resumes the interpreter.
 	if (!p_state) {
 		GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
 		if (jit && !jit->is_disabled()) {
@@ -4020,6 +4022,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	OPCODES_OUT
 
+// 2dog: MIR JIT completion joins the normal interpreter epilogue.
 mir_jit_done:
 #ifdef DEBUG_ENABLED
 	if (GDScriptLanguage::get_singleton()->profiling) {

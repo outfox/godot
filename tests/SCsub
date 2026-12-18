@@ -15,6 +15,7 @@ force_link_header = env.CommandNoCache(
 env.Depends(force_link_header, "test_builders.py")
 
 env_tests = env
+# 2dog: define GDSCRIPT_MIR_JIT_ENABLED for the MIR JIT unit test TU only.
 if env.get("gdscript_mir_jit") and env["arch"] in ["x86_64", "arm64"]:
     # Only the test TU needs GDSCRIPT_MIR_JIT_ENABLED (module test headers);
     # defining it on the shared env would rebuild the whole tree on toggle.

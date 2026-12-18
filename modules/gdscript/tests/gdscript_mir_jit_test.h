@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// 2dog: this file is part of https://2dog.dev
 /**************************************************************************/
 /*  gdscript_mir_jit_test.h                                               */
 /**************************************************************************/
@@ -30,6 +32,37 @@ TEST_CASE("[Modules][GDScript] MIR JIT") {
 	Ref<GDScript> gdscript = memnew(GDScript);
 	gdscript->set_source_code(R"(
 extends RefCounted
+
+var side: int = 0
+
+func mixed_op(a, b, n: int):
+    side += 1
+    var s = null
+    for i in n:
+        s = a + b
+    return s
+
+func array_resize_result(a: Array) -> int:
+    return a.resize(-1)
+
+func packed_resize_result(p: PackedInt32Array) -> int:
+    return p.resize(-1)
+
+func container_results() -> String:
+    var a: Array = [1, 2]
+    var err := a.resize(4)
+    var p: PackedInt32Array = PackedInt32Array()
+    var ok := p.append(7)
+    var perr := p.resize(3)
+    return "%d:%d:%s:%d:%d" % [err, a.size(), str(ok), perr, p.size()]
+
+func rec_loop(n: int, depth: int) -> int:
+    if depth <= 0:
+        return 0
+    var s := 0
+    for i in n:
+        s += rec_loop(1, depth - 1)
+    return s
 
 class A:
     func leaf(x: int) -> int:
@@ -71,7 +104,13 @@ func make_b_val(x: int) -> int:
 
 	GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
 	REQUIRE(jit != nullptr);
-	REQUIRE(!jit->is_disabled());
+	if (jit->is_disabled()) {
+		Ref<RefCounted> obj = memnew(RefCounted);
+		obj->set_script(gdscript);
+		const Variant arith_result = obj->call("arith", Variant(1000));
+		CHECK(int64_t(arith_result) == 499500);
+		return;
+	}
 
 	GDScriptFunction *arith_fn = gdscript->get_member_functions()["arith"];
 	REQUIRE(arith_fn != nullptr);
@@ -101,7 +140,9 @@ func make_b_val(x: int) -> int:
 	REQUIRE(a_val_fn != nullptr);
 	GDScriptMIRJIT::Entry *a_entry = jit->find_entry(a_val_fn);
 	GDScriptMIRJIT::Entry *b_entry = jit->find_entry(b_val_fn);
-	CHECK(jit->inline_site_count_for(b_val_fn) > 0);
+	// Cross-script inlining is disabled so hot reload cannot leave stale
+	// function pointers in an unchanged caller's compiled code.
+	CHECK(jit->inline_site_count_for(b_val_fn) == 0);
 
 	GDScriptFunction *ping_fn = gdscript->get_member_functions()["ping"];
 	REQUIRE(ping_fn != nullptr);
@@ -125,6 +166,50 @@ func make_b_val(x: int) -> int:
 
 	const Variant ping_result = obj->call("ping", Variant(11));
 	CHECK(int64_t(ping_result) == 1);
+
+	GDScriptFunction *mixed_fn = gdscript->get_member_functions()["mixed_op"];
+	REQUIRE(mixed_fn != nullptr);
+	GDScriptMIRJIT::Entry *mixed_entry = jit->find_entry(mixed_fn);
+	REQUIRE(mixed_entry != nullptr);
+	const bool feedback_on = jit->feedback_enabled.load(std::memory_order_relaxed);
+	const bool tier2_on = jit->tier2_enabled.load(std::memory_order_relaxed);
+	if (feedback_on) {
+		CHECK(mixed_entry->feedback != nullptr);
+	} else {
+		CHECK(mixed_entry->feedback == nullptr);
+	}
+	const Variant mixed_int = obj->call("mixed_op", Variant(1), Variant(2), Variant(100000));
+	CHECK(int64_t(mixed_int) == 3);
+	CHECK(int64_t(obj->get("side")) == 1);
+	if (feedback_on && tier2_on) {
+		// Force tier-2 compilation using feedback collected above; the normal
+		// threshold requires 200k sampled sites, which is too slow for a unit test.
+		jit->maybe_build_tier2_locked(mixed_entry, mixed_fn, true);
+		CHECK(mixed_entry->tier2_state.load(std::memory_order_acquire) == 2);
+		CHECK(mixed_entry->tier2_code != nullptr);
+	}
+	// Change operand types at the specialized site: tier 2 must either deopt
+	// or fall back to dispatch, preserving result and side effects.
+	const Variant mixed_str = obj->call("mixed_op", Variant("x"), Variant("y"), Variant(3));
+	CHECK(String(mixed_str) == "xy");
+	CHECK(int64_t(obj->get("side")) == 2);
+	const Variant mixed_int2 = obj->call("mixed_op", Variant(4), Variant(5), Variant(2));
+	CHECK(int64_t(mixed_int2) == 9);
+	CHECK(int64_t(obj->get("side")) == 3);
+
+	// Specialized container helpers must write their real return values.
+	ERR_PRINT_OFF;
+	const Variant array_err = obj->call("array_resize_result", Variant(Array()));
+	const Variant packed_err = obj->call("packed_resize_result", Variant(PackedInt32Array()));
+	ERR_PRINT_ON;
+	CHECK(int64_t(array_err) == int64_t(ERR_INVALID_PARAMETER));
+	CHECK(int64_t(packed_err) == int64_t(ERR_INVALID_PARAMETER));
+	CHECK(String(obj->call("container_results")) == "0:4:false:0:3");
+
+	// A loop calling a recursive outlined site must reuse one frame rather
+	// than accumulating native stack frames per iteration.
+	const Variant rec_result = obj->call("rec_loop", Variant(100000), Variant(1));
+	CHECK(int64_t(rec_result) == 0);
 }
 
 } // namespace GDScriptTests

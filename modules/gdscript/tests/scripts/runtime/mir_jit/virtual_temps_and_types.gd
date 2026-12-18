@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 class Worker:
 	func scalar_temps(n: int) -> int:
 		var acc := 0

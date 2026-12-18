@@ -40,6 +40,7 @@
 #include "core/variant/variant.h"
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: atomic cache slot and temporary-base metadata for the MIR JIT.
 #include <atomic>
 #endif
 
@@ -347,6 +348,7 @@ private:
 	friend class GDScriptCompiler;
 	friend class GDScriptByteCodeGenerator;
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: MIR JIT accesses function bytecode and stack metadata.
 	friend class GDScriptMIRJIT;
 #endif
 	friend class GDScriptLanguage;
@@ -372,9 +374,9 @@ private:
 	mutable Variant nil;
 	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
-	// Lock-free execute() fast path: cached compiled GDScriptMIRJIT::Entry.
+	// 2dog: lock-free execute() fast path cache for the MIR JIT entry.
 	std::atomic<void *> mir_cache_entry = nullptr;
-	// First stack index of compiler-managed temporaries (JIT fusion).
+	// 2dog: first stack index of compiler-managed temporaries (JIT fusion).
 	int _temp_base = 0;
 #endif
 	List<StackDebug> stack_debug;

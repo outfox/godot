@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 func flip(n: int) -> String:
 	var s = 0
 	for i in n:

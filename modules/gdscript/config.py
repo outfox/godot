@@ -6,6 +6,7 @@ def can_build(env, platform):
 def get_opts(platform):
     from SCons.Variables import BoolVariable
 
+    # 2dog: opt-in experimental MIR JIT build option.
     return [
         BoolVariable(
             "gdscript_mir_jit",

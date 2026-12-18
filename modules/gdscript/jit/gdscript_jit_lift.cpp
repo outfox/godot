@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// 2dog: this file is part of https://2dog.dev
 #include "gdscript_jit.h"
 
 #include "../gdscript.h"
@@ -31,6 +33,7 @@ namespace {
 
 extern "C" volatile int32_t gdjit_debugger_active_flag;
 extern "C" volatile int32_t gdjit_outlined_depth;
+extern "C" void *gdjit_mir_init_ctx();
 
 typedef GDScriptFunction::Opcode Op;
 
@@ -1403,72 +1406,6 @@ const DictProbe &dict_probe() {
 	static thread_local DictProbe probe = compute_dict_probe();
 	return probe;
 }
-std::once_flag gdjit_refcount_once;
-int64_t gdjit_refcount_off_cached = -1;
-int64_t gdjit_instance_id_off_cached = -1;
-
-void compute_refcount_probe() {
-	Ref<RefCounted> r1 = Ref<RefCounted>(memnew(RefCounted));
-	const int total = int(sizeof(RefCounted));
-	Vector<int> cand;
-	for (int off = 0; total - 4 >= off; off += 4) {
-		int32_t v = 0;
-		memcpy(&v, (const char *)r1.ptr() + off, sizeof(v));
-		if (v == 1) {
-			cand.push_back(off);
-		}
-	}
-	Ref<RefCounted> r2 = r1;
-	Vector<int> survivors;
-	for (int ci = 0; cand.size() > ci; ci++) {
-		int32_t v = 0;
-		memcpy(&v, (const char *)r1.ptr() + cand[ci], sizeof(v));
-		if (v == 2) {
-			survivors.push_back(cand[ci]);
-		}
-	}
-	r2 = Ref<RefCounted>();
-	int found = -1;
-	int found_count = 0;
-	for (int ci = 0; survivors.size() > ci; ci++) {
-		int32_t v = 0;
-		memcpy(&v, (const char *)r1.ptr() + survivors[ci], sizeof(v));
-		if (v == 1) {
-			found = survivors[ci];
-			found_count++;
-		}
-	}
-	if (found_count == 1) {
-		gdjit_refcount_off_cached = found;
-	}
-	const uint64_t want_id = uint64_t(r1->get_instance_id());
-	int id_found = -1;
-	int id_count = 0;
-	for (int off = 0; total - 8 >= off; off += 8) {
-		uint64_t v = 0;
-		memcpy(&v, (const char *)r1.ptr() + off, sizeof(v));
-		if (v == want_id) {
-			id_found = off;
-			id_count++;
-		}
-	}
-	if (id_count == 1) {
-		gdjit_instance_id_off_cached = id_found;
-	}
-}
-
-int64_t refcount_off() {
-	std::call_once(gdjit_refcount_once, &compute_refcount_probe);
-	return gdjit_refcount_off_cached;
-	std::call_once(gdjit_refcount_once, &compute_refcount_probe);
-	return gdjit_refcount_off_cached;
-}
-
-int64_t instance_id_off() {
-	std::call_once(gdjit_refcount_once, &compute_refcount_probe);
-	return gdjit_instance_id_off_cached;
-}
-
 // Counted-loop register promotion (range/int loops only). A promoted
 // loop keeps counter/iterator/accumulator payloads in MIR registers
 // for the body and syncs them back to the Variant stack slots at
@@ -3505,6 +3442,158 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 	}
 }
 
+static uint8_t fixed_slot_mask_for_prescan(const int *p_code, const LiftPrescan &p_pre) {
+	uint8_t mask = 0;
+	const auto hit = [&](const LiftInsn &p_insn, int p_off) {
+		if (p_off <= 0 || p_off >= p_insn.incr) {
+			return;
+		}
+		const int w = p_code[p_insn.ip + p_off];
+		if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
+			const int slot = w & GDScriptFunction::ADDR_MASK;
+			if (slot >= 0 && slot < GDScriptFunction::FIXED_ADDRESSES_MAX) {
+				mask |= uint8_t(1u << slot);
+			}
+		}
+	};
+	for (int i = 0; p_pre.insn_count > i; i++) {
+		const LiftInsn &insn = p_pre.insns[i];
+		const int op = insn.opcode;
+		if (is_jump_if_op(op)) {
+			hit(insn, 1);
+			continue;
+		}
+		const int toff = jump_target_offset(op);
+		if (toff > 0 && (is_iterate(op) || is_iterate_begin(op))) {
+			for (int k = 1; toff > k; k++) {
+				hit(insn, k);
+			}
+			continue;
+		}
+		switch (GDScriptFunction::Opcode(op)) {
+			case GDScriptFunction::OPCODE_JUMP:
+			case GDScriptFunction::OPCODE_LINE:
+			case GDScriptFunction::OPCODE_JUMP_TO_DEF_ARGUMENT:
+			case GDScriptFunction::OPCODE_END:
+			case GDScriptFunction::OPCODE_BREAKPOINT:
+				break;
+			case GDScriptFunction::OPCODE_OPERATOR:
+			case GDScriptFunction::OPCODE_OPERATOR_VALIDATED:
+				hit(insn, 1);
+				hit(insn, 2);
+				hit(insn, 3);
+				break;
+			case GDScriptFunction::OPCODE_TYPE_TEST_BUILTIN:
+			case GDScriptFunction::OPCODE_TYPE_TEST_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_TEST_DICTIONARY:
+			case GDScriptFunction::OPCODE_TYPE_TEST_NATIVE:
+			case GDScriptFunction::OPCODE_TYPE_TEST_SCRIPT:
+			case GDScriptFunction::OPCODE_SET_NAMED:
+			case GDScriptFunction::OPCODE_SET_NAMED_VALIDATED:
+			case GDScriptFunction::OPCODE_GET_NAMED:
+			case GDScriptFunction::OPCODE_GET_NAMED_VALIDATED:
+			case GDScriptFunction::OPCODE_SET_STATIC_VARIABLE:
+			case GDScriptFunction::OPCODE_GET_STATIC_VARIABLE:
+			case GDScriptFunction::OPCODE_ASSIGN:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_ARRAY:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_DICTIONARY:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_NATIVE:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_SCRIPT:
+			case GDScriptFunction::OPCODE_CAST_TO_BUILTIN:
+			case GDScriptFunction::OPCODE_CAST_TO_NATIVE:
+			case GDScriptFunction::OPCODE_CAST_TO_SCRIPT:
+				hit(insn, 1);
+				hit(insn, 2);
+				break;
+			case GDScriptFunction::OPCODE_SET_KEYED:
+			case GDScriptFunction::OPCODE_SET_KEYED_VALIDATED:
+			case GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED:
+			case GDScriptFunction::OPCODE_GET_KEYED:
+			case GDScriptFunction::OPCODE_GET_KEYED_VALIDATED:
+			case GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED:
+				hit(insn, 1);
+				hit(insn, 2);
+				hit(insn, 3);
+				break;
+			case GDScriptFunction::OPCODE_SET_MEMBER:
+			case GDScriptFunction::OPCODE_GET_MEMBER:
+			case GDScriptFunction::OPCODE_ASSIGN_NULL:
+			case GDScriptFunction::OPCODE_ASSIGN_TRUE:
+			case GDScriptFunction::OPCODE_ASSIGN_FALSE:
+			case GDScriptFunction::OPCODE_RETURN:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_BUILTIN:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_ARRAY:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_DICTIONARY:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_NATIVE:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_SCRIPT:
+			case GDScriptFunction::OPCODE_STORE_GLOBAL:
+			case GDScriptFunction::OPCODE_STORE_NAMED_GLOBAL:
+			case GDScriptFunction::OPCODE_ASSERT:
+			case GDScriptFunction::OPCODE_AWAIT:
+			case GDScriptFunction::OPCODE_AWAIT_RESUME:
+				hit(insn, 1);
+				break;
+			case GDScriptFunction::OPCODE_CONSTRUCT:
+			case GDScriptFunction::OPCODE_CONSTRUCT_VALIDATED: {
+				if (insn.incr > 2) {
+					const int ccnt = p_code[insn.ip + 1];
+					if (ccnt >= 1 && 1 + ccnt < insn.incr) {
+						hit(insn, 1 + ccnt);
+						for (int k = 2; ccnt >= k; k++) {
+							hit(insn, k);
+						}
+					}
+				}
+				break;
+			}
+			case GDScriptFunction::OPCODE_CONSTRUCT_ARRAY:
+			case GDScriptFunction::OPCODE_CONSTRUCT_TYPED_ARRAY:
+			case GDScriptFunction::OPCODE_CONSTRUCT_DICTIONARY:
+			case GDScriptFunction::OPCODE_CONSTRUCT_TYPED_DICTIONARY:
+			case GDScriptFunction::OPCODE_CALL:
+			case GDScriptFunction::OPCODE_CALL_RETURN:
+			case GDScriptFunction::OPCODE_CALL_ASYNC:
+			case GDScriptFunction::OPCODE_CALL_UTILITY:
+			case GDScriptFunction::OPCODE_CALL_UTILITY_VALIDATED:
+			case GDScriptFunction::OPCODE_CALL_GDSCRIPT_UTILITY:
+			case GDScriptFunction::OPCODE_CALL_BUILTIN_TYPE_VALIDATED:
+			case GDScriptFunction::OPCODE_CALL_SELF_BASE:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND_RET:
+			case GDScriptFunction::OPCODE_CALL_BUILTIN_STATIC:
+			case GDScriptFunction::OPCODE_CALL_NATIVE_STATIC:
+			case GDScriptFunction::OPCODE_CALL_NATIVE_STATIC_VALIDATED_RETURN:
+			case GDScriptFunction::OPCODE_CALL_NATIVE_STATIC_VALIDATED_NO_RETURN:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND_VALIDATED_RETURN:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND_VALIDATED_NO_RETURN:
+			case GDScriptFunction::OPCODE_CREATE_LAMBDA:
+			case GDScriptFunction::OPCODE_CREATE_SELF_LAMBDA: {
+				if (insn.incr > 2) {
+					const int ccnt = p_code[insn.ip + 1];
+					const int last = ccnt + 1;
+					for (int k = 2; last >= k; k++) {
+						hit(insn, k);
+					}
+				}
+				break;
+			}
+			default: {
+				const bool type_adjust = is_in_range(op, GDScriptFunction::OPCODE_TYPE_ADJUST_BOOL, GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_VECTOR4_ARRAY);
+				if (type_adjust) {
+					hit(insn, 1);
+				} else {
+					for (int k = 1; insn.incr > k; k++) {
+						hit(insn, k);
+					}
+				}
+				break;
+			}
+		}
+	}
+	return mask;
+}
+
 namespace {
 
 
@@ -3605,7 +3694,6 @@ struct LiftBuild {
 	MIR_item_t class_import_item = nullptr;
 	MIR_item_t vassign_import_item = nullptr;
 	MIR_item_t vdtor_import_item = nullptr;
-	MIR_item_t vdtor_zero_import_item = nullptr;
 	MIR_item_t feedback_miss_proto_item = nullptr;
 	MIR_item_t feedback_miss_import_item = nullptr;
 	MIR_item_t string_add_proto_item = nullptr;
@@ -3992,7 +4080,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_TRACE")) { fprintf(stderr, "[build-fail] %s: %s\n", String(p_fn->get_name()).utf8().get_data(), p_reason.utf8().get_data()); fflush(stderr); }
 		if (p_tier == TierMode::Tier2) {
 			p_entry.tier2_state.store(3, std::memory_order_release);
-			p_entry.tier2_blacklisted = true;
+			p_entry.tier2_blacklisted.store(true, std::memory_order_release);
 			p_entry.tier2_mir_ctx = nullptr;
 			p_entry.tier2_module = nullptr;
 			p_entry.tier2_func_item = nullptr;
@@ -4029,7 +4117,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	// state lives in the heap LiftBuild so values read on the trap path
 	// are not clobbered registers.
 	LiftBuild *build = memnew(LiftBuild);
-	build->ctx = MIR_init();
+	build->ctx = (MIR_context_t)gdjit_mir_init_ctx();
 	if (!build->ctx) {
 		if (build->top_promo) {
 			memdelete(build->top_promo);
@@ -4084,7 +4172,6 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	build->class_import_item = MIR_new_import(ctx, "gdjit_class_assign");
 	build->vassign_import_item = MIR_new_import(ctx, "gdjit_variant_assign");
 	build->vdtor_import_item = MIR_new_import(ctx, "gdjit_variant_dtor");
-	build->vdtor_zero_import_item = MIR_new_import(ctx, "gdjit_obj_unref_zero");
 	MIR_var_t miss_args[] = { { MIR_T_I64, "ctx", 0 }, { MIR_T_I64, "ip", 0 } };
 	build->feedback_miss_proto_item = MIR_new_proto_arr(ctx, "gdjit_feedback_miss_proto", 1, callee_res, 2, miss_args);
 	build->feedback_miss_import_item = MIR_new_import(ctx, "gdjit_feedback_miss");
@@ -4515,6 +4602,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		if (!target || (target == p_caller && !self_inline)) {
 			return false;
 		}
+		// Hot reload replaces cross-script functions while the caller script
+		// object survives; keep static inlining within one script ownership unit.
+		if (!p_caller->get_script() || !target->get_script() || target->get_script() != p_caller->get_script()) {
+			return false;
+		}
 		if (target->is_static() || target->is_vararg()) {
 			return false;
 		}
@@ -4624,6 +4716,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		}
 		GDScriptFunction *target = (GDScriptFunction *)fb.call_target.load(std::memory_order_relaxed);
 		if (!target || target == p_caller || target == p_fn) {
+			return false;
+		}
+		// Disable cross-script dynamic inlining: feedback pointers may be
+		// invalidated by hot reload of another script while this caller lives.
+		if (!p_caller->get_script() || !target->get_script() || target->get_script() != p_caller->get_script()) {
 			return false;
 		}
 		if (target->is_static() || target->is_vararg()) {
@@ -4776,6 +4873,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		if (!target) {
 			return false;
 		}
+		// Keep outlined call specialization within one script ownership unit;
+		// another script's hot reload can replace its functions.
+		if (!p_caller->get_script() || !target->get_script() || target->get_script() != p_caller->get_script()) {
+			return false;
+		}
 		if (target->is_static() || target->is_vararg()) {
 			return false;
 		}
@@ -4828,6 +4930,13 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		r_desc.block_size = int64_t(sizeof(JITInlineBlock)) + int64_t(sizeof(Variant *)) * int64_t(target->_instruction_args_size) + int64_t(sizeof(Variant)) * int64_t(target->_stack_size);
 		return true;
 	};
+	// Cap cumulative inline expansion per compiled function. Without this, a
+	// binary chain of small functions can produce exponential inline sites and
+	// stack frames. Once either budget is exhausted, calls stay ordinary.
+	constexpr int64_t MAX_INLINE_INSNS = 4096;
+	constexpr int64_t MAX_INLINE_FRAME_BYTES = 128 * 1024;
+	int64_t total_inline_insns = 0;
+	int64_t total_inline_frame_bytes = 0;
 	collect = [&](GDScriptFunction *p_fn2, const LiftPrescan &p_pre, int p_depth) {
 		for (int i = 0; p_pre.insn_count > i; i++) {
 			const LiftInsn &insn = p_pre.insns[i];
@@ -4836,19 +4945,26 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			}
 			InlineSiteDesc desc;
 			LiftPrescan tpre;
+			bool inlined = false;
 			if (try_inline(p_fn2, insn.ip, insn.incr, insn.opcode, desc, tpre) || (insn.opcode != GDScriptFunction::OPCODE_CALL_SELF_BASE && try_inline_dynamic(p_fn2, insn.ip, insn.incr, insn.opcode, desc, tpre))) {
-				const int site_idx = build->sites.size();
-				String blk_name = "inlblk_" + itos(site_idx);
-				CharString blk_cstr = blk_name.utf8();
-				desc.block_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, blk_cstr.get_data());
-				desc.depth = p_depth;
-				build->sites.push_back(desc);
-				p_entry.inline_site_count++;
-				expansion_inc(desc.target);
-				collect(desc.target, tpre, desc.target == p_fn2 ? p_depth + 1 : 0);
-				expansion_dec(desc.target);
+				if (total_inline_insns + int64_t(tpre.insn_count) <= MAX_INLINE_INSNS && total_inline_frame_bytes + desc.block_size <= MAX_INLINE_FRAME_BYTES) {
+					total_inline_insns += int64_t(tpre.insn_count);
+					total_inline_frame_bytes += desc.block_size;
+					const int site_idx = build->sites.size();
+					String blk_name = "inlblk_" + itos(site_idx);
+					CharString blk_cstr = blk_name.utf8();
+					desc.block_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, blk_cstr.get_data());
+					desc.depth = p_depth;
+					build->sites.push_back(desc);
+					p_entry.inline_site_count++;
+					expansion_inc(desc.target);
+					collect(desc.target, tpre, desc.target == p_fn2 ? p_depth + 1 : 0);
+					expansion_dec(desc.target);
+					inlined = true;
+				}
 				free_prescan(tpre);
-			} else if (p_fn2 == p_fn && insn.opcode != GDScriptFunction::OPCODE_CALL_SELF_BASE) {
+			}
+			if (!inlined && p_fn2 == p_fn && insn.opcode != GDScriptFunction::OPCODE_CALL_SELF_BASE) {
 				OutlinedSiteDesc odesc;
 				if (try_outline(p_fn2, insn.ip, insn.incr, insn.opcode, odesc)) {
 					const int out_idx = build->outlined_sites.size();
@@ -4895,13 +5011,10 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			store_static_imm(br, int64_t(offsetof(JITCtx, shadow_constants_vec)), int64_t(uintptr_t(tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, shadow_constants)));
 			store_static_imm(br, int64_t(offsetof(JITCtx, call_arg_lists)), int64_t(uintptr_t(tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, call_arg_lists)));
 			store_static_imm(br, int64_t(offsetof(JITCtx, call_mf_cache)), tentry->call_mf_count > 0 && tentry->call_mf_cache ? int64_t(uintptr_t(tentry->call_mf_cache)) : 0);
-			store_static_imm(br, int64_t(offsetof(JITCtx, call_mf_scripts)), tentry->call_mf_count > 0 && tentry->call_mf_scripts ? int64_t(uintptr_t(tentry->call_mf_scripts)) : 0);
 			store_static_32(br, int64_t(offsetof(JITCtx, call_mf_count)), int64_t(tentry->call_mf_count));
 			store_static_imm(br, int64_t(offsetof(JITCtx, call_native_methods)), tentry->call_native_count > 0 && tentry->call_native_methods ? int64_t(uintptr_t(tentry->call_native_methods)) : 0);
-			store_static_imm(br, int64_t(offsetof(JITCtx, call_native_types)), tentry->call_native_count > 0 && tentry->call_native_types ? int64_t(uintptr_t(tentry->call_native_types)) : 0);
 			store_static_32(br, int64_t(offsetof(JITCtx, call_native_count)), int64_t(tentry->call_native_count));
-			store_static_imm(br, int64_t(offsetof(JITCtx, prop_cache_type)), tentry->prop_cache_count > 0 && tentry->prop_cache_type ? int64_t(uintptr_t(tentry->prop_cache_type)) : 0);
-			store_static_imm(br, int64_t(offsetof(JITCtx, prop_cache_member)), tentry->prop_cache_count > 0 && tentry->prop_cache_member ? int64_t(uintptr_t(tentry->prop_cache_member)) : 0);
+			store_static_imm(br, int64_t(offsetof(JITCtx, prop_cache)), tentry->prop_cache_count > 0 && tentry->prop_cache ? int64_t(uintptr_t(tentry->prop_cache)) : 0);
 			store_static_32(br, int64_t(offsetof(JITCtx, prop_cache_count)), int64_t(tentry->prop_cache_count));
 			store_static_imm(br, int64_t(offsetof(JITCtx, entry)), int64_t(uintptr_t(tentry)));
 			store_static_imm(br, int64_t(offsetof(JITCtx, owner_entry)), int64_t(uintptr_t(&p_entry)));
@@ -4915,10 +5028,26 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	}
 
 	std::function<void(BodyEmit &)> emit_body;
-	for (int oi = 0; build->outlined_sites.size() > oi; oi++) {
-		if (build->outlined_sites[oi].per_invocation) {
-			continue;
+	HashMap<GDScriptFunction *, uint8_t> fixed_slot_masks;
+	const auto get_fixed_mask = [&](GDScriptFunction *p_target2) -> uint8_t {
+		auto it = fixed_slot_masks.find(p_target2);
+		if (it) {
+			return it->value;
 		}
+		uint8_t mask = uint8_t((1u << GDScriptFunction::ADDR_STACK_SELF) | (1u << GDScriptFunction::ADDR_STACK_CLASS));
+		LiftPrescan mpre;
+		String mreason;
+		if (p_target2 && p_target2->_code_ptr && prescan_code(p_target2->_code_ptr, p_target2->_code_size, p_target2->_default_arg_ptr, p_target2->_default_arg_count, mpre, mreason)) {
+			mask = fixed_slot_mask_for_prescan(p_target2->_code_ptr, mpre);
+			free_prescan(mpre);
+		}
+		fixed_slot_masks.insert(p_target2, mask);
+		return mask;
+	};
+	// One frame per outlined site per function invocation: recursive calls
+	// execute in their own native stack frame, so loop iterations reuse this
+	// storage instead of accumulating frames per call.
+	for (int oi = 0; build->outlined_sites.size() > oi; oi++) {
 		append_insn(MIR_new_insn(ctx, MIR_ALLOCA, MIR_new_reg_op(ctx, build->outlined_sites[oi].block_reg), MIR_new_int_op(ctx, build->outlined_sites[oi].block_size)));
 	}
 	emit_body = [&](BodyEmit &body) {
@@ -5988,13 +6117,10 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			store64_imm(int64_t(offsetof(JITCtx, shadow_constants_vec)), int64_t(uintptr_t(p_tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, shadow_constants)));
 			store64_imm(int64_t(offsetof(JITCtx, call_arg_lists)), int64_t(uintptr_t(p_tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, call_arg_lists)));
 			store64_imm(int64_t(offsetof(JITCtx, call_mf_cache)), p_tentry->call_mf_count > 0 && p_tentry->call_mf_cache ? int64_t(uintptr_t(p_tentry->call_mf_cache)) : 0);
-			store64_imm(int64_t(offsetof(JITCtx, call_mf_scripts)), p_tentry->call_mf_count > 0 && p_tentry->call_mf_scripts ? int64_t(uintptr_t(p_tentry->call_mf_scripts)) : 0);
 			store32_imm(int64_t(offsetof(JITCtx, call_mf_count)), int64_t(p_tentry->call_mf_count));
 			store64_imm(int64_t(offsetof(JITCtx, call_native_methods)), p_tentry->call_native_count > 0 && p_tentry->call_native_methods ? int64_t(uintptr_t(p_tentry->call_native_methods)) : 0);
-			store64_imm(int64_t(offsetof(JITCtx, call_native_types)), p_tentry->call_native_count > 0 && p_tentry->call_native_types ? int64_t(uintptr_t(p_tentry->call_native_types)) : 0);
 			store32_imm(int64_t(offsetof(JITCtx, call_native_count)), int64_t(p_tentry->call_native_count));
-			store64_imm(int64_t(offsetof(JITCtx, prop_cache_type)), p_tentry->prop_cache_count > 0 && p_tentry->prop_cache_type ? int64_t(uintptr_t(p_tentry->prop_cache_type)) : 0);
-			store64_imm(int64_t(offsetof(JITCtx, prop_cache_member)), p_tentry->prop_cache_count > 0 && p_tentry->prop_cache_member ? int64_t(uintptr_t(p_tentry->prop_cache_member)) : 0);
+			store64_imm(int64_t(offsetof(JITCtx, prop_cache)), p_tentry->prop_cache_count > 0 && p_tentry->prop_cache ? int64_t(uintptr_t(p_tentry->prop_cache)) : 0);
 			store32_imm(int64_t(offsetof(JITCtx, prop_cache_count)), int64_t(p_tentry->prop_cache_count));
 			store64_imm(int64_t(offsetof(JITCtx, entry)), int64_t(uintptr_t(p_tentry)));
 			store64_from_ctx(int64_t(offsetof(JITCtx, owner_entry)), int64_t(offsetof(JITCtx, owner_entry)));
@@ -6201,45 +6327,22 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 					append_insn(next_label);
 				}
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->t0_reg)));
-				emit_load_instance(build->ib_reg);
-				{
-					const int64_t rc_off = refcount_off();
-					const int64_t id_off = instance_id_off();
-					if (rc_off >= 0 && id_off >= 0) {
-						const int64_t owner_off = int64_t(offsetof(GDScriptInstance, owner));
-						const MIR_label_t skip_incref_label = MIR_new_label(ctx);
-						emit_load_instance(build->ib_reg);
-						append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mismatch_label), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, owner_off, build->ib_reg, 0, MIR_scale_t(1))));
-						append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mismatch_label), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, id_off, build->ib_reg, 0, MIR_scale_t(1))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(nprobe.int_data_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(nprobe.int_data_off) + 8, build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ib_reg)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, id_off, build->ib_reg, 0, MIR_scale_t(1))));
-						append_insn(MIR_new_insn(ctx, MIR_AND, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(INT64_MIN))));
-						append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, skip_incref_label), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, 0)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I32, rc_off, build->ib_reg, 0, MIR_scale_t(1))));
-						append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, 1)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, rc_off, build->ib_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
-						append_insn(skip_incref_label);
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(variant_size) + int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(uintptr_t(static_cast<Object *>(p_target->get_script()))))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, id_off, build->ia_reg, 0, MIR_scale_t(1))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(variant_size) + int64_t(nprobe.int_data_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ib_reg)));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(variant_size) + int64_t(nprobe.int_data_off) + 8, build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
-					} else {
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->t0_reg)));
-						emit_load_instance(build->ib_reg);
-						emit_call2(build->self_import_item, build->ia_reg, build->ib_reg);
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(variant_size) + int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->t0_reg)));
-						append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, variant_size)));
-						append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->vassign_proto_item), MIR_new_ref_op(ctx, build->class_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(uintptr_t(static_cast<Object *>(p_target->get_script()))))));
-					}
+				// Refcounted self and script class reference counts must go
+				// through the checked Variant helpers: generated code must not
+				// race atomic reference counters or bypass notifications.
+				// Methods that never touch fixed slots skip this materialization.
+				const uint8_t fixed_mask = get_fixed_mask(p_target);
+				if (fixed_mask & (1u << GDScriptFunction::ADDR_STACK_SELF)) {
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+					emit_load_instance(build->ib_reg);
+					emit_call2(build->self_import_item, build->ia_reg, build->ib_reg);
+				}
+				if (fixed_mask & (1u << GDScriptFunction::ADDR_STACK_CLASS)) {
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(variant_size) + int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->t0_reg)));
+					append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, variant_size)));
+					append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->vassign_proto_item), MIR_new_ref_op(ctx, build->class_import_item), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(uintptr_t(static_cast<Object *>(p_target->get_script()))))));
 				}
 				for (int ti = 0; p_target->temporary_slots.size() > ti; ti++) {
 					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(p_target->temporary_slots[ti].first) * variant_size + int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(p_target->temporary_slots[ti].second))));
@@ -6313,11 +6416,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				}
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, p_block_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, callee_stack_off)));
-				for (int ds = 0; p_target->_stack_size > ds; ds++) {
-					if (ds == GDScriptFunction::ADDR_STACK_CLASS) {
-						continue;
-					}
+					for (int ds = 0; p_target->_stack_size > ds; ds++) {
+						if (ds == GDScriptFunction::ADDR_STACK_CLASS) {
+							continue;
+						}
 						if (ds == GDScriptFunction::ADDR_STACK_NIL) {
+							continue;
+						}
+						if (ds == GDScriptFunction::ADDR_STACK_SELF && !(get_fixed_mask(p_target) & (1u << GDScriptFunction::ADDR_STACK_SELF))) {
 							continue;
 						}
 						{
@@ -6349,24 +6455,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							if (ds * variant_size != 0) {
 								append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(ds) * variant_size)));
 							}
-							if (ds == GDScriptFunction::ADDR_STACK_SELF && refcount_off() >= 0 && instance_id_off() >= 0) {
-								const MIR_label_t fallback_label = MIR_new_label(ctx);
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(nprobe.int_data_off), build->ia_reg, 0, MIR_scale_t(1))));
-								append_insn(MIR_new_insn(ctx, MIR_AND, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, int64_t(INT64_MIN))));
-								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, fallback_label), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(nprobe.int_data_off) + 8, build->ia_reg, 0, MIR_scale_t(1))));
-								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, fallback_label), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_int_op(ctx, 0)));
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, refcount_off(), build->ib_reg, 0, MIR_scale_t(1))));
-								append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, -1)));
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, refcount_off(), build->ib_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->tag_reg)));
-								append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, skip_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
-								emit_call1(build->vdtor_zero_import_item, build->ib_reg);
-								emit_jmp(skip_label);
-								append_insn(fallback_label);
-								emit_call1(build->vdtor_import_item, build->ia_reg);
-							} else {
-								emit_call1(build->vdtor_import_item, build->ia_reg);
-							}
+							emit_call1(build->vdtor_import_item, build->ia_reg);
 					append_insn(skip_label);
 				}
 				{
@@ -9543,7 +9632,6 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->outlined_depth_ptr_reg), MIR_new_int_op(ctx, int64_t((intptr_t)&gdjit_outlined_depth))));
 						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, 0, build->outlined_depth_ptr_reg, 0, MIR_scale_t(1))));
 						append_insn(MIR_new_insn(ctx, MIR_BGE, MIR_new_label_op(ctx, normal_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 512)));
-						append_insn(MIR_new_insn(ctx, MIR_ALLOCA, MIR_new_reg_op(ctx, desc.block_reg), MIR_new_int_op(ctx, desc.block_size)));
 					}
 					if (body.promo && body.promo->active && body.promo->active_loop) {
 						const int icount = bcode[cur_ip + 1];
@@ -9568,26 +9656,28 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_ctx_stores(desc.target, desc.target_entry, desc.block_reg);
 					emit_native_prep(desc.target, desc.target_entry, desc.block_reg, callsite_args_id, cur_ip, fail_for(cur_ip), desc.argc);
 					if (desc.per_invocation) {
-						// Incremented after prep (prep BF failures do not
-						// leak); finish/resume BF failures after this
-						// point leak +1, degrading to dispatch at the
-						// 512 limit. Accepted.
 						emit_depth_delta(1);
 					}
+					const MIR_label_t call_fail_label = desc.per_invocation ? MIR_new_label(ctx) : fail_for(cur_ip);
 					append_insn(MIR_new_call_insn(ctx, size_t(4), MIR_new_ref_op(ctx, build->callee_proto_item), MIR_new_ref_op(ctx, desc.import_item), MIR_new_reg_op(ctx, build->res_reg), MIR_new_reg_op(ctx, desc.block_reg)));
 					emit_beq_imm(resume_label, 1, build->res_reg);
-					emit_native_finish(desc.target, desc.block_reg, desc.dst_word, cur_ip, fail_for(cur_ip), after_label, desc.per_invocation, desc.result_type);
+					emit_native_finish(desc.target, desc.block_reg, desc.dst_word, cur_ip, call_fail_label, after_label, desc.per_invocation, desc.result_type);
 					promo_reload_typed_word(desc.dst_word);
 					append_insn(resume_label);
 					const int32_t resume_vals[3] = { -1, int32_t(desc.dst_word), int32_t(callsite_args_id) };
 					const int resume_args_id = append_custom_args(body.entry, resume_vals, 3);
 					emit_dispatch_block(body.ctx_reg, JIT_KIND_INLINE_DEOPT_RESUME, resume_args_id, cur_ip, target_imm, desc.block_reg);
-					emit_bf(fail_for(cur_ip));
+					emit_bf(call_fail_label);
 					promo_reload_typed_word(desc.dst_word);
 					if (desc.per_invocation) {
 						emit_depth_delta(-1);
 					}
 					emit_jmp(after_label);
+					if (desc.per_invocation) {
+						append_insn(call_fail_label);
+						emit_depth_delta(-1);
+						emit_jmp(fail_for(cur_ip));
+					}
 					append_insn(normal_label);
 					// Guard-fail path skips the outlined block entirely: any
 					// stack/flag loads emitted inside it did not execute.
@@ -13188,8 +13278,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(offsetof(JITCtx, instruction_args)), body.ctx_reg, 0, MIR_scale_t(1))));
 								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(ai) * 8, build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
 							}
+							// Pass the receiver Variant, not its raw object payload;
+							// the helper resolves it with freed-object checking.
 							emit_ptr_compute(bbase_word, build->ib_reg, fallthrough_label);
-							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(probe.int_data_off) + 8, build->ib_reg, 0, MIR_scale_t(1))));
 							emit_ptr_compute(bret_word, build->bind_arg_reg, fallthrough_label);
 							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(uintptr_t(bmethod)))));
 							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(offsetof(JITCtx, instruction_args)), body.ctx_reg, 0, MIR_scale_t(1))));
@@ -13531,42 +13622,33 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	MIR_finish_module(ctx);
 
 	lift_tls = prev_lift_tls;
-	if (p_tier == TierMode::Tier1 && build->sites.size() > 0) {
-		InlineSiteDesc *site_copy = (InlineSiteDesc *)memalloc(sizeof(InlineSiteDesc) * size_t(build->sites.size()));
-		if (site_copy) {
-			for (int si = 0; build->sites.size() > si; si++) {
-				site_copy[si] = build->sites.write[si];
-			}
-			p_entry.inline_blocks = (void *)site_copy;
-		}
-	}
 	const bool prop_cache_used = build->prop_cache_used;
 	free_prescan(top_prescan);
 	memdelete(build);
 	{
 		const int mf_count = p_entry.call_arg_lists.size();
 		if (p_tier == TierMode::Tier1 && mf_count > 0) {
-			p_entry.call_mf_cache = memnew_arr(std::atomic<GDScriptFunction *>, mf_count);
-			p_entry.call_mf_scripts = memnew_arr(GDScript *, mf_count);
+			p_entry.call_mf_cache = memnew_arr(JITCacheSlot, mf_count);
 			p_entry.call_mf_count = mf_count;
-			p_entry.call_native_methods = memnew_arr(std::atomic<void *>, mf_count);
-			p_entry.call_native_types = memnew_arr(void *, mf_count);
+			p_entry.call_native_methods = memnew_arr(JITCacheSlot, mf_count);
 			p_entry.call_native_count = mf_count;
 			for (int i = 0; mf_count > i; i++) {
-				p_entry.call_mf_cache[i].store(nullptr, std::memory_order_relaxed);
-				p_entry.call_mf_scripts[i] = nullptr;
-				p_entry.call_native_methods[i].store(nullptr, std::memory_order_relaxed);
-				p_entry.call_native_types[i] = nullptr;
+				p_entry.call_mf_cache[i].seq.store(0, std::memory_order_relaxed);
+				p_entry.call_mf_cache[i].key.store(nullptr, std::memory_order_relaxed);
+				p_entry.call_mf_cache[i].value.store(nullptr, std::memory_order_relaxed);
+				p_entry.call_native_methods[i].seq.store(0, std::memory_order_relaxed);
+				p_entry.call_native_methods[i].key.store(nullptr, std::memory_order_relaxed);
+				p_entry.call_native_methods[i].value.store(nullptr, std::memory_order_relaxed);
 			}
 		}
 		const int prop_count = prop_cache_used ? p_fn->_code_size : 0;
 		if (p_tier == TierMode::Tier1 && prop_count > 0) {
-			p_entry.prop_cache_type = memnew_arr(void *, prop_count);
-			p_entry.prop_cache_member = memnew_arr(void *, prop_count);
+			p_entry.prop_cache = memnew_arr(JITCacheSlot, prop_count);
 			p_entry.prop_cache_count = prop_count;
 			for (int i = 0; prop_count > i; i++) {
-				p_entry.prop_cache_type[i] = nullptr;
-				p_entry.prop_cache_member[i] = nullptr;
+				p_entry.prop_cache[i].seq.store(0, std::memory_order_relaxed);
+				p_entry.prop_cache[i].key.store(nullptr, std::memory_order_relaxed);
+				p_entry.prop_cache[i].value.store(nullptr, std::memory_order_relaxed);
 			}
 		}
 	}

@@ -36,6 +36,7 @@
 #include "core/variant/container_type_validate.h"
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: MIR JIT entry teardown removes cached native entries.
 #include "jit/gdscript_jit.h"
 #endif
 
@@ -219,6 +220,7 @@ GDScriptFunction::GDScriptFunction() {
 
 GDScriptFunction::~GDScriptFunction() {
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: invalidate the cached MIR entry for this function on teardown.
 	if (GDScriptMIRJIT::get_singleton()) {
 		GDScriptMIRJIT::get_singleton()->erase(this);
 	}

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// 2dog: this file is part of https://2dog.dev
 /**************************************************************************/
 /*  gdscript_jit_helpers.cpp                                              */
 /**************************************************************************/
@@ -456,7 +458,9 @@ int64_t GDScriptMIRJIT::inline_deopt_resume(JITCtx *p_ctx, const int32_t *p_args
 	const int heap_size = sizeof(Variant) * target->_stack_size + sizeof(Variant *) * target->_instruction_args_size;
 	state.stack.resize(heap_size);
 	Variant *heap_stack = (Variant *)state.stack.ptr();
-	for (int i = 0; i < target->_stack_size; i++) {
+	// Fixed slots are constructed by the interpreter call; copy only the
+	// normal stack range so self/class references are not duplicated.
+	for (int i = GDScriptFunction::FIXED_ADDRESSES_MAX; i < target->_stack_size; i++) {
 		memnew_placement(&heap_stack[i], Variant(stack[i]));
 	}
 	Variant **heap_iargs = (Variant **)(state.stack.ptr() + sizeof(Variant) * target->_stack_size);
@@ -531,15 +535,6 @@ extern "C" void gdjit_variant_dtor(void *p_slot) {
 	}
 	((Variant *)p_slot)->~Variant();
 }
-extern "C" void gdjit_obj_unref_zero(void *p_obj) {
-	if (!p_obj) {
-		return;
-	}
-	Object *o = (Object *)p_obj;
-	if (o->is_ref_counted()) {
-		memdelete((RefCounted *)o);
-	}
-}
 // Set from GDScriptMIRJIT::execute() and refreshed on every dispatch call.
 // Native-emitted OPCODE_LINE stores skip the poll helper while this is 0
 // (no debugger attached when native code started); a debugger attaching
@@ -549,6 +544,16 @@ extern "C" volatile int32_t gdjit_outlined_depth = 0;
 
 static void record_call_target(JITCtx *p_ctx, int p_ip, GDScriptFunction *p_fn) {
 	if (!p_ctx || !p_fn || !p_ctx->entry) {
+		return;
+	}
+	GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
+	if (!jit || !jit->feedback_enabled.load(std::memory_order_relaxed)) {
+		return;
+	}
+	// Cross-script targets may be replaced by hot reload while the caller
+	// script object remains alive. Keep feedback and specialization within
+	// one script ownership unit so reload tears down both together.
+	if (!p_ctx->fn || !p_fn->get_script() || p_ctx->fn->get_script() != p_fn->get_script()) {
 		return;
 	}
 	GDScriptMIRJIT::Entry *entry = (GDScriptMIRJIT::Entry *)p_ctx->entry;
@@ -1269,13 +1274,16 @@ extern "C" int64_t gdjit_bm_array_clear(void *p_dst, void *p_base, const void *p
 }
 
 extern "C" int64_t gdjit_bm_array_resize(void *p_dst, void *p_base, const void *p_a0, const void *p_a1, const void *p_a2) {
-	(void)p_dst; (void)p_a1; (void)p_a2;
+	(void)p_a1; (void)p_a2;
 	if (!p_base || !p_a0) { return 0; }
 	Variant *base = (Variant *)p_base;
 	if (base->get_type() != Variant::ARRAY) { return 0; }
 	int64_t size = 0;
 	if (!jit_arg_int(p_a0, size)) { return 0; }
-	VariantInternal::get_array(base)->resize(int(size));
+	const Error err = VariantInternal::get_array(base)->resize(int(size));
+	if (p_dst) {
+		*(Variant *)p_dst = Variant(int64_t(err));
+	}
 	return 1;
 }
 
@@ -1357,38 +1365,45 @@ extern "C" int64_t gdjit_bm_dict_values(void *p_dst, void *p_base, const void *p
 		return 1; \
 	} \
 	extern "C" int64_t gdjit_bm_packed_##TAG##_resize(void *p_dst, void *p_base, const void *p_a0, const void *p_a1, const void *p_a2) { \
-		(void)p_dst; (void)p_a1; (void)p_a2; \
+		(void)p_a1; (void)p_a2; \
 		if (!p_base || !p_a0) { return 0; } \
 		Variant *base = (Variant *)p_base; \
 		if (base->get_type() != ENUM) { return 0; } \
 		int64_t size = 0; \
 		if (!jit_arg_int(p_a0, size)) { return 0; } \
-		VariantInternal::GETTER(base)->resize_initialized(int(size)); \
+		const Error err = VariantInternal::GETTER(base)->resize_initialized(int(size)); \
+		if (p_dst) { \
+			*(Variant *)p_dst = Variant(int64_t(err)); \
+		} \
 		return 1; \
 	} \
 	extern "C" int64_t gdjit_bm_packed_##TAG##_append(void *p_dst, void *p_base, const void *p_a0, const void *p_a1, const void *p_a2) { \
-		(void)p_dst; (void)p_a1; (void)p_a2; \
+		(void)p_a1; (void)p_a2; \
 		if (!p_base || !p_a0) { return 0; } \
 		Variant *base = (Variant *)p_base; \
 		if (base->get_type() != ENUM) { return 0; } \
 		auto *arr = VariantInternal::GETTER(base); \
+		bool append_ok = true; \
 		APPEND_BODY \
+		if (p_dst) { \
+			*(Variant *)p_dst = Variant(append_ok); \
+		} \
 		return 1; \
 	} \
 	extern "C" int64_t gdjit_bm_packed_##TAG##_push_back(void *p_dst, void *p_base, const void *p_a0, const void *p_a1, const void *p_a2) { \
 		return gdjit_bm_packed_##TAG##_append(p_dst, p_base, p_a0, p_a1, p_a2); \
 	}
 
-GDJIT_DEF_PACKED_OPS(byte_array, Variant::PACKED_BYTE_ARRAY, get_byte_array, int64_t v = 0; if (!jit_arg_int(p_a0, v)) { return 0; } arr->push_back(uint8_t(v));)
-GDJIT_DEF_PACKED_OPS(int32_array, Variant::PACKED_INT32_ARRAY, get_int32_array, int64_t v = 0; if (!jit_arg_int(p_a0, v)) { return 0; } arr->push_back(int32_t(v));)
-GDJIT_DEF_PACKED_OPS(int64_array, Variant::PACKED_INT64_ARRAY, get_int64_array, int64_t v = 0; if (!jit_arg_int(p_a0, v)) { return 0; } arr->push_back(v);)
-GDJIT_DEF_PACKED_OPS(float32_array, Variant::PACKED_FLOAT32_ARRAY, get_float32_array, double v = 0.0; if (!jit_arg_double(p_a0, v)) { return 0; } arr->push_back(float(v));)
-GDJIT_DEF_PACKED_OPS(float64_array, Variant::PACKED_FLOAT64_ARRAY, get_float64_array, double v = 0.0; if (!jit_arg_double(p_a0, v)) { return 0; } arr->push_back(v);)
-GDJIT_DEF_PACKED_OPS(string_array, Variant::PACKED_STRING_ARRAY, get_string_array, const String *v = nullptr; if (!jit_arg_string(p_a0, v)) { return 0; } arr->push_back(*v);)
-GDJIT_DEF_PACKED_OPS(vector2_array, Variant::PACKED_VECTOR2_ARRAY, get_vector2_array, Vector2 v; if (!jit_arg_vector2(p_a0, v)) { return 0; } arr->push_back(v);)
-GDJIT_DEF_PACKED_OPS(vector3_array, Variant::PACKED_VECTOR3_ARRAY, get_vector3_array, Vector3 v; if (!jit_arg_vector3(p_a0, v)) { return 0; } arr->push_back(v);)
-GDJIT_DEF_PACKED_OPS(color_array, Variant::PACKED_COLOR_ARRAY, get_color_array, if (((const Variant *)p_a0)->get_type() != Variant::COLOR) { return 0; } arr->push_back(*VariantInternal::get_color((const Variant *)p_a0));)
-GDJIT_DEF_PACKED_OPS(vector4_array, Variant::PACKED_VECTOR4_ARRAY, get_vector4_array, if (((const Variant *)p_a0)->get_type() != Variant::VECTOR4) { return 0; } arr->push_back(*VariantInternal::get_vector4((const Variant *)p_a0));)
+GDJIT_DEF_PACKED_OPS(byte_array, Variant::PACKED_BYTE_ARRAY, get_byte_array, int64_t v = 0; if (!jit_arg_int(p_a0, v)) { return 0; } append_ok = arr->push_back(uint8_t(v));)
+GDJIT_DEF_PACKED_OPS(int32_array, Variant::PACKED_INT32_ARRAY, get_int32_array, int64_t v = 0; if (!jit_arg_int(p_a0, v)) { return 0; } append_ok = arr->push_back(int32_t(v));)
+GDJIT_DEF_PACKED_OPS(int64_array, Variant::PACKED_INT64_ARRAY, get_int64_array, int64_t v = 0; if (!jit_arg_int(p_a0, v)) { return 0; } append_ok = arr->push_back(v);)
+GDJIT_DEF_PACKED_OPS(float32_array, Variant::PACKED_FLOAT32_ARRAY, get_float32_array, double v = 0.0; if (!jit_arg_double(p_a0, v)) { return 0; } append_ok = arr->push_back(float(v));)
+GDJIT_DEF_PACKED_OPS(float64_array, Variant::PACKED_FLOAT64_ARRAY, get_float64_array, double v = 0.0; if (!jit_arg_double(p_a0, v)) { return 0; } append_ok = arr->push_back(v);)
+GDJIT_DEF_PACKED_OPS(string_array, Variant::PACKED_STRING_ARRAY, get_string_array, const String *v = nullptr; if (!jit_arg_string(p_a0, v)) { return 0; } append_ok = arr->push_back(*v);)
+GDJIT_DEF_PACKED_OPS(vector2_array, Variant::PACKED_VECTOR2_ARRAY, get_vector2_array, Vector2 v; if (!jit_arg_vector2(p_a0, v)) { return 0; } append_ok = arr->push_back(v);)
+GDJIT_DEF_PACKED_OPS(vector3_array, Variant::PACKED_VECTOR3_ARRAY, get_vector3_array, Vector3 v; if (!jit_arg_vector3(p_a0, v)) { return 0; } append_ok = arr->push_back(v);)
+GDJIT_DEF_PACKED_OPS(color_array, Variant::PACKED_COLOR_ARRAY, get_color_array, if (((const Variant *)p_a0)->get_type() != Variant::COLOR) { return 0; } append_ok = arr->push_back(*VariantInternal::get_color((const Variant *)p_a0));)
+GDJIT_DEF_PACKED_OPS(vector4_array, Variant::PACKED_VECTOR4_ARRAY, get_vector4_array, if (((const Variant *)p_a0)->get_type() != Variant::VECTOR4) { return 0; } append_ok = arr->push_back(*VariantInternal::get_vector4((const Variant *)p_a0));)
 
 #undef GDJIT_DEF_PACKED_OPS
 
@@ -2182,16 +2197,55 @@ extern "C" int64_t gdjit_named_set_validated(void *p_base, const void *p_value, 
 	return 1;
 }
 
+static bool jit_cache_lookup(JITCacheSlot *p_cache, int64_t p_index, int64_t p_count, void *p_key, void **r_value) {
+	if (!p_cache || p_index < 0 || p_index >= p_count || !p_key) {
+		return false;
+	}
+	const JITCacheSlot &slot = p_cache[p_index];
+	const uint32_t s0 = slot.seq.load(std::memory_order_acquire);
+	if (s0 & 1u) {
+		return false;
+	}
+	if (slot.key.load(std::memory_order_relaxed) != p_key) {
+		return false;
+	}
+	void *v = slot.value.load(std::memory_order_relaxed);
+	const uint32_t s1 = slot.seq.load(std::memory_order_acquire);
+	if (s0 != s1 || (s1 & 1u) || !v) {
+		return false;
+	}
+	*r_value = v;
+	return true;
+}
+
+static void jit_cache_store(JITCacheSlot *p_cache, int64_t p_index, int64_t p_count, void *p_key, void *p_value) {
+	if (!p_cache || p_index < 0 || p_index >= p_count || !p_key || !p_value) {
+		return;
+	}
+	JITCacheSlot &slot = p_cache[p_index];
+	uint32_t s = slot.seq.load(std::memory_order_relaxed);
+	if (s & 1u) {
+		return;
+	}
+	if (!slot.seq.compare_exchange_strong(s, s + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+		return;
+	}
+	slot.key.store(p_key, std::memory_order_relaxed);
+	slot.value.store(p_value, std::memory_order_relaxed);
+	slot.seq.store(s + 2, std::memory_order_release);
+}
+
 static const GDType::Member *jit_lookup_native_property(JITCtx *p_ctx, int64_t p_slot, Object *p_obj, const StringName &p_name, bool p_want_set) {
-	if (!p_ctx || !p_obj || !p_ctx->prop_cache_type || !p_ctx->prop_cache_member || p_slot < 0 || p_slot >= p_ctx->prop_cache_count) {
+	if (!p_ctx || !p_obj || !p_ctx->prop_cache || p_slot < 0 || p_slot >= p_ctx->prop_cache_count) {
 		return nullptr;
 	}
 	if (p_obj->get_script_instance() || p_obj->gdjit_get_extension_instance()) {
 		return nullptr;
 	}
 	const GDType *type = &p_obj->get_gdtype();
-	if (p_ctx->prop_cache_type[p_slot] == (void *)type) {
-		const GDType::Member *member = reinterpret_cast<const GDType::Member *>(p_ctx->prop_cache_member[p_slot]);
+	void *cached_member = nullptr;
+	if (jit_cache_lookup(p_ctx->prop_cache, p_slot, p_ctx->prop_cache_count, (void *)type, &cached_member)) {
+		const GDType::Member *member = reinterpret_cast<const GDType::Member *>(cached_member);
 		if (member && member->type == GDType::Member::Type::PROPERTY) {
 			const GDType::Member::Property &prop = member->payload.property;
 			if (!p_want_set || prop.setter) {
@@ -2204,8 +2258,7 @@ static const GDType::Member *jit_lookup_native_property(JITCtx *p_ctx, int64_t p
 	if (found && found->type == GDType::Member::Type::PROPERTY) {
 		const GDType::Member::Property &prop = found->payload.property;
 		if (!p_want_set || prop.setter) {
-			p_ctx->prop_cache_type[p_slot] = (void *)type;
-			p_ctx->prop_cache_member[p_slot] = (void *)found;
+			jit_cache_store(p_ctx->prop_cache, p_slot, p_ctx->prop_cache_count, (void *)type, (void *)found);
 			return found;
 		}
 	}
@@ -2423,7 +2476,11 @@ extern "C" int64_t gdjit_loop_osr(void *p_ctx_v, int64_t p_resume_ip) {
 	JITResult result = reinterpret_cast<NativeFn>(entry->tier2_code)(ctx);
 	ctx->osr_ip = 0;
 	if (result == JITResult::Deopt) {
-		entry->tier2_deopts.fetch_add(1, std::memory_order_relaxed);
+		const uint64_t deopts = entry->tier2_deopts.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (deopts > 10000) {
+			entry->tier2_blacklisted.store(true, std::memory_order_release);
+			entry->tier2_state.store(3, std::memory_order_release);
+		}
 		return 2;
 	}
 	return 1;
@@ -2523,11 +2580,16 @@ extern "C" int64_t gdjit_dict_set_missing(void *p_base, void *p_key, void *p_val
 	return true;
 }
 
-extern "C" int64_t gdjit_validated_bind_call(const void *p_method_v, void *p_receiver, const void *p_args, int64_t p_argc, Variant *p_dst) {
+extern "C" int64_t gdjit_validated_bind_call(const void *p_method_v, const void *p_receiver, const void *p_args, int64_t p_argc, Variant *p_dst) {
 	(void)p_argc;
 	const MethodBind *method = (const MethodBind *)p_method_v;
-	Object *obj = (Object *)p_receiver;
-	if (!method || !obj || !obj->is_class(method->get_instance_class())) {
+	const Variant *base = (const Variant *)p_receiver;
+	if (!method || !base || base->get_type() != Variant::OBJECT) {
+		return false;
+	}
+	bool was_freed = false;
+	Object *obj = base->get_validated_object_with_check(was_freed);
+	if (!obj || !obj->is_class(method->get_instance_class())) {
 		return false;
 	}
 	method->validated_call(obj, (const Variant **)p_args, p_dst);
@@ -2575,7 +2637,7 @@ int64_t GDScriptMIRJIT::dispatch(JITCtx *p_ctx, int64_t p_kind, int64_t p_args_i
 	JITCtx *ctx = p_ctx;
 	if (ctx && ctx->entry) {
 		GDScriptMIRJIT::Entry *entry = (GDScriptMIRJIT::Entry *)ctx->entry;
-		if (entry->tier2_state.load(std::memory_order_relaxed) == 0 && !entry->tier2_blacklisted &&
+		if (entry->tier2_state.load(std::memory_order_relaxed) == 0 && !entry->tier2_blacklisted.load(std::memory_order_relaxed) &&
 				(entry->samples_total.load(std::memory_order_relaxed) >= 200000 || entry->exec_count.load(std::memory_order_relaxed) >= 100000 || entry->tier2_deopts.load(std::memory_order_relaxed) > 10000)) {
 			GDScriptMIRJIT *jit = get_singleton();
 			if (jit && jit->feedback_enabled.load(std::memory_order_relaxed)) {
@@ -3420,27 +3482,26 @@ int64_t GDScriptMIRJIT::dispatch(JITCtx *p_ctx, int64_t p_kind, int64_t p_args_i
 			static const StringName notification_name("_notification");
 			const StringName &call_name = fn->_global_names_ptr[name_idx];
 			if (base->get_type() == Variant::OBJECT && call_name != ready_name && call_name != notification_name) {
-				// Fast path: script method on a script instance. Resolves
-				// and calls GDScriptFunction directly, skipping
-				// Variant::callp -> Object::callp generic dispatch.
+				// Fast path: script method on a GDScript instance. Other
+				// ScriptInstance implementations (C#, placeholders, etc.)
+				// have a different object layout and must use dispatch.
 				Object *call_obj = base->get_validated_object();
-				if (call_obj && call_obj->get_script_instance()) {
-					GDScriptInstance *gi = static_cast<GDScriptInstance *>(call_obj->get_script_instance());
+				ScriptInstance *si = call_obj ? call_obj->get_script_instance() : nullptr;
+				if (si && !si->is_placeholder() && si->get_language() == GDScriptLanguage::get_singleton()) {
+					GDScriptInstance *gi = static_cast<GDScriptInstance *>(si);
 					GDScript *gscr = gi->script.ptr();
 					GDScript *gscr0 = gscr;
+					const GDScript *caller_script = fn->get_script();
+					// Hot reload can replace functions in another script while
+					// this caller survives. Only share pointer caches/feedback
+					// within the same script ownership unit.
+					const bool cacheable_script = gscr0 && caller_script == gscr0;
 					GDScriptFunction *mf = nullptr;
 					bool mf_cache_hit = false;
-					// Class-keyed IC caching was evaluated and skipped:
-					// native-object calls bypass the script walk entirely
-					// (their overhead is dispatch framing, not lookup), and
-					// script calls are already covered by the script-tagged
-					// mf cache consulted here.
-					if (ctx->call_mf_cache && ctx->call_mf_scripts && p_args_id >= 0 && ctx->call_mf_count > p_args_id) {
-						GDScriptFunction *cached = ctx->call_mf_cache[p_args_id].load(std::memory_order_acquire);
-						if (cached && ctx->call_mf_scripts[p_args_id] == gscr0) {
-							mf = cached;
-							mf_cache_hit = true;
-						}
+					void *cached_fn = nullptr;
+					if (cacheable_script && jit_cache_lookup(ctx->call_mf_cache, p_args_id, ctx->call_mf_count, (void *)gscr0, &cached_fn)) {
+						mf = (GDScriptFunction *)cached_fn;
+						mf_cache_hit = true;
 					}
 					while (gscr && !mf) {
 						HashMap<StringName, GDScriptFunction *>::ConstIterator mit = gscr->member_functions.find(fn->_global_names_ptr[name_idx]);
@@ -3449,12 +3510,13 @@ int64_t GDScriptMIRJIT::dispatch(JITCtx *p_ctx, int64_t p_kind, int64_t p_args_i
 						}
 						gscr = gscr->base.ptr();
 					}
-					if (mf && !mf_cache_hit && ctx->call_mf_cache && ctx->call_mf_scripts && p_args_id >= 0 && ctx->call_mf_count > p_args_id) {
-						ctx->call_mf_scripts[p_args_id] = gscr0;
-						ctx->call_mf_cache[p_args_id].store(mf, std::memory_order_release);
+					if (mf && !mf_cache_hit && cacheable_script && mf->get_script() == gscr0) {
+						jit_cache_store(ctx->call_mf_cache, p_args_id, ctx->call_mf_count, (void *)gscr0, (void *)mf);
 					}
 					if (mf) {
-						record_call_target(ctx, int(p_bytecode_ip), mf);
+						if (cacheable_script) {
+							record_call_target(ctx, int(p_bytecode_ip), mf);
+						}
 						out_ret = mf->call(gi, (const Variant **)ctx->instruction_args, (int)argc_word, err, nullptr);
 						called_direct = true;
 					}
@@ -3465,18 +3527,14 @@ int64_t GDScriptMIRJIT::dispatch(JITCtx *p_ctx, int64_t p_kind, int64_t p_args_i
 				if (call_obj && !call_obj->get_script_instance() && !call_obj->gdjit_get_extension_instance() && !Object::cast_to<GDScriptNativeClass>(call_obj) && !Object::cast_to<Script>(call_obj)) {
 					const GDType *type = &call_obj->get_gdtype();
 					const MethodBind *method = nullptr;
-					if (ctx->call_native_methods && ctx->call_native_types && p_args_id >= 0 && ctx->call_native_count > p_args_id) {
-						if (ctx->call_native_types[p_args_id] == (void *)type) {
-							method = reinterpret_cast<const MethodBind *>(ctx->call_native_methods[p_args_id].load(std::memory_order_acquire));
-						} else {
-							method = ClassDB::get_method(call_obj->get_class_name(), call_name);
-							if (method) {
-								ctx->call_native_methods[p_args_id].store((void *)method, std::memory_order_release);
-								ctx->call_native_types[p_args_id] = (void *)type;
-							}
-						}
+					void *cached_method = nullptr;
+					if (jit_cache_lookup(ctx->call_native_methods, p_args_id, ctx->call_native_count, (void *)type, &cached_method)) {
+						method = reinterpret_cast<const MethodBind *>(cached_method);
 					} else {
 						method = ClassDB::get_method(call_obj->get_class_name(), call_name);
+						if (method) {
+							jit_cache_store(ctx->call_native_methods, p_args_id, ctx->call_native_count, (void *)type, (void *)method);
+						}
 					}
 					if (method) {
 						out_ret = method->call(call_obj, (const Variant **)ctx->instruction_args, (int)argc_word, err);

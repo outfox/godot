@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 @warning_ignore_start("return_value_discarded")
 func test():
 	var pb := PackedByteArray([1, 2])

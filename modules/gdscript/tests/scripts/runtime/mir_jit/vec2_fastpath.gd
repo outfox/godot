@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 func spin(n: int) -> Vector2:
 	var v := Vector2(1.0, 0.0)
 	for i in n:

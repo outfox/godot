@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 2dog: this file is part of https://2dog.dev
 class A:
 	func leaf(x: int) -> int:
 		return x * 3
