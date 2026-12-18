@@ -885,6 +885,7 @@ extern "C" int64_t gdjit_util_clamp(void *p_dst, const void *p_a, const void *p_
 static void gdjit_register_builtin_externals(GDJITExternalLoader p_loader, void *p_ctx);
 
 extern "C" float gdjit_vec_sqrtf(float p_x);
+extern "C" int64_t gdjit_variant_ensure_struct(void *p_variant, int64_t p_type);
 
 void gdjit_register_helper_externals(GDJITExternalLoader p_loader, void *p_ctx) {
 #define GDJIT_REG_FN(FN) p_loader(p_ctx, #FN, (void *)&FN)
@@ -956,8 +957,24 @@ void gdjit_register_helper_externals(GDJITExternalLoader p_loader, void *p_ctx) 
 	GDJIT_REG_FN(gdjit_inline_prepare_dynamic);
 	GDJIT_REG_FN(gdjit_inline_prepare_dynamic_guard);
 	GDJIT_REG_FN(gdjit_vec_sqrtf);
+	GDJIT_REG_FN(gdjit_variant_ensure_struct);
 #undef GDJIT_REG_FN
 	gdjit_register_builtin_externals(p_loader, p_ctx);
+}
+
+extern "C" int64_t gdjit_variant_ensure_struct(void *p_variant, int64_t p_type) {
+	if (!p_variant) {
+		return 0;
+	}
+	Variant *v = (Variant *)p_variant;
+	const Variant::Type want = Variant::Type(p_type);
+	if (v->get_type() == want) {
+		return 1;
+	}
+	Variant tmp;
+	VariantInternal::initialize(&tmp, want);
+	*v = tmp;
+	return 1;
 }
 
 static bool jit_arg_double(const void *p_arg, double &r_value) {

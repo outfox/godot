@@ -642,6 +642,23 @@ static const InlineMemberSpec inline_member_specs[] = {
 	{ Variant::COLOR, "g", 1 },
 	{ Variant::COLOR, "b", 2 },
 	{ Variant::COLOR, "a", 3 },
+	{ Variant::VECTOR2I, "x", 0 },
+	{ Variant::VECTOR2I, "y", 1 },
+	{ Variant::VECTOR3I, "x", 0 },
+	{ Variant::VECTOR3I, "y", 1 },
+	{ Variant::VECTOR3I, "z", 2 },
+	{ Variant::VECTOR4I, "x", 0 },
+	{ Variant::VECTOR4I, "y", 1 },
+	{ Variant::VECTOR4I, "z", 2 },
+	{ Variant::VECTOR4I, "w", 3 },
+	{ Variant::PLANE, "x", 0 },
+	{ Variant::PLANE, "y", 1 },
+	{ Variant::PLANE, "z", 2 },
+	{ Variant::PLANE, "d", 3 },
+	{ Variant::QUATERNION, "x", 0 },
+	{ Variant::QUATERNION, "y", 1 },
+	{ Variant::QUATERNION, "z", 2 },
+	{ Variant::QUATERNION, "w", 3 },
 };
 
 static const InlineMemberSpec *find_inline_member_getter(Variant::ValidatedGetter p_fn) {
@@ -675,6 +692,16 @@ static const InlineMemberSpec *find_inline_member_by_name(const StringName &p_na
 		}
 	}
 	return nullptr;
+}
+
+static const InlineMemberSpec *inline_member_spec_for(bool p_get, bool p_validated, const void *p_aux_ptr) {
+	if (p_validated) {
+		return p_get ? find_inline_member_getter((Variant::ValidatedGetter)p_aux_ptr) : find_inline_member_setter((Variant::ValidatedSetter)p_aux_ptr);
+	}
+	if (!p_aux_ptr) {
+		return nullptr;
+	}
+	return find_inline_member_by_name(*(const StringName *)p_aux_ptr);
 }
 
 static const DynamicMethodSpec *find_dynamic_method_spec(const StringName &p_name) {
@@ -1260,6 +1287,23 @@ static constexpr bool jit_tag_is_trivial(int p_tag) {
 	}
 }
 
+static constexpr int jit_tag_payload_words(int p_tag) {
+	switch (Variant::Type(p_tag)) {
+		case Variant::VECTOR3:
+		case Variant::VECTOR3I:
+		case Variant::VECTOR4:
+		case Variant::VECTOR4I:
+		case Variant::COLOR:
+		case Variant::PLANE:
+		case Variant::QUATERNION:
+		case Variant::RECT2:
+		case Variant::RECT2I:
+			return 2;
+		default:
+			return 1;
+	}
+}
+
 static constexpr uint64_t jit_trivial_tag_mask() {
 	uint64_t m = 0;
 	for (int t = 0; t < Variant::VARIANT_MAX; t++) {
@@ -1473,12 +1517,214 @@ struct PromotedState {
 	MIR_reg_t step_reg = 0;
 	MIR_reg_t cont_reg = 0;
 	HashMap<int, MIR_reg_t> slot_regs;
-	HashMap<int, MIR_reg_t> vec_lo_regs;
-	HashMap<int, MIR_reg_t> vec_hi_regs;
-	HashMap<int, MIR_reg_t> vec_third_regs;
+	HashMap<int, MIR_reg_t> vec_regs[12];
+	HashMap<int, uint16_t> vec_dirty;
 	bool active = false;
 	const PromotedLoopInfo *active_loop = nullptr;
 };
+
+static void promo_mark_dirty(PromotedState *p_pr, int p_slot, int p_comp) {
+	if (!p_pr || p_comp < 0 || p_comp >= 16) {
+		return;
+	}
+	uint16_t *m = p_pr->vec_dirty.getptr(p_slot);
+	const uint16_t bit = uint16_t(1u << p_comp);
+	if (m) {
+		*m |= bit;
+	} else {
+		p_pr->vec_dirty.insert(p_slot, bit);
+	}
+}
+
+static bool promo_component_dirty(PromotedState *p_pr, int p_slot, int p_comp) {
+	if (!p_pr || p_comp < 0 || p_comp >= 16) {
+		return true;
+	}
+	const uint16_t *m = p_pr->vec_dirty.getptr(p_slot);
+	return m && (*m & uint16_t(1u << p_comp));
+}
+
+
+// Slot type codes: 1 = INT, 2 = FLOAT, 3 = VECTOR2, 4 = VECTOR3,
+// 5 = VECTOR4, 6 = COLOR. Struct slots keep their components in
+// scalar MIR registers and materialize the Variant on escapes.
+static int slot_type_from_variant(Variant::Type p_type) {
+	switch (p_type) {
+		case Variant::INT:
+			return 1;
+		case Variant::FLOAT:
+			return 2;
+		case Variant::VECTOR2:
+			return 3;
+		case Variant::VECTOR3:
+			return 4;
+		case Variant::VECTOR4:
+			return 5;
+		case Variant::COLOR:
+			return 6;
+		case Variant::VECTOR2I:
+			return 7;
+		case Variant::VECTOR3I:
+			return 8;
+		case Variant::VECTOR4I:
+			return 9;
+		case Variant::RECT2:
+			return 10;
+		case Variant::RECT2I:
+			return 11;
+		case Variant::AABB:
+			return 12;
+		case Variant::PLANE:
+			return 13;
+		case Variant::QUATERNION:
+			return 14;
+		case Variant::TRANSFORM2D:
+			return 15;
+		case Variant::BASIS:
+			return 16;
+		case Variant::TRANSFORM3D:
+			return 17;
+		default:
+			return 0;
+	}
+}
+
+static Variant::Type slot_type_to_variant(int p_type) {
+	switch (p_type) {
+		case 1:
+			return Variant::INT;
+		case 2:
+			return Variant::FLOAT;
+		case 3:
+			return Variant::VECTOR2;
+		case 4:
+			return Variant::VECTOR3;
+		case 5:
+			return Variant::VECTOR4;
+		case 6:
+			return Variant::COLOR;
+		case 7:
+			return Variant::VECTOR2I;
+		case 8:
+			return Variant::VECTOR3I;
+		case 9:
+			return Variant::VECTOR4I;
+		case 10:
+			return Variant::RECT2;
+		case 11:
+			return Variant::RECT2I;
+		case 12:
+			return Variant::AABB;
+		case 13:
+			return Variant::PLANE;
+		case 14:
+			return Variant::QUATERNION;
+		case 15:
+			return Variant::TRANSFORM2D;
+		case 16:
+			return Variant::BASIS;
+		case 17:
+			return Variant::TRANSFORM3D;
+		default:
+			return Variant::NIL;
+	}
+}
+
+static bool slot_type_is_struct(int p_type) {
+	return p_type >= 3 && p_type <= 17;
+}
+
+static bool slot_type_is_pointer_struct(int p_type) {
+	return p_type == 12 || p_type == 15 || p_type == 16 || p_type == 17;
+}
+
+// Temporary-slot type codes: 1 = INT, 2 = FLOAT, 3..17 = structs,
+// 100 = BOOL. Kept separate from slot_type_from_variant so BOOL is not
+// mistaken for a promotable local type by the loop dataflow.
+static constexpr int TEMP_BOOL_TYPE = 100;
+static int temp_type_from_variant(Variant::Type p_type) {
+	return p_type == Variant::BOOL ? TEMP_BOOL_TYPE : slot_type_from_variant(p_type);
+}
+
+static int slot_type_component_count(int p_type) {
+	switch (p_type) {
+		case 3:
+		case 7:
+			return 2;
+		case 4:
+		case 8:
+			return 3;
+		case 5:
+		case 6:
+		case 9:
+		case 10:
+		case 11:
+		case 13:
+		case 14:
+			return 4;
+		case 12:
+		case 15:
+			return 6;
+		case 16:
+			return 9;
+		case 17:
+			return 12;
+		default:
+			return 0;
+	}
+}
+
+static bool slot_type_component_f32(int p_type) {
+	if (p_type == 6 || p_type == 10 || p_type == 12 || p_type == 13 || p_type == 14 || p_type == 15 || p_type == 16 || p_type == 17) {
+		return true;
+	}
+	return sizeof(real_t) == 4;
+}
+
+static bool slot_type_component_int(int p_type) {
+	return p_type == 7 || p_type == 8 || p_type == 9 || p_type == 11;
+}
+
+static int slot_type_component_size(int p_type) {
+	return slot_type_component_int(p_type) || slot_type_component_f32(p_type) ? 4 : 8;
+}
+
+static MIR_type_t slot_type_component_reg_type(int p_type) {
+	if (slot_type_component_int(p_type)) {
+		return MIR_T_I64;
+	}
+	return slot_type_component_f32(p_type) ? MIR_T_F : MIR_T_D;
+}
+
+static void jit_emit_component_load(MIR_context_t ctx, MIR_item_t func, MIR_reg_t p_dst, MIR_reg_t p_base, int64_t p_off, int p_ty, MIR_alias_t p_alias = 0) {
+	if (slot_type_component_int(p_ty)) {
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_alias_mem_op(ctx, MIR_T_I32, p_off, p_base, 0, MIR_scale_t(1), p_alias, 0)));
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_EXT32, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_dst)));
+	} else if (slot_type_component_f32(p_ty)) {
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_alias_mem_op(ctx, MIR_T_F, p_off, p_base, 0, MIR_scale_t(1), p_alias, 0)));
+	} else {
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_alias_mem_op(ctx, MIR_T_D, p_off, p_base, 0, MIR_scale_t(1), p_alias, 0)));
+	}
+}
+
+static void jit_emit_component_store(MIR_context_t ctx, MIR_item_t func, MIR_reg_t p_base, int64_t p_off, MIR_reg_t p_src, int p_ty, MIR_alias_t p_alias = 0) {
+	if (slot_type_component_int(p_ty)) {
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_MOV, MIR_new_alias_mem_op(ctx, MIR_T_I32, p_off, p_base, 0, MIR_scale_t(1), p_alias, 0), MIR_new_reg_op(ctx, p_src)));
+	} else if (slot_type_component_f32(p_ty)) {
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_FMOV, MIR_new_alias_mem_op(ctx, MIR_T_F, p_off, p_base, 0, MIR_scale_t(1), p_alias, 0), MIR_new_reg_op(ctx, p_src)));
+	} else {
+		MIR_append_insn(ctx, func, MIR_new_insn(ctx, MIR_DMOV, MIR_new_alias_mem_op(ctx, MIR_T_D, p_off, p_base, 0, MIR_scale_t(1), p_alias, 0), MIR_new_reg_op(ctx, p_src)));
+	}
+}
+
+static HashMap<int, MIR_reg_t> *promo_vec_reg_map(PromotedState *p_state, int p_comp) {
+	if (p_comp < 0) {
+		p_comp = 0;
+	} else if (p_comp >= 12) {
+		p_comp = 11;
+	}
+	return &p_state->vec_regs[p_comp];
+}
 
 bool promo_is_call_op(int p_op) {
 	switch (p_op) {
@@ -1539,7 +1785,7 @@ static int dominant_return_type(GDScriptMIRJIT::Entry *p_entry, const LiftPresca
 			continue;
 		}
 		const int dom = feedback_dominant(p_entry, insn.ip);
-		if (dom == int(Variant::INT) || dom == int(Variant::FLOAT) || dom == int(Variant::VECTOR2) || dom == int(Variant::VECTOR3)) {
+		if (slot_type_from_variant(Variant::Type(dom)) != 0) {
 			if (result == -1) {
 				result = dom;
 			} else if (result != dom) {
@@ -1571,16 +1817,18 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 		}
 		if (p_op == GDScriptFunction::OPCODE_CONSTRUCT) {
 			const int tw = p_code[p_ip + 3 + p_ccnt];
-			return tw == int(Variant::INT) ? 1 : tw == int(Variant::FLOAT) ? 2 : tw == int(Variant::VECTOR2) ? 3 : tw == int(Variant::VECTOR3) ? 4 : 0;
+			return slot_type_from_variant(Variant::Type(tw));
 		}
 		if (p_op == GDScriptFunction::OPCODE_CONSTRUCT_VALIDATED && p_fn->_constructors_ptr) {
 			const int cidx = p_code[p_ip + 3 + p_ccnt];
 			if (cidx >= 0 && p_fn->_constructors_count > cidx) {
-				const Variant::Type opts[4] = { Variant::INT, Variant::FLOAT, Variant::VECTOR2, Variant::VECTOR3 };
-				for (int oi = 0; 4 > oi; oi++) {
+						const Variant::Type opts[] = { Variant::INT, Variant::FLOAT, Variant::VECTOR2, Variant::VECTOR3, Variant::VECTOR4, Variant::COLOR,
+							Variant::VECTOR2I, Variant::VECTOR3I, Variant::VECTOR4I, Variant::RECT2, Variant::RECT2I, Variant::AABB,
+							Variant::PLANE, Variant::QUATERNION, Variant::TRANSFORM2D, Variant::BASIS, Variant::TRANSFORM3D };
+						for (int oi = 0; oi < int(sizeof(opts) / sizeof(opts[0])); oi++) {
 					for (int ci = Variant::get_constructor_count(opts[oi]); ci > 0; ci--) {
 						if (Variant::get_validated_constructor(opts[oi], ci - 1) == p_fn->_constructors_ptr[cidx]) {
-							return oi + 1;
+							return slot_type_from_variant(opts[oi]);
 						}
 					}
 				}
@@ -1636,6 +1884,15 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 	safe_out_states.resize(size_t(n) * size_t(stack_size));
 	safe_cur.resize(stack_size);
 	safe_meet.resize(stack_size);
+	for (int s = 0; stack_size > s; s++) {
+		cur.write[s] = 0;
+		meet.write[s] = 0;
+		safe_cur.write[s] = 0;
+		safe_meet.write[s] = 0;
+	}
+	for (int i = 0; n > i; i++) {
+		reachable.write[i] = 0;
+	}
 	for (int s = 0; safe_in_states.size() > s; s++) {
 		safe_in_states.write[s] = 0;
 		safe_out_states.write[s] = 0;
@@ -1717,8 +1974,7 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 				if (at == GDScriptFunction::ADDR_TYPE_CONSTANT && p_fn->_constants_ptr) {
 					const int ci = p_word & GDScriptFunction::ADDR_MASK;
 					if (ci >= 0 && p_fn->_constant_count > ci) {
-						const Variant::Type t = p_fn->_constants_ptr[ci].get_type();
-						return t == Variant::INT ? 1 : t == Variant::FLOAT ? 2 : t == Variant::VECTOR2 ? 3 : t == Variant::VECTOR3 ? 4 : 0;
+						return slot_type_from_variant(p_fn->_constants_ptr[ci].get_type());
 					}
 				}
 				return 0;
@@ -1759,7 +2015,7 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 				set_dst(p_code[ip + 1], word_type(p_code[ip + 2]));
 			} else if (op == GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN) {
 				const int wt = p_code[ip + 3];
-				set_dst(p_code[ip + 1], wt == int(Variant::INT) ? 1 : wt == int(Variant::FLOAT) ? 2 : wt == int(Variant::VECTOR2) ? 3 : wt == int(Variant::VECTOR3) ? 4 : 0);
+				set_dst(p_code[ip + 1], slot_type_from_variant(Variant::Type(wt)));
 			} else if (op == GDScriptFunction::OPCODE_ASSIGN_NULL || op == GDScriptFunction::OPCODE_ASSIGN_TRUE || op == GDScriptFunction::OPCODE_ASSIGN_FALSE) {
 				set_dst(p_code[ip + 1], 0);
 				set_dst_safe(p_code[ip + 1]);
@@ -1775,15 +2031,21 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 						dtype = rret == Variant::INT ? 1 : 2;
 					} else {
 						const Variant::Operator vops[4] = { Variant::OP_ADD, Variant::OP_SUBTRACT, Variant::OP_MULTIPLY, Variant::OP_DIVIDE };
+						const Variant::Type vts[] = { Variant::VECTOR2, Variant::VECTOR3, Variant::VECTOR4, Variant::COLOR,
+							Variant::VECTOR2I, Variant::VECTOR3I, Variant::VECTOR4I, Variant::RECT2, Variant::RECT2I, Variant::AABB,
+							Variant::PLANE, Variant::QUATERNION, Variant::TRANSFORM2D, Variant::BASIS, Variant::TRANSFORM3D };
 						for (int vi = 0; 4 > vi; vi++) {
-							const Variant::Type vts[2] = { Variant::VECTOR2, Variant::VECTOR3 };
-							for (int ti2 = 0; 2 > ti2; ti2++) {
+							for (int ti2 = 0; ti2 < int(sizeof(vts) / sizeof(vts[0])); ti2++) {
 								const Variant::Type vt = vts[ti2];
-								const Variant::Type pair_a[3] = { vt, vt, Variant::FLOAT };
-								const Variant::Type pair_b[3] = { vt, Variant::FLOAT, vt };
-								for (int pvi = 0; 3 > pvi; pvi++) {
+								const Variant::Type pair_a[5] = { vt, vt, Variant::FLOAT, vt, Variant::INT };
+								const Variant::Type pair_b[5] = { vt, Variant::FLOAT, vt, Variant::INT, vt };
+								for (int pvi = 0; 5 > pvi; pvi++) {
 									if (Variant::get_validated_operator_evaluator(vops[vi], pair_a[pvi], pair_b[pvi]) == p_fn->_operator_funcs_ptr[oi]) {
-										dtype = ti2 == 0 ? 3 : 4;
+										const Variant::Type rr = Variant::get_operator_return_type(Variant::Operator(vops[vi]), pair_a[pvi], pair_b[pvi]);
+										const int sr = slot_type_from_variant(rr);
+										if (sr >= 3) {
+											dtype = sr;
+										}
 									}
 								}
 							}
@@ -1823,19 +2085,13 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 						dt = 2;
 					} else if ((ta == 1 || ta == 2) && (tb == 1 || tb == 2)) {
 						dt = 2;
-					} else if (ta == 3 && tb == 3) {
-						dt = 3;
-					} else if (ta == 4 && tb == 4) {
-						dt = 4;
+					} else if (ta == tb && ta >= 3 && ta <= 5) {
+						dt = ta;
 					} else if (opw == Variant::OP_MULTIPLY || opw == Variant::OP_DIVIDE) {
-						if (ta == 3 && (tb == 1 || tb == 2)) {
-							dt = 3;
-						} else if (tb == 3 && (ta == 1 || ta == 2)) {
-							dt = opw == Variant::OP_MULTIPLY ? 3 : 0;
-						} else if (ta == 4 && (tb == 1 || tb == 2)) {
-							dt = 4;
-						} else if (tb == 4 && (ta == 1 || ta == 2)) {
-							dt = opw == Variant::OP_MULTIPLY ? 4 : 0;
+						if (ta >= 3 && ta <= 5 && (tb == 1 || tb == 2)) {
+							dt = ta;
+						} else if (tb >= 3 && tb <= 5 && (ta == 1 || ta == 2)) {
+							dt = opw == Variant::OP_MULTIPLY ? tb : 0;
 						}
 					}
 					set_dst(p_code[ip + 3], dt);
@@ -1850,6 +2106,33 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 				} else {
 					clear_operand_slots(ip, 3);
 				}
+			} else if (op == GDScriptFunction::OPCODE_GET_NAMED || op == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED) {
+				const int base_w = p_code[ip + 1];
+				const int dst_w = p_code[ip + 2];
+				const int aux = p_code[ip + 3];
+				int base_type = 0;
+				if (addr_type_of(base_w) == GDScriptFunction::ADDR_TYPE_STACK) {
+					const int bs = slot_of(base_w);
+					if (bs >= 0 && stack_size > bs) {
+						base_type = int(cur[bs]);
+					}
+				} else if (addr_type_of(base_w) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+					base_type = word_type(base_w);
+				}
+				const bool validated = op == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED;
+				const void *aux_ptr = nullptr;
+				if (validated) {
+					if (p_fn->_getters_ptr && aux >= 0 && p_fn->_getters_count > aux) {
+						aux_ptr = (const void *)p_fn->_getters_ptr[aux];
+					}
+				} else if (p_fn->_global_names_ptr && aux >= 0 && p_fn->_global_names_count > aux) {
+					aux_ptr = (const void *)&p_fn->_global_names_ptr[aux];
+				}
+				const InlineMemberSpec *im = inline_member_spec_for(true, validated, aux_ptr);
+				const int dst_type = (im && base_type == slot_type_from_variant(im->type)) ? (slot_type_component_int(base_type) ? 1 : 2) : 0;
+				set_dst(dst_w, dst_type);
+			} else if (op == GDScriptFunction::OPCODE_SET_NAMED || op == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED) {
+				// Field stores mutate the struct in place; slot type flow is unchanged.
 			} else if (op == GDScriptFunction::OPCODE_CONSTRUCT || op == GDScriptFunction::OPCODE_CONSTRUCT_VALIDATED) {
 				const int ccnt = p_code[ip + 1];
 				const int ctype = (ccnt >= 2 && insn.incr > 3 + ccnt) ? construct_result_type(ip, op, ccnt) : 0;
@@ -1914,24 +2197,185 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 	const auto insn_refs_slot = [&p_pre, p_code](int p_idx, int p_slot) {
 		const LiftInsn &insn = p_pre.insns[p_idx];
 		const int op = insn.opcode;
-		if (op == GDScriptFunction::OPCODE_JUMP || op == GDScriptFunction::OPCODE_LINE || op == GDScriptFunction::OPCODE_JUMP_TO_DEF_ARGUMENT || op == GDScriptFunction::OPCODE_END) {
-			return false;
-		}
-		const int addr_word = p_slot;
+		const int ip = insn.ip;
+		const auto hit = [&](int p_off) {
+			if (p_off <= 0 || p_off >= insn.incr) {
+				return false;
+			}
+			const int w = p_code[ip + p_off];
+			return addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK && (w & GDScriptFunction::ADDR_MASK) == p_slot;
+		};
 		if (is_jump_if_op(op)) {
-			return p_code[insn.ip + 1] == addr_word;
+			return hit(1);
 		}
 		const int toff = jump_target_offset(op);
 		if (toff > 0 && (is_iterate(op) || is_iterate_begin(op))) {
 			for (int k = 1; toff > k; k++) {
-				if (p_code[insn.ip + k] == addr_word) {
+				if (hit(k)) {
 					return true;
 				}
 			}
 			return false;
 		}
+		switch (GDScriptFunction::Opcode(op)) {
+			case GDScriptFunction::OPCODE_JUMP:
+			case GDScriptFunction::OPCODE_LINE:
+			case GDScriptFunction::OPCODE_JUMP_TO_DEF_ARGUMENT:
+			case GDScriptFunction::OPCODE_END:
+			case GDScriptFunction::OPCODE_BREAKPOINT:
+				return false;
+			case GDScriptFunction::OPCODE_OPERATOR:
+			case GDScriptFunction::OPCODE_OPERATOR_VALIDATED:
+				return hit(1) || hit(2) || hit(3);
+			case GDScriptFunction::OPCODE_TYPE_TEST_BUILTIN:
+			case GDScriptFunction::OPCODE_TYPE_TEST_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_TEST_DICTIONARY:
+			case GDScriptFunction::OPCODE_TYPE_TEST_NATIVE:
+			case GDScriptFunction::OPCODE_TYPE_TEST_SCRIPT:
+				return hit(1) || hit(2);
+			case GDScriptFunction::OPCODE_SET_KEYED:
+			case GDScriptFunction::OPCODE_SET_KEYED_VALIDATED:
+			case GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED:
+			case GDScriptFunction::OPCODE_GET_KEYED:
+			case GDScriptFunction::OPCODE_GET_KEYED_VALIDATED:
+			case GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED:
+				return hit(1) || hit(2) || hit(3);
+			case GDScriptFunction::OPCODE_SET_NAMED:
+			case GDScriptFunction::OPCODE_SET_NAMED_VALIDATED:
+			case GDScriptFunction::OPCODE_GET_NAMED:
+			case GDScriptFunction::OPCODE_GET_NAMED_VALIDATED:
+				return hit(1) || hit(2);
+			case GDScriptFunction::OPCODE_SET_MEMBER:
+			case GDScriptFunction::OPCODE_GET_MEMBER:
+				return hit(1);
+			case GDScriptFunction::OPCODE_SET_STATIC_VARIABLE:
+			case GDScriptFunction::OPCODE_GET_STATIC_VARIABLE:
+				return hit(1) || hit(2);
+			case GDScriptFunction::OPCODE_ASSIGN:
+				return hit(1) || hit(2);
+			case GDScriptFunction::OPCODE_ASSIGN_NULL:
+			case GDScriptFunction::OPCODE_ASSIGN_TRUE:
+			case GDScriptFunction::OPCODE_ASSIGN_FALSE:
+				return hit(1);
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_ARRAY:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_DICTIONARY:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_NATIVE:
+			case GDScriptFunction::OPCODE_ASSIGN_TYPED_SCRIPT:
+				return hit(1) || hit(2);
+			case GDScriptFunction::OPCODE_CAST_TO_BUILTIN:
+			case GDScriptFunction::OPCODE_CAST_TO_NATIVE:
+			case GDScriptFunction::OPCODE_CAST_TO_SCRIPT:
+				return hit(1) || hit(2);
+			case GDScriptFunction::OPCODE_CONSTRUCT:
+			case GDScriptFunction::OPCODE_CONSTRUCT_VALIDATED: {
+				if (insn.incr <= 2) {
+					return false;
+				}
+				const int ccnt = p_code[ip + 1];
+				if (ccnt < 1 || 1 + ccnt >= insn.incr) {
+					return false;
+				}
+				if (hit(1 + ccnt)) {
+					return true;
+				}
+				for (int k = 2; ccnt >= k; k++) {
+					if (hit(k)) {
+						return true;
+					}
+				}
+				return false;
+			}
+			case GDScriptFunction::OPCODE_CONSTRUCT_ARRAY:
+			case GDScriptFunction::OPCODE_CONSTRUCT_TYPED_ARRAY:
+			case GDScriptFunction::OPCODE_CONSTRUCT_DICTIONARY:
+			case GDScriptFunction::OPCODE_CONSTRUCT_TYPED_DICTIONARY:
+			case GDScriptFunction::OPCODE_CALL:
+			case GDScriptFunction::OPCODE_CALL_RETURN:
+			case GDScriptFunction::OPCODE_CALL_ASYNC:
+			case GDScriptFunction::OPCODE_CALL_UTILITY:
+			case GDScriptFunction::OPCODE_CALL_UTILITY_VALIDATED:
+			case GDScriptFunction::OPCODE_CALL_GDSCRIPT_UTILITY:
+			case GDScriptFunction::OPCODE_CALL_BUILTIN_TYPE_VALIDATED:
+			case GDScriptFunction::OPCODE_CALL_SELF_BASE:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND_RET:
+			case GDScriptFunction::OPCODE_CALL_BUILTIN_STATIC:
+			case GDScriptFunction::OPCODE_CALL_NATIVE_STATIC:
+			case GDScriptFunction::OPCODE_CALL_NATIVE_STATIC_VALIDATED_RETURN:
+			case GDScriptFunction::OPCODE_CALL_NATIVE_STATIC_VALIDATED_NO_RETURN:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND_VALIDATED_RETURN:
+			case GDScriptFunction::OPCODE_CALL_METHOD_BIND_VALIDATED_NO_RETURN:
+			case GDScriptFunction::OPCODE_CREATE_LAMBDA:
+			case GDScriptFunction::OPCODE_CREATE_SELF_LAMBDA: {
+				if (insn.incr <= 2) {
+					return false;
+				}
+				const int ccnt = p_code[ip + 1];
+				const int last = ccnt + 1;
+				for (int k = 2; last >= k; k++) {
+					if (hit(k)) {
+						return true;
+					}
+				}
+				return false;
+			}
+			case GDScriptFunction::OPCODE_RETURN:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_BUILTIN:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_ARRAY:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_DICTIONARY:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_NATIVE:
+			case GDScriptFunction::OPCODE_RETURN_TYPED_SCRIPT:
+			case GDScriptFunction::OPCODE_STORE_GLOBAL:
+			case GDScriptFunction::OPCODE_STORE_NAMED_GLOBAL:
+			case GDScriptFunction::OPCODE_AWAIT:
+			case GDScriptFunction::OPCODE_AWAIT_RESUME:
+			case GDScriptFunction::OPCODE_ASSERT:
+				return hit(1);
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_BOOL:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_INT:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_FLOAT:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_STRING:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_VECTOR2:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_VECTOR2I:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_RECT2:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_RECT2I:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_VECTOR3:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_VECTOR3I:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_TRANSFORM2D:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_VECTOR4:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_VECTOR4I:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PLANE:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_QUATERNION:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_AABB:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_BASIS:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_TRANSFORM3D:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PROJECTION:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_COLOR:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_STRING_NAME:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_NODE_PATH:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_RID:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_OBJECT:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_CALLABLE:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_SIGNAL:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_DICTIONARY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_BYTE_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_INT32_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_INT64_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_FLOAT32_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_FLOAT64_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_STRING_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_VECTOR2_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_VECTOR3_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_COLOR_ARRAY:
+			case GDScriptFunction::OPCODE_TYPE_ADJUST_PACKED_VECTOR4_ARRAY:
+				return hit(1);
+			default:
+				break;
+		}
 		for (int k = 1; insn.incr > k; k++) {
-			if (p_code[insn.ip + k] == addr_word) {
+			if (hit(k)) {
 				return true;
 			}
 		}
@@ -2954,9 +3398,15 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 		p_typed_out->clear();
 		bool has_lambda = false;
 		for (int i = 0; n > i; i++) {
-			if (p_pre.insns[i].opcode == GDScriptFunction::OPCODE_CREATE_LAMBDA) {
+			if (p_pre.insns[i].opcode == GDScriptFunction::OPCODE_CREATE_LAMBDA || p_pre.insns[i].opcode == GDScriptFunction::OPCODE_CREATE_SELF_LAMBDA) {
 				has_lambda = true;
 				break;
+			}
+		}
+		if (!has_lambda) {
+			GDScript *owner_script = p_fn->get_script();
+			if (owner_script && owner_script->get_lambda_info().has(p_fn)) {
+				has_lambda = true;
 			}
 		}
 		if (!has_lambda) {
@@ -2978,11 +3428,18 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 				const LiftInsn &insn = p_pre.insns[p_idx];
 				const int op = insn.opcode;
 				const int ip = insn.ip;
-				if (op == GDScriptFunction::OPCODE_ASSIGN || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN || op == GDScriptFunction::OPCODE_ASSIGN_NULL || op == GDScriptFunction::OPCODE_ASSIGN_TRUE || op == GDScriptFunction::OPCODE_ASSIGN_FALSE || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_ARRAY || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_DICTIONARY || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_NATIVE || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_SCRIPT || op == GDScriptFunction::OPCODE_CONSTRUCT || op == GDScriptFunction::OPCODE_TYPE_ADJUST_INT || op == GDScriptFunction::OPCODE_TYPE_ADJUST_FLOAT) {
+				if (op == GDScriptFunction::OPCODE_CONSTRUCT || op == GDScriptFunction::OPCODE_CONSTRUCT_VALIDATED) {
+					const int ccnt = p_code[ip + 1];
+					return ccnt >= 0 && p_code[ip + 1 + ccnt] == p_slot;
+				}
+				if (op == GDScriptFunction::OPCODE_ASSIGN || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN || op == GDScriptFunction::OPCODE_ASSIGN_NULL || op == GDScriptFunction::OPCODE_ASSIGN_TRUE || op == GDScriptFunction::OPCODE_ASSIGN_FALSE || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_ARRAY || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_DICTIONARY || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_NATIVE || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_SCRIPT || op == GDScriptFunction::OPCODE_TYPE_ADJUST_INT || op == GDScriptFunction::OPCODE_TYPE_ADJUST_FLOAT) {
 					return p_code[ip + 1] == p_slot;
 				}
 				if (op == GDScriptFunction::OPCODE_OPERATOR || op == GDScriptFunction::OPCODE_OPERATOR_VALIDATED || op == GDScriptFunction::OPCODE_GET_KEYED) {
 					return p_code[ip + 3] == p_slot;
+				}
+				if (op == GDScriptFunction::OPCODE_GET_NAMED || op == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED) {
+					return p_code[ip + 2] == p_slot;
 				}
 				if (op == GDScriptFunction::OPCODE_ITERATE_BEGIN_RANGE) {
 					return p_code[ip + 1] == p_slot || p_code[ip + 5] == p_slot;
@@ -3034,13 +3491,13 @@ void GDScriptMIRJIT::analyze_promoted_loops(GDScriptFunction *p_fn, const int *p
 					}
 					if (fb_entry && slot_type) {
 						const int dom = feedback_dominant(fb_entry, insn.ip);
-						const int dom_typed = slot_type == 1 ? int(Variant::INT) : slot_type == 2 ? int(Variant::FLOAT) : slot_type == 3 ? int(Variant::VECTOR2) : int(Variant::VECTOR3);
+						const int dom_typed = int(slot_type_to_variant(slot_type));
 						if (dom >= 0 && dom != dom_typed) {
 							bad = true;
 						}
 					}
 				}
-				if (!bad && slot_type >= 1 && 4 >= slot_type) {
+				if (!bad && slot_type >= 1 && 17 >= slot_type) {
 					p_typed_out->insert(s, slot_type);
 				}
 			}
@@ -3110,6 +3567,9 @@ struct BodyEmit {
 	int self_depth = 0;
 	GDScriptMIRJIT::TierMode tier = GDScriptMIRJIT::TierMode::Tier1;
 	HashMap<int, int> typed_slots;
+	HashMap<int, uint16_t> struct_comp_masks;
+	HashMap<int, uint16_t> struct_dirty_masks;
+	bool typed_active = false;
 	bool unbox_active = false;
 	HashMap<GDScriptFunction *, int> *expansion_stack = nullptr;
 	MIR_reg_t stack_reg = 0;
@@ -3201,6 +3661,8 @@ struct LiftBuild {
 	MIR_item_t named_get_import_item = nullptr;
 	MIR_item_t named_set_import_item = nullptr;
 	MIR_item_t named_proto_item = nullptr;
+	MIR_item_t ensure_struct_proto_item = nullptr;
+	HashMap<int, MIR_alias_t> stack_slot_aliases;
 	MIR_item_t inline_dynamic_proto_item = nullptr;
 	MIR_item_t inline_dynamic_guard_proto_item = nullptr;
 	bool prop_cache_used = false;
@@ -3720,6 +4182,8 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		{ MIR_T_I64, "a3", 0 }, { MIR_T_I64, "a4", 0 }
 	};
 	build->named_proto_item = MIR_new_proto_arr(ctx, "gdjit_named_proto", 1, callee_res, 5, named_args);
+	MIR_var_t ensure_struct_args[] = { { MIR_T_I64, "slot", 0 }, { MIR_T_I64, "type", 0 } };
+	build->ensure_struct_proto_item = MIR_new_proto_arr(ctx, "gdjit_ensure_struct_proto", 1, callee_res, 2, ensure_struct_args);
 	MIR_var_t inline_dyn_args[] = {
 		{ MIR_T_I64, "ctx", 0 }, { MIR_T_I64, "args_id", 0 }, { MIR_T_I64, "target", 0 },
 		{ MIR_T_I64, "block", 0 }, { MIR_T_I64, "base", 0 }, { MIR_T_I64, "name", 0 }
@@ -3810,6 +4274,79 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	};
 	const auto append_insn = [build](MIR_insn_t p_insn) {
 		MIR_append_insn(build->ctx, build->func_item, p_insn);
+	};
+	const auto stack_slot_alias = [build](int p_slot) -> MIR_alias_t {
+		MIR_alias_t *found = build->stack_slot_aliases.getptr(p_slot);
+		if (found) {
+			return *found;
+		}
+		const String name = "gdjit_stack_slot_" + itos(p_slot);
+		const CharString cname = name.utf8();
+		const MIR_alias_t id = MIR_alias(build->ctx, cname.get_data());
+		build->stack_slot_aliases.insert(p_slot, id);
+		return id;
+	};
+	const auto stack_mem_op = [build, &stack_slot_alias](MIR_type_t p_type, int64_t p_disp, MIR_reg_t p_base, int p_slot) -> MIR_op_t {
+		return MIR_new_alias_mem_op(build->ctx, p_type, p_disp, p_base, 0, MIR_scale_t(1), stack_slot_alias(p_slot), 0);
+	};
+	const auto promo_struct_store_slot_shared = [&append_insn, build, func, &stack_slot_alias, &stack_mem_op](PromotedState *p_pr, int p_slot, int p_ty, MIR_reg_t p_stack) {
+		if (!p_pr || !slot_type_is_struct(p_ty)) {
+			return;
+		}
+		const FastProbe &probe = fast_probe();
+		const int64_t vs = int64_t(sizeof(Variant));
+		const int ncomp = slot_type_component_count(p_ty);
+		const int64_t comp_size = slot_type_component_size(p_ty);
+		bool any = false;
+		for (int ci = 0; ci < ncomp; ci++) {
+			if (promo_vec_reg_map(p_pr, ci)->find(p_slot)) {
+				any = true;
+				break;
+			}
+		}
+		if (!any) {
+			return;
+		}
+		append_insn(MIR_new_insn(build->ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(p_slot) * vs + int64_t(probe.type_off), p_stack, p_slot), MIR_new_int_op(build->ctx, int64_t(slot_type_to_variant(p_ty)))));
+		MIR_reg_t base_reg = p_stack;
+		int64_t base_off = int64_t(p_slot) * vs + int64_t(probe.int_data_off);
+		if (slot_type_is_pointer_struct(p_ty)) {
+			base_reg = MIR_new_func_reg(build->ctx, func, MIR_T_I64, (String("sptrw_") + itos(build->reg_name_counter++)).utf8().get_data());
+			append_insn(MIR_new_insn(build->ctx, MIR_MOV, MIR_new_reg_op(build->ctx, base_reg), stack_mem_op(MIR_T_I64, base_off, p_stack, p_slot)));
+			base_off = 0;
+		}
+		const MIR_alias_t comp_alias = base_reg == p_stack ? stack_slot_alias(p_slot) : 0;
+		for (int ci = 0; ci < ncomp; ci++) {
+			auto it = promo_vec_reg_map(p_pr, ci)->find(p_slot);
+			if (!it || !promo_component_dirty(p_pr, p_slot, ci)) {
+				continue;
+			}
+			jit_emit_component_store(build->ctx, build->func_item, base_reg, base_off + int64_t(ci) * comp_size, it->value, p_ty, comp_alias);
+		}
+	};
+	const auto promo_struct_load_slot_shared = [&append_insn, build, func, &stack_slot_alias, &stack_mem_op](PromotedState *p_pr, int p_slot, int p_ty, MIR_reg_t p_stack) {
+		if (!p_pr || !slot_type_is_struct(p_ty)) {
+			return;
+		}
+		const FastProbe &probe = fast_probe();
+		const int64_t vs = int64_t(sizeof(Variant));
+		const int ncomp = slot_type_component_count(p_ty);
+		const int64_t comp_size = slot_type_component_size(p_ty);
+		MIR_reg_t base_reg = p_stack;
+		int64_t base_off = int64_t(p_slot) * vs + int64_t(probe.int_data_off);
+		if (slot_type_is_pointer_struct(p_ty)) {
+			base_reg = MIR_new_func_reg(build->ctx, func, MIR_T_I64, (String("sptrr_") + itos(build->reg_name_counter++)).utf8().get_data());
+			append_insn(MIR_new_insn(build->ctx, MIR_MOV, MIR_new_reg_op(build->ctx, base_reg), stack_mem_op(MIR_T_I64, base_off, p_stack, p_slot)));
+			base_off = 0;
+		}
+		const MIR_alias_t comp_alias = base_reg == p_stack ? stack_slot_alias(p_slot) : 0;
+		for (int ci = 0; ci < ncomp; ci++) {
+			auto it = promo_vec_reg_map(p_pr, ci)->find(p_slot);
+			if (!it) {
+				continue;
+			}
+			jit_emit_component_load(build->ctx, build->func_item, it->value, base_reg, base_off + int64_t(ci) * comp_size, p_ty, comp_alias);
+		}
 	};
 	const auto emit_dispatch_imm = [&append_insn, build](MIR_reg_t p_ctx_reg, int64_t p_kind, int64_t p_args_id, int64_t p_ip, int64_t p_extra, int64_t p_extra2) {
 		append_insn(MIR_new_call_insn(build->ctx, size_t(9),
@@ -4388,12 +4925,231 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		const LiftPrescan *pre = body.prescan;
 		{
 			GDScriptMIRJIT *jit_single = GDScriptMIRJIT::get_singleton();
-			const bool want_unbox = body.tier == GDScriptMIRJIT::TierMode::Tier2 && jit_single && jit_single->unbox_enabled.load(std::memory_order_relaxed);
-			analyze_promoted_loops(body.fn, body.code, pre, &body.promo_loops, want_unbox ? &body.typed_slots : nullptr);
-			body.unbox_active = want_unbox && !body.typed_slots.is_empty() && fast_probe().ok;
+			const bool want_typed = body.tier == GDScriptMIRJIT::TierMode::Tier2 && jit_single;
+			const bool want_unbox = want_typed && jit_single->unbox_enabled.load(std::memory_order_relaxed);
+			const bool want_struct = want_typed && jit_single->struct_enabled.load(std::memory_order_relaxed);
+			analyze_promoted_loops(body.fn, body.code, pre, &body.promo_loops, (want_unbox || want_struct) ? &body.typed_slots : nullptr);
+			if (want_typed && !body.typed_slots.is_empty()) {
+				Vector<int> erase_keys;
+				for (const KeyValue<int, int> &kv : body.typed_slots) {
+					const bool is_struct = slot_type_is_struct(kv.value);
+					if ((is_struct && !want_struct) || (!is_struct && !want_unbox)) {
+						erase_keys.push_back(kv.key);
+					}
+				}
+				for (int ki = 0; erase_keys.size() > ki; ki++) {
+					body.typed_slots.erase(erase_keys[ki]);
+				}
+			}
+			if (want_typed && want_struct && !body.typed_slots.is_empty()) {
+				HashMap<int, uint16_t> masks;
+				HashMap<int, uint16_t> dirty_masks;
+				HashSet<int> direct_use;
+				for (const KeyValue<int, int> &kv : body.typed_slots) {
+					if (slot_type_is_struct(kv.value)) {
+						masks.insert(kv.key, uint16_t(0));
+						dirty_masks.insert(kv.key, uint16_t(0));
+					}
+				}
+				const auto all_mask_of = [](int p_ty) -> uint16_t {
+					const int n = slot_type_component_count(p_ty);
+					return n >= 16 ? uint16_t(0xffff) : uint16_t((1u << n) - 1u);
+				};
+				const auto mark_all = [&](int p_slot, bool p_dirty) {
+					uint16_t *m = masks.getptr(p_slot);
+					if (m) {
+						const int ty = body.typed_slots[p_slot];
+						const uint16_t all = all_mask_of(ty);
+						*m = all;
+						if (p_dirty) {
+							uint16_t *d = dirty_masks.getptr(p_slot);
+							if (d) {
+								*d = all;
+							}
+						}
+					}
+				};
+				const auto mark_comp = [&](int p_slot, int p_comp, bool p_dirty) {
+					uint16_t *m = masks.getptr(p_slot);
+					if (m && p_comp >= 0 && p_comp < 16) {
+						const uint16_t bit = uint16_t(1u << p_comp);
+						*m |= bit;
+						if (p_dirty) {
+							uint16_t *d = dirty_masks.getptr(p_slot);
+							if (d) {
+								*d |= bit;
+							}
+						}
+					}
+				};
+				const int *mcode = body.code;
+				const int code_size = body.fn->_code_size;
+				for (int ii = 0; ii < pre->insn_count; ii++) {
+					const LiftInsn &mi = pre->insns[ii];
+					const int op = mi.opcode;
+					const int ip = mi.ip;
+					if (op == GDScriptFunction::OPCODE_LINE) {
+						continue;
+					}
+					if (op == GDScriptFunction::OPCODE_GET_NAMED || op == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || op == GDScriptFunction::OPCODE_SET_NAMED || op == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED) {
+						const int base_w = mcode[ip + 1];
+						if (addr_type_of(base_w) == GDScriptFunction::ADDR_TYPE_STACK) {
+							const int bs = base_w & GDScriptFunction::ADDR_MASK;
+							if (masks.has(bs)) {
+								const bool mg = op == GDScriptFunction::OPCODE_GET_NAMED || op == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED;
+								const bool mv = op == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || op == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED;
+								const int aux = mcode[ip + 3];
+								const void *aux_ptr = nullptr;
+								if (mv) {
+									if (mg) {
+										if (body.fn->_getters_ptr && aux >= 0 && aux < body.fn->_getters_count) {
+											aux_ptr = (const void *)body.fn->_getters_ptr[aux];
+										}
+									} else if (body.fn->_setters_ptr && aux >= 0 && aux < body.fn->_setters_count) {
+										aux_ptr = (const void *)body.fn->_setters_ptr[aux];
+									}
+								} else if (body.fn->_global_names_ptr && aux >= 0 && aux < body.fn->_global_names_count) {
+									aux_ptr = (const void *)&body.fn->_global_names_ptr[aux];
+								}
+								const InlineMemberSpec *im = inline_member_spec_for(mg, mv, aux_ptr);
+								const int bty = body.typed_slots[bs];
+								if (im && slot_type_from_variant(im->type) == bty) {
+									mark_comp(bs, im->comp, !mg);
+									direct_use.insert(bs);
+								} else {
+									mark_all(bs, true);
+								}
+							}
+						}
+						continue;
+					}
+					if (op == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED || op == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED) {
+						const int base_w = mcode[ip + 1];
+						if (addr_type_of(base_w) == GDScriptFunction::ADDR_TYPE_STACK) {
+							const int bs = base_w & GDScriptFunction::ADDR_MASK;
+							if (masks.has(bs)) {
+								const int idx_w = mcode[ip + 2];
+								bool done = false;
+								if (addr_type_of(idx_w) == GDScriptFunction::ADDR_TYPE_CONSTANT && body.fn->_constants_ptr) {
+									const int ci = idx_w & GDScriptFunction::ADDR_MASK;
+									if (ci >= 0 && ci < body.fn->_constant_count && body.fn->_constants_ptr[ci].get_type() == Variant::INT) {
+										const int64_t idx = int64_t(body.fn->_constants_ptr[ci]);
+										if (idx >= 0 && idx < slot_type_component_count(body.typed_slots[bs])) {
+											mark_comp(bs, int(idx), op == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED);
+											direct_use.insert(bs);
+											done = true;
+										}
+									}
+								}
+								if (!done) {
+									mark_all(bs, true);
+								}
+							}
+						}
+						continue;
+					}
+					if (op == GDScriptFunction::OPCODE_OPERATOR_VALIDATED) {
+						for (int wi = 1; wi < mi.incr && wi <= 3 && ip + wi < code_size; wi++) {
+							const int w = mcode[ip + wi];
+							if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
+								const int sl = w & GDScriptFunction::ADDR_MASK;
+								if (masks.has(sl)) {
+									mark_all(sl, wi == 3);
+									if (body.typed_slots[sl] >= 3 && body.typed_slots[sl] <= 9) {
+										direct_use.insert(sl);
+									}
+								}
+							}
+						}
+						continue;
+					}
+					if (op == GDScriptFunction::OPCODE_CALL_BUILTIN_TYPE_VALIDATED) {
+						const int bcount = ip + 1 < code_size ? mcode[ip + 1] : -1;
+						const int b_argc_m = bcount >= 2 ? bcount - 2 : -1;
+						const int ret_off = b_argc_m >= 0 ? 3 + b_argc_m : -1;
+						for (int wi = 1; wi < mi.incr && ip + wi < code_size; wi++) {
+							const int w = mcode[ip + wi];
+							if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
+								const int sl = w & GDScriptFunction::ADDR_MASK;
+								if (masks.has(sl)) {
+									mark_all(sl, wi == ret_off);
+									direct_use.insert(sl);
+								}
+							}
+						}
+						continue;
+					}
+					if (op == GDScriptFunction::OPCODE_ASSIGN || op == GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN) {
+						const int dw = ip + 1 < code_size ? mcode[ip + 1] : 0;
+						const int sw = ip + 2 < code_size ? mcode[ip + 2] : 0;
+						if (addr_type_of(sw) == GDScriptFunction::ADDR_TYPE_STACK) {
+							const int ss = sw & GDScriptFunction::ADDR_MASK;
+							if (masks.has(ss)) {
+								mark_all(ss, false);
+							}
+						}
+						if (addr_type_of(dw) == GDScriptFunction::ADDR_TYPE_STACK) {
+							const int ds = dw & GDScriptFunction::ADDR_MASK;
+							if (masks.has(ds)) {
+								mark_all(ds, true);
+							}
+						}
+						continue;
+					}
+					for (int wi = 1; wi < mi.incr && ip + wi < code_size; wi++) {
+						const int w = mcode[ip + wi];
+						if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
+							const int sl = w & GDScriptFunction::ADDR_MASK;
+							if (masks.has(sl)) {
+								mark_all(sl, true);
+							}
+						}
+					}
+				}
+				const int max_components = 64;
+				const int max_slots = 16;
+				int remaining_components = max_components;
+				int promoted_slots = 0;
+				Vector<int> lazy_erase;
+				for (const KeyValue<int, int> &kv : body.typed_slots) {
+					if (!slot_type_is_struct(kv.value)) {
+						continue;
+					}
+					const uint16_t mask = masks[kv.key];
+					int need = 0;
+					for (int ci = 0; ci < slot_type_component_count(kv.value); ci++) {
+						if (mask & uint16_t(1u << ci)) {
+							need++;
+						}
+					}
+					if (need == 0 || !direct_use.has(kv.key) || need > remaining_components || promoted_slots >= max_slots) {
+						lazy_erase.push_back(kv.key);
+						continue;
+					}
+					remaining_components -= need;
+					promoted_slots++;
+					body.struct_comp_masks.insert(kv.key, mask);
+					body.struct_dirty_masks.insert(kv.key, dirty_masks[kv.key]);
+				}
+				for (int ki = 0; ki < lazy_erase.size(); ki++) {
+					body.typed_slots.erase(lazy_erase[ki]);
+				}
+			}
+			bool has_scalar_typed = false;
+			for (const KeyValue<int, int> &kv : body.typed_slots) {
+				if (kv.value == 1 || kv.value == 2) {
+					has_scalar_typed = true;
+					break;
+				}
+			}
+			body.unbox_active = want_typed && has_scalar_typed && fast_probe().ok;
+			body.typed_active = want_typed && !body.typed_slots.is_empty() && fast_probe().ok;
 		}
-		if (!body.promo_loops.is_empty() || body.unbox_active) {
+		if (!body.promo_loops.is_empty() || body.typed_active) {
 			body.promo = memnew(PromotedState);
+			for (const KeyValue<int, uint16_t> &dk : body.struct_dirty_masks) {
+				body.promo->vec_dirty.insert(dk.key, dk.value);
+			}
 			body.promo->flag_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("promoflag_") + itos(build->reg_name_counter++)).utf8().get_data());
 			body.promo->stack_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("promostk_") + itos(build->reg_name_counter++)).utf8().get_data());
 			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, body.promo->flag_reg), MIR_new_int_op(ctx, 0)));
@@ -4497,7 +5253,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 				}
 			}
-			if (body.unbox_active) {
+			if (body.typed_active) {
 				auto tit = body.typed_slots.find(p_slot);
 				if (tit && (tit->value == 1 || tit->value == 2)) {
 					auto it = body.promo->slot_regs.find(p_slot);
@@ -4546,43 +5302,228 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			return p_slot < sf.size() && sf[p_slot] != 0;
 		};
 		const auto promo_vec_reg = [&body, ctx, func, build, &ensure_stack, &append_insn](int p_slot, int p_comp) {
-			HashMap<int, MIR_reg_t> *mp = p_comp == 0 ? &body.promo->vec_lo_regs : p_comp == 1 ? &body.promo->vec_hi_regs : &body.promo->vec_third_regs;
+			HashMap<int, MIR_reg_t> *mp = promo_vec_reg_map(body.promo, p_comp);
 			auto it = mp->find(p_slot);
 			if (it) {
 				return it->value;
 			}
+			auto tit = body.typed_slots.find(p_slot);
+			const int ty = tit ? tit->value : 0;
+			const int comp_size = slot_type_component_size(ty);
 			String rname = "promovec_" + itos(p_slot) + "_" + itos(p_comp) + "_" + itos(build->reg_name_counter++);
 			CharString rcstr = rname.utf8();
-			const MIR_reg_t r = MIR_new_func_reg(ctx, func, MIR_T_D, rcstr.get_data());
+			const MIR_reg_t r = MIR_new_func_reg(ctx, func, slot_type_component_reg_type(ty), rcstr.get_data());
 			mp->insert(p_slot, r);
 			const FastProbe &probe = fast_probe();
 			const int64_t vs = int64_t(sizeof(Variant));
-			append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, r), MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off) + int64_t(p_comp) * 8, ensure_stack(), 0, MIR_scale_t(1))));
+			const MIR_reg_t stack = ensure_stack();
+			if (slot_type_is_pointer_struct(ty)) {
+				const MIR_reg_t ptr = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("sptr_") + itos(build->reg_name_counter++)).utf8().get_data());
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, ptr), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(p_slot) * vs + int64_t(probe.int_data_off), stack, 0, MIR_scale_t(1))));
+				jit_emit_component_load(ctx, build->func_item, r, ptr, int64_t(p_comp) * comp_size, ty);
+			} else {
+				const int64_t off = int64_t(p_slot) * vs + int64_t(probe.int_data_off) + int64_t(p_comp) * comp_size;
+				jit_emit_component_load(ctx, build->func_item, r, stack, off, ty);
+			}
 			return r;
 		};
 		const auto promo_reg_lo = [&promo_vec_reg](int p_slot) { return promo_vec_reg(p_slot, 0); };
 		const auto promo_reg_hi = [&promo_vec_reg](int p_slot) { return promo_vec_reg(p_slot, 1); };
 		const auto promo_reg_third = [&promo_vec_reg](int p_slot) { return promo_vec_reg(p_slot, 2); };
-		const auto emit_promo_store = [&ctx, &append_insn](int p_slot, MIR_reg_t p_reg, int p_type, MIR_reg_t p_stack) {
+		const auto promo_reg_fourth = [&promo_vec_reg](int p_slot) { return promo_vec_reg(p_slot, 3); };
+		const auto promo_struct_store_slot = [&ctx, &append_insn, build, func, &stack_slot_alias, &stack_mem_op](PromotedState *p_pr, int p_slot, int p_ty, MIR_reg_t p_stack) {
+			if (!p_pr || !slot_type_is_struct(p_ty)) {
+				return;
+			}
 			const FastProbe &probe = fast_probe();
 			const int64_t vs = int64_t(sizeof(Variant));
-			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(p_slot) * vs + int64_t(probe.type_off), p_stack, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(p_type == 1 ? int(Variant::INT) : int(Variant::FLOAT)))));
-			if (p_type == 1) {
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(p_slot) * vs + int64_t(probe.int_data_off), p_stack, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, p_reg)));
-			} else {
-				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.float_data_off), p_stack, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, p_reg)));
+			const int ncomp = slot_type_component_count(p_ty);
+			const int64_t comp_size = slot_type_component_size(p_ty);
+			bool any = false;
+			for (int ci = 0; ci < ncomp; ci++) {
+				HashMap<int, MIR_reg_t> *mp = promo_vec_reg_map(p_pr, ci);
+				if (mp->find(p_slot)) {
+					any = true;
+					break;
+				}
+			}
+			if (!any) {
+				return;
+			}
+			append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(p_slot) * vs + int64_t(probe.type_off), p_stack, p_slot), MIR_new_int_op(ctx, int64_t(slot_type_to_variant(p_ty)))));
+			MIR_reg_t base_reg = p_stack;
+			int64_t base_off = int64_t(p_slot) * vs + int64_t(probe.int_data_off);
+			if (slot_type_is_pointer_struct(p_ty)) {
+				base_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("sptrw_") + itos(build->reg_name_counter++)).utf8().get_data());
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, base_reg), stack_mem_op(MIR_T_I64, base_off, p_stack, p_slot)));
+				base_off = 0;
+			}
+			const MIR_alias_t comp_alias = base_reg == p_stack ? stack_slot_alias(p_slot) : 0;
+			for (int ci = 0; ci < ncomp; ci++) {
+				HashMap<int, MIR_reg_t> *mp = promo_vec_reg_map(p_pr, ci);
+				auto it = mp->find(p_slot);
+				if (!it || !promo_component_dirty(p_pr, p_slot, ci)) {
+					continue;
+				}
+				jit_emit_component_store(ctx, build->func_item, base_reg, base_off + int64_t(ci) * comp_size, it->value, p_ty, comp_alias);
 			}
 		};
-		const auto emit_promo_load = [&ctx, &append_insn](int p_slot, MIR_reg_t p_reg, int p_type, MIR_reg_t p_stack) {
+		const auto promo_struct_load_slot = [&ctx, &append_insn, build, func, &stack_slot_alias, &stack_mem_op](PromotedState *p_pr, int p_slot, int p_ty, MIR_reg_t p_stack) {
+			if (!p_pr || !slot_type_is_struct(p_ty)) {
+				return;
+			}
+			const FastProbe &probe = fast_probe();
+			const int64_t vs = int64_t(sizeof(Variant));
+			const int ncomp = slot_type_component_count(p_ty);
+			const int64_t comp_size = slot_type_component_size(p_ty);
+			MIR_reg_t base_reg = p_stack;
+			int64_t base_off = int64_t(p_slot) * vs + int64_t(probe.int_data_off);
+			if (slot_type_is_pointer_struct(p_ty)) {
+				base_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("sptrr_") + itos(build->reg_name_counter++)).utf8().get_data());
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, base_reg), stack_mem_op(MIR_T_I64, base_off, p_stack, p_slot)));
+				base_off = 0;
+			}
+			const MIR_alias_t comp_alias = base_reg == p_stack ? stack_slot_alias(p_slot) : 0;
+			for (int ci = 0; ci < ncomp; ci++) {
+				HashMap<int, MIR_reg_t> *mp = promo_vec_reg_map(p_pr, ci);
+				auto it = mp->find(p_slot);
+				if (!it) {
+					continue;
+				}
+				jit_emit_component_load(ctx, build->func_item, it->value, base_reg, base_off + int64_t(ci) * comp_size, p_ty, comp_alias);
+			}
+		};
+		const auto emit_promo_store = [&ctx, &append_insn, &stack_mem_op](int p_slot, MIR_reg_t p_reg, int p_type, MIR_reg_t p_stack) {
+			const FastProbe &probe = fast_probe();
+			const int64_t vs = int64_t(sizeof(Variant));
+			append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(p_slot) * vs + int64_t(probe.type_off), p_stack, p_slot), MIR_new_int_op(ctx, int64_t(p_type == 1 ? int(Variant::INT) : int(Variant::FLOAT)))));
+			if (p_type == 1) {
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I64, int64_t(p_slot) * vs + int64_t(probe.int_data_off), p_stack, p_slot), MIR_new_reg_op(ctx, p_reg)));
+			} else {
+				append_insn(MIR_new_insn(ctx, MIR_DMOV, stack_mem_op(MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.float_data_off), p_stack, p_slot), MIR_new_reg_op(ctx, p_reg)));
+			}
+		};
+		const auto emit_promo_load = [&ctx, &append_insn, &stack_mem_op](int p_slot, MIR_reg_t p_reg, int p_type, MIR_reg_t p_stack) {
 			const FastProbe &probe = fast_probe();
 			const int64_t vs = int64_t(sizeof(Variant));
 			if (p_type == 1) {
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(p_slot) * vs + int64_t(probe.int_data_off), p_stack, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_reg), stack_mem_op(MIR_T_I64, int64_t(p_slot) * vs + int64_t(probe.int_data_off), p_stack, p_slot)));
 			} else {
-				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.float_data_off), p_stack, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_reg), stack_mem_op(MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.float_data_off), p_stack, p_slot)));
 			}
 		};
-		const auto promo_sync_loop = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_store](const PromotedLoopInfo &p_info, bool p_include_iter) {
+		HashMap<int, int> temp_slot_types;
+		for (int ti = 0; body.fn->temporary_slots.size() > ti; ti++) {
+			const int st = temp_type_from_variant(body.fn->temporary_slots[ti].second);
+			if (st != 0) {
+				temp_slot_types.insert(body.fn->temporary_slots[ti].first, st);
+			}
+		}
+		HashMap<int, MIR_reg_t> temp_float_regs;
+		HashMap<int, MIR_reg_t> temp_int_regs;
+		HashMap<int, MIR_reg_t> temp_bool_regs;
+		HashMap<int, Vector<MIR_reg_t>> temp_struct_regs;
+		const auto temp_slot_type = [&temp_slot_types](int p_slot) {
+			const int *t = temp_slot_types.getptr(p_slot);
+			return t ? *t : 0;
+		};
+		const auto is_temp_float_slot = [&temp_slot_types](int p_slot) {
+			const int *t = temp_slot_types.getptr(p_slot);
+			return t && *t == 2;
+		};
+		const auto is_temp_scalar_slot = [&temp_slot_types](int p_slot, int p_ty) {
+			const int *t = temp_slot_types.getptr(p_slot);
+			return t && *t == p_ty;
+		};
+		const auto new_temp_reg = [ctx, func, build](MIR_type_t p_type, const char *p_prefix) {
+			String rname = String(p_prefix) + "_" + itos(build->reg_name_counter++);
+			CharString rcstr = rname.utf8();
+			return MIR_new_func_reg(ctx, func, p_type, rcstr.get_data());
+		};
+		const auto new_temp_float_reg = [&new_temp_reg]() {
+			return new_temp_reg(MIR_T_D, "tempf");
+		};
+		const auto new_temp_int_reg = [&new_temp_reg]() {
+			return new_temp_reg(MIR_T_I64, "tempi");
+		};
+		const auto new_temp_bool_reg = [&new_temp_reg]() {
+			return new_temp_reg(MIR_T_I64, "tempb");
+		};
+		const auto store_virtual_temps = [&]() {
+			if (temp_float_regs.is_empty() && temp_int_regs.is_empty() && temp_bool_regs.is_empty() && temp_struct_regs.is_empty()) {
+				return;
+			}
+			const FastProbe &probe = fast_probe();
+			const int64_t vs = int64_t(sizeof(Variant));
+			const MIR_reg_t sr = ensure_stack();
+			for (const KeyValue<int, MIR_reg_t> &kv : temp_float_regs) {
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(kv.key) * vs + int64_t(probe.type_off), sr, kv.key), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+				append_insn(MIR_new_insn(ctx, MIR_DMOV, stack_mem_op(MIR_T_D, int64_t(kv.key) * vs + int64_t(probe.float_data_off), sr, kv.key), MIR_new_reg_op(ctx, kv.value)));
+			}
+			for (const KeyValue<int, MIR_reg_t> &kv : temp_int_regs) {
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(kv.key) * vs + int64_t(probe.type_off), sr, kv.key), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I64, int64_t(kv.key) * vs + int64_t(probe.int_data_off), sr, kv.key), MIR_new_reg_op(ctx, kv.value)));
+			}
+			for (const KeyValue<int, MIR_reg_t> &kv : temp_bool_regs) {
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(kv.key) * vs + int64_t(probe.type_off), sr, kv.key), MIR_new_int_op(ctx, int64_t(Variant::BOOL))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(kv.key) * vs + int64_t(probe.int_data_off), sr, kv.key), MIR_new_reg_op(ctx, kv.value)));
+			}
+			for (const KeyValue<int, Vector<MIR_reg_t>> &kv : temp_struct_regs) {
+				const int st = temp_slot_type(kv.key);
+				if (!slot_type_is_struct(st)) {
+					continue;
+				}
+				const int ncomp = slot_type_component_count(st);
+				const int64_t comp_size = slot_type_component_size(st);
+				append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(kv.key) * vs + int64_t(probe.type_off), sr, kv.key), MIR_new_int_op(ctx, int64_t(slot_type_to_variant(st)))));
+				MIR_reg_t base_reg = sr;
+				int64_t base_off = int64_t(kv.key) * vs + int64_t(probe.int_data_off);
+				if (slot_type_is_pointer_struct(st)) {
+					MIR_reg_t slotp = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("tsp_") + itos(build->reg_name_counter++)).utf8().get_data());
+					append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, slotp), MIR_new_reg_op(ctx, sr), MIR_new_int_op(ctx, int64_t(kv.key) * vs)));
+					String key("gdjit_variant_ensure_struct");
+					MIR_item_t *found = build->direct_imports.getptr(key);
+					MIR_item_t imp = found ? *found : MIR_new_import(ctx, "gdjit_variant_ensure_struct");
+					if (!found) {
+						build->direct_imports.insert(key, imp);
+					}
+					MIR_reg_t dummy = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("tsd_") + itos(build->reg_name_counter++)).utf8().get_data());
+					append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->ensure_struct_proto_item), MIR_new_ref_op(ctx, imp), MIR_new_reg_op(ctx, dummy), MIR_new_reg_op(ctx, slotp), MIR_new_int_op(ctx, int64_t(slot_type_to_variant(st)))));
+					base_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("tptr_") + itos(build->reg_name_counter++)).utf8().get_data());
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, base_reg), stack_mem_op(MIR_T_I64, base_off, sr, kv.key)));
+					base_off = 0;
+				}
+				for (int ci = 0; ci < ncomp && ci < kv.value.size(); ci++) {
+					const int64_t comp_off = base_off + int64_t(ci) * comp_size;
+					const MIR_alias_t ca = base_reg == sr ? stack_slot_alias(kv.key) : 0;
+					MIR_op_t cmem = MIR_new_alias_mem_op(ctx, slot_type_component_int(st) ? MIR_T_I32 : (slot_type_component_f32(st) ? MIR_T_F : MIR_T_D), comp_off, base_reg, 0, MIR_scale_t(1), ca, 0);
+					if (slot_type_component_int(st)) {
+						append_insn(MIR_new_insn(ctx, MIR_MOV, cmem, MIR_new_reg_op(ctx, kv.value[ci])));
+					} else if (slot_type_component_f32(st)) {
+						append_insn(MIR_new_insn(ctx, MIR_FMOV, cmem, MIR_new_reg_op(ctx, kv.value[ci])));
+					} else {
+						append_insn(MIR_new_insn(ctx, MIR_DMOV, cmem, MIR_new_reg_op(ctx, kv.value[ci])));
+					}
+				}
+			}
+		};
+		const auto flush_temp_float_regs = [&]() {
+			if (temp_float_regs.is_empty() && temp_int_regs.is_empty() && temp_bool_regs.is_empty() && temp_struct_regs.is_empty()) {
+				return;
+			}
+			store_virtual_temps();
+			temp_float_regs.clear();
+			temp_int_regs.clear();
+			temp_bool_regs.clear();
+			temp_struct_regs.clear();
+		};
+		const auto has_virtual_temps = [&]() {
+			return !temp_float_regs.is_empty() || !temp_int_regs.is_empty() || !temp_bool_regs.is_empty() || !temp_struct_regs.is_empty();
+		};
+		const auto temp_struct_reg_list = [&](int p_slot) -> Vector<MIR_reg_t> * {
+			return temp_struct_regs.getptr(p_slot);
+		};
+		const auto promo_sync_loop = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_store, &promo_struct_store_slot](const PromotedLoopInfo &p_info, bool p_include_iter) {
 			if (!body.promo) {
 				return;
 			}
@@ -4599,9 +5540,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_promo_store(p_info.accumulators[ai].first, it->value, p_info.accumulators[ai].second, sr);
 				}
 			}
-			if (body.unbox_active) {
-				const FastProbe &tprobe = fast_probe();
-				const int64_t tvs = int64_t(sizeof(Variant));
+			if (body.typed_active) {
 				for (const KeyValue<int, int> &kv : body.typed_slots) {
 					const int slot = kv.key;
 					const int ty = kv.value;
@@ -4611,26 +5550,12 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							emit_promo_store(slot, it->value, ty, sr);
 						}
 					} else {
-						auto itlo = body.promo->vec_lo_regs.find(slot);
-						if (itlo) {
-							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(slot) * tvs + int64_t(tprobe.type_off), sr, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(ty == 3 ? int(Variant::VECTOR2) : int(Variant::VECTOR3)))));
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off), sr, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itlo->value)));
-							auto ithi = body.promo->vec_hi_regs.find(slot);
-							if (ithi) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 8, sr, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, ithi->value)));
-							}
-							if (ty == 4) {
-								auto itth = body.promo->vec_third_regs.find(slot);
-								if (itth) {
-									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 16, sr, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itth->value)));
-								}
-							}
-						}
+						promo_struct_store_slot(body.promo, slot, ty, sr);
 					}
 				}
 			}
 		};
-		const auto promo_reload_loop = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_load](const PromotedLoopInfo &p_info) {
+		const auto promo_reload_loop = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_load, &promo_struct_load_slot](const PromotedLoopInfo &p_info) {
 			if (!body.promo) {
 				return;
 			}
@@ -4647,9 +5572,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_promo_load(p_info.accumulators[ai].first, it->value, p_info.accumulators[ai].second, sr);
 				}
 			}
-			if (body.unbox_active) {
-				const FastProbe &tprobe = fast_probe();
-				const int64_t tvs = int64_t(sizeof(Variant));
+			if (body.typed_active) {
 				for (const KeyValue<int, int> &kv : body.typed_slots) {
 					const int slot = kv.key;
 					const int ty = kv.value;
@@ -4659,26 +5582,13 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							emit_promo_load(slot, it->value, ty, sr);
 						}
 					} else {
-						auto itlo = body.promo->vec_lo_regs.find(slot);
-						if (itlo) {
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, itlo->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off), sr, 0, MIR_scale_t(1))));
-						}
-						auto ithi = body.promo->vec_hi_regs.find(slot);
-						if (ithi) {
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ithi->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 8, sr, 0, MIR_scale_t(1))));
-						}
-						if (ty == 4) {
-							auto itth = body.promo->vec_third_regs.find(slot);
-							if (itth) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, itth->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 16, sr, 0, MIR_scale_t(1))));
-							}
-						}
+						promo_struct_load_slot(body.promo, slot, ty, sr);
 					}
 				}
 			}
 		};
-		const auto promo_sync_one_typed = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_store](int p_slot) {
-			if (!body.unbox_active || !body.promo) {
+		const auto promo_sync_one_typed = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_store, &promo_struct_store_slot](int p_slot) {
+			if (!body.typed_active || !body.promo) {
 				return;
 			}
 			auto tit = body.typed_slots.find(p_slot);
@@ -4686,8 +5596,6 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				return;
 			}
 			const int ty = tit->value;
-			const FastProbe &probe = fast_probe();
-			const int64_t vs = int64_t(sizeof(Variant));
 			const MIR_reg_t sr = ensure_stack();
 			if (ty == 1 || ty == 2) {
 				auto it = body.promo->slot_regs.find(p_slot);
@@ -4695,26 +5603,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_promo_store(p_slot, it->value, ty, sr);
 				}
 			} else {
-				auto itlo = body.promo->vec_lo_regs.find(p_slot);
-				if (!itlo) {
-					return;
-				}
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(p_slot) * vs + int64_t(probe.type_off), sr, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(ty == 3 ? int(Variant::VECTOR2) : int(Variant::VECTOR3)))));
-				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off), sr, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itlo->value)));
-				auto ithi = body.promo->vec_hi_regs.find(p_slot);
-				if (ithi) {
-					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off) + 8, sr, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, ithi->value)));
-				}
-				if (ty == 4) {
-					auto itth = body.promo->vec_third_regs.find(p_slot);
-					if (itth) {
-						append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off) + 16, sr, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itth->value)));
-					}
-				}
+				promo_struct_store_slot(body.promo, p_slot, ty, sr);
 			}
 		};
-		const auto promo_reload_one_typed = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_load](int p_slot) {
-			if (!body.unbox_active || !body.promo) {
+		const auto promo_reload_one_typed = [&body, ctx, &append_insn, &ensure_stack, &emit_promo_load, &promo_struct_load_slot](int p_slot) {
+			if (!body.typed_active || !body.promo) {
 				return;
 			}
 			auto tit = body.typed_slots.find(p_slot);
@@ -4722,8 +5615,6 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				return;
 			}
 			const int ty = tit->value;
-			const FastProbe &probe = fast_probe();
-			const int64_t vs = int64_t(sizeof(Variant));
 			const MIR_reg_t sr = ensure_stack();
 			if (ty == 1 || ty == 2) {
 				auto it = body.promo->slot_regs.find(p_slot);
@@ -4731,24 +5622,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_promo_load(p_slot, it->value, ty, sr);
 				}
 			} else {
-				auto itlo = body.promo->vec_lo_regs.find(p_slot);
-				if (itlo) {
-					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, itlo->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off), sr, 0, MIR_scale_t(1))));
-				}
-				auto ithi = body.promo->vec_hi_regs.find(p_slot);
-				if (ithi) {
-					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ithi->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off) + 8, sr, 0, MIR_scale_t(1))));
-				}
-				if (ty == 4) {
-					auto itth = body.promo->vec_third_regs.find(p_slot);
-					if (itth) {
-						append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, itth->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(p_slot) * vs + int64_t(probe.int_data_off) + 16, sr, 0, MIR_scale_t(1))));
-					}
-				}
+				promo_struct_load_slot(body.promo, p_slot, ty, sr);
 			}
 		};
 		const auto promo_sync_typed = [&body, &promo_sync_one_typed]() {
-			if (!body.unbox_active) {
+			if (!body.typed_active) {
 				return;
 			}
 			for (const KeyValue<int, int> &kv : body.typed_slots) {
@@ -4756,7 +5634,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			}
 		};
 		const auto promo_reload_typed = [&body, &promo_reload_one_typed]() {
-			if (!body.unbox_active) {
+			if (!body.typed_active) {
 				return;
 			}
 			for (const KeyValue<int, int> &kv : body.typed_slots) {
@@ -5035,7 +5913,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			append_insn(skip);
 		};
 		const auto promo_sync_typed_call_args = [&body, &promo_sync_one_typed](int p_opcode, int p_cur_ip, int p_incr) {
-			if (!body.unbox_active || !body.promo || !promo_is_call_op(p_opcode)) {
+			if (!body.typed_active || !body.promo || !promo_is_call_op(p_opcode)) {
 				return;
 			}
 			const int *bc = body.code;
@@ -5064,13 +5942,13 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			}
 		};
 		const auto promo_reload_typed_word = [&body, &promo_reload_one_typed](int p_word) {
-			if (!body.unbox_active || addr_type_of(p_word) != GDScriptFunction::ADDR_TYPE_STACK) {
+			if (!body.typed_active || addr_type_of(p_word) != GDScriptFunction::ADDR_TYPE_STACK) {
 				return;
 			}
 			promo_reload_one_typed(p_word & GDScriptFunction::ADDR_MASK);
 		};
 		const auto promo_reload_typed_dst = [&body, &promo_reload_typed_word](int p_opcode, int p_cur_ip) {
-			if (!body.unbox_active || (p_opcode != GDScriptFunction::OPCODE_CALL_RETURN && p_opcode != GDScriptFunction::OPCODE_CALL_ASYNC)) {
+			if (!body.typed_active || (p_opcode != GDScriptFunction::OPCODE_CALL_RETURN && p_opcode != GDScriptFunction::OPCODE_CALL_ASYNC)) {
 				return;
 			}
 			const int *bc = body.code;
@@ -5225,13 +6103,13 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			}
 			for (int ti = 0; p_target->temporary_slots.size() > ti; ti++) {
 				const Variant::Type tt = p_target->temporary_slots[ti].second;
-				if (tt != Variant::INT && tt != Variant::FLOAT && tt != Variant::BOOL && tt != Variant::NIL) {
+				if (!jit_tag_is_trivial(int(tt))) {
 					return false;
 				}
 			}
 			for (int ai = 0; p_argc > ai; ai++) {
 				const GDScriptDataType &at = p_target->argument_types[ai];
-				if (at.has_type() && !(at.kind == GDScriptDataType::BUILTIN && (at.builtin_type == Variant::INT || at.builtin_type == Variant::FLOAT || at.builtin_type == Variant::BOOL) && !at.has_container_element_types())) {
+				if (at.has_type() && !(at.kind == GDScriptDataType::BUILTIN && jit_tag_is_trivial(int(at.builtin_type)) && !at.has_container_element_types())) {
 					return false;
 				}
 			}
@@ -5317,6 +6195,10 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(nprobe.int_data_off), build->ia_reg, 0, MIR_scale_t(1))));
 					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->tag_reg)));
 					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(nprobe.int_data_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ib_reg)));
+					if (at.has_type() && jit_tag_payload_words(int(at.builtin_type)) > 1) {
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ib_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(nprobe.int_data_off) + 8, build->ia_reg, 0, MIR_scale_t(1))));
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(nprobe.int_data_off) + 8, build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ib_reg)));
+					}
 					append_insn(next_label);
 				}
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(nprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::OBJECT))));
@@ -5442,14 +6324,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							bool proven_trivial = false;
 							for (int ti = 0; p_target->temporary_slots.size() > ti; ti++) {
 								const Variant::Type tt = p_target->temporary_slots[ti].second;
-								if (p_target->temporary_slots[ti].first == ds && (tt == Variant::INT || tt == Variant::FLOAT || tt == Variant::BOOL || tt == Variant::NIL)) {
+								if (p_target->temporary_slots[ti].first == ds && jit_tag_is_trivial(int(tt))) {
 									proven_trivial = true;
 									break;
 								}
 							}
 							if (!proven_trivial && ds >= GDScriptFunction::FIXED_ADDRESSES_MAX && GDScriptFunction::FIXED_ADDRESSES_MAX + int(p_target->argument_types.size()) > ds) {
 								const GDScriptDataType &at = p_target->argument_types[ds - GDScriptFunction::FIXED_ADDRESSES_MAX];
-								if (at.kind == GDScriptDataType::BUILTIN && (at.builtin_type == Variant::INT || at.builtin_type == Variant::FLOAT || at.builtin_type == Variant::BOOL) && !at.has_container_element_types()) {
+								if (at.kind == GDScriptDataType::BUILTIN && jit_tag_is_trivial(int(at.builtin_type)) && !at.has_container_element_types()) {
 									proven_trivial = true;
 								}
 							}
@@ -5567,9 +6449,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							append_insn(sskip);
 						}
 					}
-					if (child.unbox_active && child.promo) {
-						const FastProbe &tprobe = fast_probe();
-						const int64_t tvs = int64_t(sizeof(Variant));
+					if (child.typed_active && child.promo) {
 						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, child.promo->stack_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(offsetof(JITCtx, stack)), p_block_reg, 0, MIR_scale_t(1))));
 						for (const KeyValue<int, int> &kv : child.typed_slots) {
 							const int slot = kv.key;
@@ -5580,21 +6460,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									emit_promo_store(slot, it->value, ty, child.promo->stack_reg);
 								}
 							} else {
-								auto itlo = child.promo->vec_lo_regs.find(slot);
-								if (itlo) {
-									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(slot) * tvs + int64_t(tprobe.type_off), child.promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(ty == 3 ? int(Variant::VECTOR2) : int(Variant::VECTOR3)))));
-									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off), child.promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itlo->value)));
-									auto ithi = child.promo->vec_hi_regs.find(slot);
-									if (ithi) {
-										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 8, child.promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, ithi->value)));
-									}
-									if (ty == 4) {
-										auto itth = child.promo->vec_third_regs.find(slot);
-										if (itth) {
-											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 16, child.promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itth->value)));
-										}
-									}
-								}
+								promo_struct_store_slot(child.promo, slot, ty, child.promo->stack_reg);
 							}
 						}
 					}
@@ -5730,7 +6596,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			bool ok = addr_type_of(p_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && rslot >= 0 && body.fn->_stack_size > rslot;
 			if (ok) {
 				int tmp = 0;
-				if (promo_reg_for(rslot, tmp) || (body.unbox_active && body.typed_slots.has(rslot))) {
+				if (promo_reg_for(rslot, tmp) || (body.typed_active && body.typed_slots.has(rslot))) {
 					ok = false;
 				}
 			}
@@ -5751,7 +6617,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				const int w = p_arg_words[ai];
 				const int sl = w & GDScriptFunction::ADDR_MASK;
 				if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_STACK) {
-					if (sl < 0 || body.fn->_stack_size <= sl || (body.unbox_active && body.typed_slots.has(sl))) {
+					if (sl < 0 || body.fn->_stack_size <= sl || (body.typed_active && body.typed_slots.has(sl))) {
 						ok = false;
 					}
 				} else if (addr_type_of(w) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -5906,17 +6772,83 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			if (addr_type_of(p_ret_word) != GDScriptFunction::ADDR_TYPE_STACK || rslot < 0 || rslot >= body.fn->_stack_size) {
 				return false;
 			}
-			int tmp_slot = 0;
-			if (promo_reg_for(rslot, tmp_slot) || (body.unbox_active && body.typed_slots.has(rslot))) {
-				return false;
+			const bool ret_is_vec = vop == VM_NORMALIZED || vop == VM_LERP || vop == VM_CROSS;
+			const int spec_st = slot_type_from_variant(p_spec->type);
+			int rkind = 0; // 0 stack memory, 1 promoted float, 2 promoted struct, 3 temp float, 4 temp struct
+			if (ret_is_vec) {
+				if (temp_slot_type(rslot) == spec_st) {
+					rkind = 4;
+				} else if (auto dtit = body.typed_slots.find(rslot); dtit && dtit->value == spec_st) {
+					rkind = 2;
+				} else {
+					int tmp_slot = 0;
+					if (promo_reg_for(rslot, tmp_slot) || (body.typed_active && body.typed_slots.has(rslot))) {
+						return false;
+					}
+				}
+			} else {
+				if (is_temp_scalar_slot(rslot, 2)) {
+					rkind = 3;
+				} else {
+					int tmp_slot = 0;
+					const MIR_reg_t pr = promo_reg_for(rslot, tmp_slot);
+					if (pr && tmp_slot == 2) {
+						rkind = 1;
+					} else if (pr || (body.typed_active && body.typed_slots.has(rslot))) {
+						return false;
+					}
+				}
 			}
 			const int base_word = body.code[p_cur_ip + 2 + p_argc];
-			for (int wi = 0; wi <= p_argc; wi++) {
-				const int w = wi == p_argc ? base_word : p_arg_words[wi];
+			const auto check_vec_operand = [&](int w, bool &r_virtual, int &r_slot) -> bool {
+				r_virtual = false;
+				r_slot = -1;
 				const int at = addr_type_of(w);
 				const int sl = w & GDScriptFunction::ADDR_MASK;
 				if (at == GDScriptFunction::ADDR_TYPE_STACK) {
-					if (sl < 0 || sl >= body.fn->_stack_size || promo_reg_for(sl, tmp_slot) || (body.unbox_active && body.typed_slots.has(sl))) {
+					if (sl < 0 || sl >= body.fn->_stack_size) {
+						return false;
+					}
+					if (temp_struct_regs.has(sl) && temp_slot_type(sl) == spec_st) {
+						r_virtual = true;
+						r_slot = sl;
+						return true;
+					}
+					if (auto tit = body.typed_slots.find(sl); tit && tit->value == spec_st) {
+						r_virtual = true;
+						r_slot = sl;
+						return true;
+					}
+					int tmp_slot = 0;
+					if (promo_reg_for(sl, tmp_slot) || (body.typed_active && body.typed_slots.has(sl))) {
+						return false;
+					}
+					return true;
+				}
+				if (at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+					return body.fn->_constants_ptr && sl >= 0 && sl < body.fn->_constant_count;
+				}
+				return false;
+			};
+			bool base_virtual = false;
+			int base_virtual_slot = -1;
+			if (!check_vec_operand(base_word, base_virtual, base_virtual_slot)) {
+				return false;
+			}
+			bool arg0_virtual = false;
+			int arg0_virtual_slot = -1;
+			if (need_argc >= 1 && !check_vec_operand(p_arg_words[0], arg0_virtual, arg0_virtual_slot)) {
+				return false;
+			}
+			if (need_argc >= 2) {
+				const int w = p_arg_words[1];
+				const int at = addr_type_of(w);
+				const int sl = w & GDScriptFunction::ADDR_MASK;
+				if (at == GDScriptFunction::ADDR_TYPE_STACK) {
+					if (sl < 0 || sl >= body.fn->_stack_size) {
+						return false;
+					}
+					if (auto tit = body.typed_slots.find(sl); tit && tit->value != 1 && tit->value != 2) {
 						return false;
 					}
 				} else if (at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -5943,13 +6875,47 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 				}
 			}
+			Vector<MIR_reg_t> temp_dest_vec_regs;
+			MIR_reg_t temp_dest_float_reg = 0;
+			if (rkind == 3) {
+				temp_dest_float_reg = new_temp_float_reg();
+				temp_float_regs[rslot] = temp_dest_float_reg;
+			} else if (rkind == 4) {
+				const int dcount = is_v2 ? 2 : 3;
+				temp_dest_vec_regs.resize(dcount);
+				for (int ci = 0; ci < dcount; ci++) {
+					temp_dest_vec_regs.write[ci] = new_temp_reg(MIR_T_F, "tempres");
+				}
+				temp_struct_regs.insert(rslot, temp_dest_vec_regs);
+			}
 			const auto store_vec_result = [&](const MIR_reg_t *p_regs, int p_count) {
+				if (rkind == 2 || rkind == 4) {
+					for (int ci = 0; ci < p_count; ci++) {
+						const MIR_reg_t dreg = rkind == 2 ? promo_vec_reg(rslot, ci) : temp_dest_vec_regs[ci];
+						append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, p_regs[ci])));
+						if (rkind == 2) {
+							promo_mark_dirty(body.promo, rslot, ci);
+						}
+					}
+					return;
+				}
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(p_spec->type))));
 				for (int ci = 0; ci < p_count; ci++) {
 					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + ci * 4, build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, p_regs[ci])));
 				}
 			};
 			const auto store_float_result = [&](MIR_reg_t p_freg) {
+				if (rkind == 1) {
+					int dty = 0;
+					const MIR_reg_t dreg = promo_reg_for(rslot, dty);
+					append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, p_freg)));
+					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, build->da_reg)));
+					return;
+				}
+				if (rkind == 3) {
+					append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, temp_dest_float_reg), MIR_new_reg_op(ctx, p_freg)));
+					return;
+				}
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
 				append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, p_freg)));
 				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(probe.float_data_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->da_reg)));
@@ -5957,37 +6923,88 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			const auto emit_sqrtf = [&](MIR_reg_t p_dst, MIR_reg_t p_src) {
 				append_insn(MIR_new_call_insn(ctx, size_t(4), MIR_new_ref_op(ctx, build->vec_sqrtf_proto_item), MIR_new_ref_op(ctx, build->vec_sqrtf_import_item), MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_src)));
 			};
-			emit_ptr_compute(p_ret_word, build->ia_reg, v_fb);
-			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1))));
-			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, 1)));
-			append_insn(MIR_new_insn(ctx, MIR_LSH, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->tag_reg)));
-			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t1_reg), MIR_new_int_op(ctx, int64_t(jit_trivial_tag_mask()))));
-			append_insn(MIR_new_insn(ctx, MIR_AND, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t1_reg)));
-			append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, 0)));
-			emit_ptr_compute(base_word, build->ib_reg, v_fb);
-			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
-			append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(p_spec->type))));
-			append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off), build->ib_reg, 0, MIR_scale_t(1))));
-			append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fb_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 4, build->ib_reg, 0, MIR_scale_t(1))));
-			if (!is_v2) {
-				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fc_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 8, build->ib_reg, 0, MIR_scale_t(1))));
+			if (rkind == 0) {
+				emit_ptr_compute(p_ret_word, build->ia_reg, v_fb);
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, 1)));
+				append_insn(MIR_new_insn(ctx, MIR_LSH, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->tag_reg)));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t1_reg), MIR_new_int_op(ctx, int64_t(jit_trivial_tag_mask()))));
+				append_insn(MIR_new_insn(ctx, MIR_AND, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t1_reg)));
+				append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, 0)));
 			}
-			if (need_argc >= 1) {
-				emit_ptr_compute(p_arg_words[0], build->ib_reg, v_fb);
+			const auto load_virtual_vec_components = [&](int p_slot, MIR_reg_t p_r0, MIR_reg_t p_r1, MIR_reg_t p_r2) {
+				MIR_reg_t srcs[3] = { p_r0, p_r1, p_r2 };
+				const int count = is_v2 ? 2 : 3;
+				for (int ci = 0; ci < count; ci++) {
+					MIR_reg_t cr = 0;
+					if (auto *tv = temp_struct_regs.getptr(p_slot)) {
+						cr = (*tv)[ci];
+					} else {
+						cr = promo_vec_reg(p_slot, ci);
+					}
+					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, srcs[ci]), MIR_new_reg_op(ctx, cr)));
+				}
+			};
+			if (base_virtual) {
+				load_virtual_vec_components(base_virtual_slot, build->fa_reg, build->fb_reg, build->fc_reg);
+			} else {
+				emit_ptr_compute(base_word, build->ib_reg, v_fb);
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
 				append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(p_spec->type))));
-				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fd_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off), build->ib_reg, 0, MIR_scale_t(1))));
-				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fe_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 4, build->ib_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off), build->ib_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fb_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 4, build->ib_reg, 0, MIR_scale_t(1))));
 				if (!is_v2) {
-					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->ff_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 8, build->ib_reg, 0, MIR_scale_t(1))));
+					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fc_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 8, build->ib_reg, 0, MIR_scale_t(1))));
+				}
+			}
+			if (need_argc >= 1) {
+				if (arg0_virtual) {
+					load_virtual_vec_components(arg0_virtual_slot, build->fd_reg, build->fe_reg, build->ff_reg);
+				} else {
+					emit_ptr_compute(p_arg_words[0], build->ib_reg, v_fb);
+					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
+					append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(p_spec->type))));
+					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fd_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off), build->ib_reg, 0, MIR_scale_t(1))));
+					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fe_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 4, build->ib_reg, 0, MIR_scale_t(1))));
+					if (!is_v2) {
+						append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->ff_reg), MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 8, build->ib_reg, 0, MIR_scale_t(1))));
+					}
 				}
 			}
 			if (need_argc >= 2) {
-				emit_ptr_compute(p_arg_words[1], build->ib_reg, v_fb);
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
-				append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
-				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->db_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(probe.float_data_off), build->ib_reg, 0, MIR_scale_t(1))));
-				append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->db_reg)));
+				const int w1 = p_arg_words[1];
+				const int at1 = addr_type_of(w1);
+				const int sl1 = w1 & GDScriptFunction::ADDR_MASK;
+				if (at1 == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+					const Variant &cv = body.fn->_constants_ptr[sl1];
+					if (cv.get_type() == Variant::INT) {
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(cv))));
+						append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->db_reg), MIR_new_reg_op(ctx, build->ia_reg)));
+					} else {
+						append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->db_reg), MIR_new_double_op(ctx, double(cv))));
+					}
+					append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->db_reg)));
+				} else if (auto fit = temp_float_regs.find(sl1)) {
+					append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, fit->value)));
+				} else if (auto iit = temp_int_regs.find(sl1)) {
+					append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->db_reg), MIR_new_reg_op(ctx, iit->value)));
+					append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->db_reg)));
+				} else {
+					int st1 = 0;
+					const MIR_reg_t sreg1 = promo_reg_for(sl1, st1);
+					if (sreg1 && st1 == 2) {
+						append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, sreg1)));
+					} else if (sreg1 && st1 == 1) {
+						append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->db_reg), MIR_new_reg_op(ctx, sreg1)));
+						append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->db_reg)));
+					} else {
+						emit_ptr_compute(w1, build->ib_reg, v_fb);
+						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ib_reg, 0, MIR_scale_t(1))));
+						append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, v_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+						append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->db_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(probe.float_data_off), build->ib_reg, 0, MIR_scale_t(1))));
+						append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->db_reg)));
+					}
+				}
 			}
 			const MIR_reg_t vec_regs_v2[2] = { build->fd_reg, build->fe_reg };
 			const MIR_reg_t vec_regs_v3[3] = { build->fd_reg, build->fe_reg, build->ff_reg };
@@ -6080,25 +7097,23 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				}
 				store_vec_result(is_v2 ? vec_regs_v2 : vec_regs_v3, is_v2 ? 2 : 3);
 			} else if (vop == VM_CROSS) {
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::VECTOR3))));
+				const MIR_reg_t cross_out[3] = { new_temp_reg(MIR_T_F, "crossx"), new_temp_reg(MIR_T_F, "crossy"), new_temp_reg(MIR_T_F, "crossz") };
 				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fb_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMUL, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->ff_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fc_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMUL, MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fe_reg)));
-				append_insn(MIR_new_insn(ctx, MIR_FSUB, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fh_reg)));
-				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->fg_reg)));
+				append_insn(MIR_new_insn(ctx, MIR_FSUB, MIR_new_reg_op(ctx, cross_out[0]), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fh_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fc_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMUL, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fd_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fa_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMUL, MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->ff_reg)));
-				append_insn(MIR_new_insn(ctx, MIR_FSUB, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fh_reg)));
-				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 4, build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->fg_reg)));
+				append_insn(MIR_new_insn(ctx, MIR_FSUB, MIR_new_reg_op(ctx, cross_out[1]), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fh_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fa_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMUL, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fe_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fb_reg)));
 				append_insn(MIR_new_insn(ctx, MIR_FMUL, MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fh_reg), MIR_new_reg_op(ctx, build->fd_reg)));
-				append_insn(MIR_new_insn(ctx, MIR_FSUB, MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fh_reg)));
-				append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, int64_t(probe.int_data_off) + 8, build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->fg_reg)));
+				append_insn(MIR_new_insn(ctx, MIR_FSUB, MIR_new_reg_op(ctx, cross_out[2]), MIR_new_reg_op(ctx, build->fg_reg), MIR_new_reg_op(ctx, build->fh_reg)));
+				store_vec_result(cross_out, 3);
 			}
 			emit_jmp(v_after);
 			append_insn(v_fb);
@@ -6114,9 +7129,62 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				promo_reload_loop(*body.promo->active_loop);
 			}
 			promo_reload_typed();
+			if (rkind == 3) {
+				append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, temp_dest_float_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(rslot) * vs + int64_t(probe.float_data_off), ensure_stack(), 0, MIR_scale_t(1))));
+			} else if (rkind == 4) {
+				const int dcount = is_v2 ? 2 : 3;
+				for (int ci = 0; ci < dcount; ci++) {
+					append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, temp_dest_vec_regs[ci]), MIR_new_mem_op(ctx, MIR_T_F, int64_t(rslot) * vs + int64_t(probe.int_data_off) + ci * 4, ensure_stack(), 0, MIR_scale_t(1))));
+				}
+			}
 			append_insn(v_after);
 			return true;
 		};
+		if (body.typed_active && body.promo) {
+			for (const KeyValue<int, int> &kv : body.typed_slots) {
+				if (slot_type_is_struct(kv.value)) {
+					if (slot_type_is_pointer_struct(kv.value)) {
+						const FastProbe &eprobe = fast_probe();
+						const int64_t evs = int64_t(sizeof(Variant));
+						const MIR_reg_t estack = ensure_stack();
+						const MIR_reg_t eslot = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("eslot_") + itos(build->reg_name_counter++)).utf8().get_data());
+						append_insn(MIR_new_insn(ctx, MIR_ADD, MIR_new_reg_op(ctx, eslot), MIR_new_reg_op(ctx, estack), MIR_new_int_op(ctx, int64_t(kv.key) * evs)));
+						String ekey("gdjit_variant_ensure_struct");
+						MIR_item_t *efound = build->direct_imports.getptr(ekey);
+						MIR_item_t eimp = efound ? *efound : MIR_new_import(ctx, "gdjit_variant_ensure_struct");
+						if (!efound) {
+							build->direct_imports.insert(ekey, eimp);
+						}
+						const MIR_reg_t edummy = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("edummy_") + itos(build->reg_name_counter++)).utf8().get_data());
+						append_insn(MIR_new_call_insn(ctx, size_t(5), MIR_new_ref_op(ctx, build->ensure_struct_proto_item), MIR_new_ref_op(ctx, eimp), MIR_new_reg_op(ctx, edummy), MIR_new_reg_op(ctx, eslot), MIR_new_int_op(ctx, int64_t(slot_type_to_variant(kv.value)))));
+						if (eprobe.ok) {
+							// ensure_struct writes the stack slot; keep stack pointer current.
+						}
+					}
+					const int ncomp = slot_type_component_count(kv.value);
+					const uint16_t cmask = body.struct_comp_masks.has(kv.key) ? body.struct_comp_masks[kv.key] : uint16_t(0xffff);
+					for (int ci = 0; ci < ncomp; ci++) {
+						if (cmask & uint16_t(1u << ci)) {
+							promo_vec_reg(kv.key, ci);
+						}
+					}
+				}
+			}
+		}
+		HashMap<int, int> branch_target_counts;
+		for (int bi = 0; bi < pre->insn_count; bi++) {
+			const LiftInsn &binsn = pre->insns[bi];
+			const int toff = jump_target_offset(binsn.opcode);
+			if (toff >= 0 && binsn.ip + toff < body.fn->_code_size) {
+				const int target = body.code[binsn.ip + toff];
+				int *tc = branch_target_counts.getptr(target);
+				if (tc) {
+					(*tc)++;
+				} else {
+					branch_target_counts.insert(target, 1);
+				}
+			}
+		}
 		for (int i = 0; pre->insn_count > i; i++) {
 			pending_after_label = nullptr;
 			const int cur_ip = pre->insns[i].ip;
@@ -6126,13 +7194,29 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			if (fused_skip_ips.has(cur_ip)) {
 				continue;
 			}
+			const bool virtual_candidate = opcode == GDScriptFunction::OPCODE_GET_NAMED || opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_NAMED || opcode == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_OPERATOR_VALIDATED || opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED || opcode == GDScriptFunction::OPCODE_LINE;
+			if (!virtual_candidate && has_virtual_temps()) {
+				flush_temp_float_regs();
+			}
 			{
 				auto oit = body.osr_resume_labels.find(cur_ip);
 				if (oit) {
+					flush_temp_float_regs();
 					append_insn(oit->value);
 				}
 			}
 			if (pre->leader_count > next_leader && pre->leaders[next_leader] == cur_ip) {
+				bool carry_label = false;
+				if (i > 0) {
+					const LiftInsn &pinsn = pre->insns[i - 1];
+					const bool prev_falls = pinsn.opcode != GDScriptFunction::OPCODE_JUMP && pinsn.opcode != GDScriptFunction::OPCODE_JUMP_TO_DEF_ARGUMENT && pinsn.opcode != GDScriptFunction::OPCODE_END && !is_return_op(pinsn.opcode);
+					if (prev_falls && pinsn.ip + pinsn.incr == cur_ip && !branch_target_counts.has(cur_ip)) {
+						carry_label = true;
+					}
+				}
+				if (!carry_label && has_virtual_temps()) {
+					flush_temp_float_regs();
+				}
 				append_insn(body.labels[next_leader]);
 				next_leader++;
 				body.stack_ready = false;
@@ -6201,6 +7285,418 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				promo_sync_typed();
 				emit_jmp(body.err3_label);
 				continue;
+			}
+			if (opcode == GDScriptFunction::OPCODE_OPERATOR_VALIDATED && has_virtual_temps()) {
+				const int a_word = bcode[cur_ip + 1];
+				const int b_word = bcode[cur_ip + 2];
+				const int dst_word = bcode[cur_ip + 3];
+				const int op_idx = bcode[cur_ip + 4];
+				const Variant::ValidatedOperatorEvaluator evaluator = (body.fn->_operator_funcs_ptr && op_idx >= 0 && body.fn->_operator_funcs_count > op_idx) ? body.fn->_operator_funcs_ptr[op_idx] : nullptr;
+				int vop = -1;
+				Variant::Type vret = Variant::NIL;
+				bool v_is_arith = false;
+				bool v_is_compare = false;
+				if (evaluator) {
+					if (recover_fastpath_operator(evaluator, vop, vret) && (vret == Variant::INT || vret == Variant::FLOAT)) {
+						v_is_arith = true;
+						if (vret == Variant::FLOAT && (vop == Variant::OP_ADD || vop == Variant::OP_SUBTRACT || vop == Variant::OP_MULTIPLY || vop == Variant::OP_DIVIDE)) {
+							v_is_arith = true;
+						} else if (vret == Variant::INT && (vop == Variant::OP_ADD || vop == Variant::OP_SUBTRACT || vop == Variant::OP_MULTIPLY)) {
+							v_is_arith = true;
+						} else {
+							v_is_arith = false;
+						}
+					} else if (recover_compare_operator(evaluator, vop, vret) && vret == Variant::BOOL) {
+						v_is_compare = true;
+					}
+				}
+				struct VirtualOperand {
+					int kind = 0; // 0 invalid, 1 float reg, 2 int reg, 3 bool reg, 4 float const, 5 int const, 6 bool const
+					MIR_reg_t reg = 0;
+					double d = 0.0;
+					int64_t i = 0;
+				};
+				const auto classify_operand = [&](int p_word) -> VirtualOperand {
+					VirtualOperand o;
+					const int at = addr_type_of(p_word);
+					const int sl = p_word & GDScriptFunction::ADDR_MASK;
+					if (at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+						if (!body.fn->_constants_ptr || sl < 0 || sl >= body.fn->_constant_count) {
+							return o;
+						}
+						const Variant &cv = body.fn->_constants_ptr[sl];
+						if (cv.get_type() == Variant::FLOAT) {
+							o.kind = 4;
+							o.d = double(cv);
+						} else if (cv.get_type() == Variant::INT) {
+							o.kind = 5;
+							o.i = int64_t(cv);
+						} else if (cv.get_type() == Variant::BOOL) {
+							o.kind = 6;
+							o.i = bool(cv) ? 1 : 0;
+						}
+						return o;
+					}
+					if (at != GDScriptFunction::ADDR_TYPE_STACK || sl < 0 || sl >= body.fn->_stack_size) {
+						return o;
+					}
+					if (auto vit = temp_float_regs.find(sl)) {
+						o.kind = 1;
+						o.reg = vit->value;
+						return o;
+					}
+					if (auto vit = temp_int_regs.find(sl)) {
+						o.kind = 2;
+						o.reg = vit->value;
+						return o;
+					}
+					if (auto vit = temp_bool_regs.find(sl)) {
+						o.kind = 3;
+						o.reg = vit->value;
+						return o;
+					}
+					int pty = 0;
+					const MIR_reg_t preg = promo_reg_for(sl, pty);
+					if (preg && pty == 2) {
+						o.kind = 1;
+						o.reg = preg;
+					} else if (preg && pty == 1) {
+						o.kind = 2;
+						o.reg = preg;
+					}
+					return o;
+				};
+				bool v_ok = evaluator && (v_is_arith || v_is_compare);
+				VirtualOperand va;
+				VirtualOperand vb;
+				if (v_ok) {
+					va = classify_operand(a_word);
+					vb = classify_operand(b_word);
+					v_ok = va.kind != 0 && vb.kind != 0;
+				}
+				int dst_slot = -1;
+				bool vdst_is_temp = false;
+				bool vdst_is_bool = false;
+				MIR_reg_t vdst_reg = 0;
+				if (v_ok) {
+					if (addr_type_of(dst_word) != GDScriptFunction::ADDR_TYPE_STACK) {
+						v_ok = false;
+					} else {
+						dst_slot = dst_word & GDScriptFunction::ADDR_MASK;
+						if (dst_slot < 0 || dst_slot >= body.fn->_stack_size) {
+							v_ok = false;
+						} else if (v_is_arith && vret == Variant::FLOAT) {
+							if (is_temp_scalar_slot(dst_slot, 2)) {
+								vdst_reg = new_temp_float_reg();
+								vdst_is_temp = true;
+							} else {
+								int dty = 0;
+								vdst_reg = promo_reg_for(dst_slot, dty);
+								if (!vdst_reg || dty != 2) {
+									v_ok = false;
+								}
+							}
+						} else if (v_is_arith && vret == Variant::INT) {
+							if (is_temp_scalar_slot(dst_slot, 1)) {
+								vdst_reg = new_temp_int_reg();
+								vdst_is_temp = true;
+							} else {
+								int dty = 0;
+								vdst_reg = promo_reg_for(dst_slot, dty);
+								if (!vdst_reg || dty != 1) {
+									v_ok = false;
+								}
+							}
+						} else if (v_is_compare && vret == Variant::BOOL) {
+							if (is_temp_scalar_slot(dst_slot, TEMP_BOOL_TYPE)) {
+								vdst_reg = new_temp_bool_reg();
+								vdst_is_temp = true;
+								vdst_is_bool = true;
+							} else {
+								v_ok = false;
+							}
+						} else {
+							v_ok = false;
+						}
+					}
+				}
+				if (v_ok) {
+					const auto is_int_operand = [](const VirtualOperand &o) {
+						return o.kind == 2 || o.kind == 3 || o.kind == 5 || o.kind == 6;
+					};
+					const auto is_float_operand = [](const VirtualOperand &o) {
+						return o.kind == 1 || o.kind == 4;
+					};
+					const auto load_double = [&](const VirtualOperand &p_op, MIR_reg_t p_dst) {
+						if (p_op.kind == 1) {
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+						} else if (p_op.kind == 2 || p_op.kind == 3) {
+							append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+						} else if (p_op.kind == 4) {
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_double_op(ctx, p_op.d)));
+						} else {
+							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_double_op(ctx, double(p_op.i))));
+						}
+					};
+					const auto load_int = [&](const VirtualOperand &p_op, MIR_reg_t p_dst) {
+						if (p_op.kind == 2 || p_op.kind == 3) {
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+						} else {
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_int_op(ctx, p_op.i)));
+						}
+					};
+					if (v_is_arith && vret == Variant::INT) {
+						if (!is_int_operand(va) || !is_int_operand(vb)) {
+							v_ok = false;
+						}
+					} else if (v_is_arith && vret == Variant::FLOAT) {
+						if (va.kind == 3 || va.kind == 6 || vb.kind == 3 || vb.kind == 6) {
+							// BOOL can convert to float in Variant arithmetic, but keep
+							// the fastpath for numeric operands only.
+							v_ok = false;
+						}
+					} else if (v_is_compare) {
+						if ((va.kind == 3 || va.kind == 6) && !(vb.kind == 3 || vb.kind == 6 || is_int_operand(vb) || is_float_operand(vb))) {
+							v_ok = false;
+						}
+					}
+					if (v_ok) {
+						if (v_is_arith && vret == Variant::FLOAT) {
+							load_double(va, build->da_reg);
+							load_double(vb, build->db_reg);
+							const MIR_insn_code_t vop_code = vop == Variant::OP_ADD ? MIR_DADD : vop == Variant::OP_SUBTRACT ? MIR_DSUB : vop == Variant::OP_MULTIPLY ? MIR_DMUL : MIR_DDIV;
+							append_insn(MIR_new_insn(ctx, vop_code, MIR_new_reg_op(ctx, vdst_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg)));
+							if (vdst_is_temp) {
+								temp_float_regs[dst_slot] = vdst_reg;
+							}
+						} else if (v_is_arith && vret == Variant::INT) {
+							load_int(va, build->ia_reg);
+							load_int(vb, build->ib_reg);
+							const MIR_insn_code_t vop_code = vop == Variant::OP_ADD ? MIR_ADD : vop == Variant::OP_SUBTRACT ? MIR_SUB : MIR_MUL;
+							append_insn(MIR_new_insn(ctx, vop_code, MIR_new_reg_op(ctx, vdst_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg)));
+							if (vdst_is_temp) {
+								temp_int_regs[dst_slot] = vdst_reg;
+							}
+						} else {
+							const bool use_float = is_float_operand(va) || is_float_operand(vb);
+							if (use_float) {
+								load_double(va, build->da_reg);
+								load_double(vb, build->db_reg);
+								const MIR_insn_code_t cmpop = vop == Variant::OP_LESS ? MIR_DLT : vop == Variant::OP_LESS_EQUAL ? MIR_DLE : vop == Variant::OP_GREATER ? MIR_DGT : vop == Variant::OP_GREATER_EQUAL ? MIR_DGE : vop == Variant::OP_EQUAL ? MIR_DEQ : MIR_DNE;
+								append_insn(MIR_new_insn(ctx, cmpop, MIR_new_reg_op(ctx, vdst_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg)));
+							} else {
+								load_int(va, build->ia_reg);
+								load_int(vb, build->ib_reg);
+								const MIR_insn_code_t cmpop = vop == Variant::OP_LESS ? MIR_LT : vop == Variant::OP_LESS_EQUAL ? MIR_LE : vop == Variant::OP_GREATER ? MIR_GT : vop == Variant::OP_GREATER_EQUAL ? MIR_GE : vop == Variant::OP_EQUAL ? MIR_EQ : MIR_NE;
+								append_insn(MIR_new_insn(ctx, cmpop, MIR_new_reg_op(ctx, vdst_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg)));
+							}
+							if (vdst_is_temp) {
+								if (vdst_is_bool) {
+									temp_bool_regs[dst_slot] = vdst_reg;
+								} else {
+									temp_int_regs[dst_slot] = vdst_reg;
+								}
+							}
+						}
+						continue;
+					}
+				}
+				if (evaluator && addr_type_of(dst_word) == GDScriptFunction::ADDR_TYPE_STACK) {
+					struct StructOperand {
+						int kind = 0; // 0 invalid, 1 struct, 2 float reg, 3 int reg, 4 float const, 5 int const
+						int type = 0; // slot type code for struct
+						int slot = -1;
+						MIR_reg_t reg = 0;
+						double d = 0.0;
+						int64_t i = 0;
+					};
+					const auto classify_struct_operand = [&](int p_word) -> StructOperand {
+						StructOperand o;
+						const int at = addr_type_of(p_word);
+						const int sl = p_word & GDScriptFunction::ADDR_MASK;
+						if (at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+							if (!body.fn->_constants_ptr || sl < 0 || sl >= body.fn->_constant_count) {
+								return o;
+							}
+							const Variant &cv = body.fn->_constants_ptr[sl];
+							if (cv.get_type() == Variant::FLOAT) {
+								o.kind = 4;
+								o.d = double(cv);
+							} else if (cv.get_type() == Variant::INT) {
+								o.kind = 5;
+								o.i = int64_t(cv);
+							}
+							return o;
+						}
+						if (at != GDScriptFunction::ADDR_TYPE_STACK || sl < 0 || sl >= body.fn->_stack_size) {
+							return o;
+						}
+						o.slot = sl;
+						if (temp_struct_regs.has(sl)) {
+							const int st = temp_slot_type(sl);
+							if (slot_type_is_struct(st)) {
+								o.kind = 1;
+								o.type = st;
+							}
+							return o;
+						}
+						if (auto tit = body.typed_slots.find(sl)) {
+							if (slot_type_is_struct(tit->value)) {
+								o.kind = 1;
+								o.type = tit->value;
+								return o;
+							}
+						}
+						if (auto vit = temp_float_regs.find(sl)) {
+							o.kind = 2;
+							o.reg = vit->value;
+							return o;
+						}
+						if (auto vit = temp_int_regs.find(sl)) {
+							o.kind = 3;
+							o.reg = vit->value;
+							return o;
+						}
+						int pty = 0;
+						const MIR_reg_t preg = promo_reg_for(sl, pty);
+						if (preg && pty == 2) {
+							o.kind = 2;
+							o.reg = preg;
+						} else if (preg && pty == 1) {
+							o.kind = 3;
+							o.reg = preg;
+						}
+						return o;
+					};
+					const int s_dst_slot = dst_word & GDScriptFunction::ADDR_MASK;
+					StructOperand sa = classify_struct_operand(a_word);
+					StructOperand sb = classify_struct_operand(b_word);
+					int s_dst_ty = 0;
+					if (s_dst_slot >= 0 && s_dst_slot < body.fn->_stack_size) {
+						const int ts = temp_slot_type(s_dst_slot);
+						if (slot_type_is_struct(ts)) {
+							s_dst_ty = ts;
+						} else if (auto dtit = body.typed_slots.find(s_dst_slot)) {
+							if (slot_type_is_struct(dtit->value)) {
+								s_dst_ty = dtit->value;
+							}
+						}
+					}
+					bool s_ok = slot_type_is_struct(s_dst_ty) && s_dst_ty >= 3 && s_dst_ty <= 9 && sa.kind != 0 && sb.kind != 0 && (sa.kind == 1 || sb.kind == 1) && (sa.kind != 1 || sa.type == s_dst_ty) && (sb.kind != 1 || sb.type == s_dst_ty);
+					int s_op = -1;
+					Variant::Type s_ret = Variant::NIL;
+					if (s_ok) {
+						const Variant::Type at = sa.kind == 1 ? slot_type_to_variant(sa.type) : (sa.kind == 2 || sa.kind == 4 ? Variant::FLOAT : Variant::INT);
+						const Variant::Type bt = sb.kind == 1 ? slot_type_to_variant(sb.type) : (sb.kind == 2 || sb.kind == 4 ? Variant::FLOAT : Variant::INT);
+						if (match_validated_evaluator(evaluator, at, bt, s_op)) {
+							s_ret = Variant::get_operator_return_type(Variant::Operator(s_op), at, bt);
+							if (s_ret != slot_type_to_variant(s_dst_ty) || (s_op != Variant::OP_ADD && s_op != Variant::OP_SUBTRACT && s_op != Variant::OP_MULTIPLY && s_op != Variant::OP_DIVIDE)) {
+								s_ok = false;
+							}
+						} else {
+							s_ok = false;
+						}
+					}
+					if (s_ok && slot_type_component_int(s_dst_ty) && s_op == Variant::OP_DIVIDE) {
+						s_ok = false;
+					}
+					if (s_ok) {
+						const int ncomp = slot_type_component_count(s_dst_ty);
+						const bool f32 = slot_type_component_f32(s_dst_ty);
+						const bool c_int = slot_type_component_int(s_dst_ty);
+						const auto load_comp_operand = [&](const StructOperand &p_op, int p_comp, MIR_reg_t p_dst) {
+							if (p_op.kind == 1) {
+								MIR_reg_t srcreg = 0;
+								bool got = false;
+								if (auto *tvv = temp_struct_regs.getptr(p_op.slot)) {
+									if (p_comp < tvv->size()) {
+										srcreg = (*tvv)[p_comp];
+										got = true;
+									}
+								}
+								if (!got) {
+									srcreg = promo_vec_reg(p_op.slot, p_comp);
+								}
+								if (c_int) {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, srcreg)));
+								} else if (f32) {
+									append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, srcreg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, srcreg)));
+								}
+								return;
+							}
+							if (c_int) {
+								if (p_op.kind == 3) {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+								} else if (p_op.kind == 5) {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_int_op(ctx, p_op.i)));
+								} else if (p_op.kind == 2) {
+									append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, p_dst), MIR_new_int_op(ctx, int64_t(p_op.d))));
+								}
+							} else if (f32) {
+								if (p_op.kind == 2) {
+									append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+								} else if (p_op.kind == 3) {
+									append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, p_op.reg)));
+									append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, build->da_reg)));
+								} else if (p_op.kind == 4) {
+									append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_float_op(ctx, float(p_op.d))));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_float_op(ctx, float(p_op.i))));
+								}
+							} else {
+								if (p_op.kind == 2) {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+								} else if (p_op.kind == 3) {
+									append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, p_dst), MIR_new_reg_op(ctx, p_op.reg)));
+								} else if (p_op.kind == 4) {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_double_op(ctx, p_op.d)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_dst), MIR_new_double_op(ctx, double(p_op.i))));
+								}
+							}
+						};
+						const bool dst_is_temp = temp_slot_type(s_dst_slot) == s_dst_ty;
+						Vector<MIR_reg_t> dst_comps;
+						dst_comps.resize(ncomp);
+						for (int ci = 0; ci < ncomp; ci++) {
+							if (dst_is_temp) {
+								dst_comps.write[ci] = new_temp_reg(f32 ? MIR_T_F : (c_int ? MIR_T_I64 : MIR_T_D), "tempsum");
+							} else {
+								dst_comps.write[ci] = promo_vec_reg(s_dst_slot, ci);
+							}
+						}
+						for (int ci = 0; ci < ncomp; ci++) {
+							const MIR_reg_t scr_a = c_int ? new_temp_int_reg() : (f32 ? build->fa_reg : build->da_reg);
+							const MIR_reg_t scr_b = c_int ? new_temp_int_reg() : (f32 ? build->fb_reg : build->db_reg);
+							load_comp_operand(sa, ci, scr_a);
+							load_comp_operand(sb, ci, scr_b);
+							MIR_insn_code_t opcode_c = MIR_INVALID_INSN;
+							if (c_int) {
+								opcode_c = s_op == Variant::OP_ADD ? MIR_ADD : s_op == Variant::OP_SUBTRACT ? MIR_SUB : MIR_MUL;
+							} else if (f32) {
+								opcode_c = s_op == Variant::OP_ADD ? MIR_FADD : s_op == Variant::OP_SUBTRACT ? MIR_FSUB : s_op == Variant::OP_MULTIPLY ? MIR_FMUL : MIR_FDIV;
+							} else {
+								opcode_c = s_op == Variant::OP_ADD ? MIR_DADD : s_op == Variant::OP_SUBTRACT ? MIR_DSUB : s_op == Variant::OP_MULTIPLY ? MIR_DMUL : MIR_DDIV;
+							}
+							append_insn(MIR_new_insn(ctx, opcode_c, MIR_new_reg_op(ctx, dst_comps[ci]), MIR_new_reg_op(ctx, scr_a), MIR_new_reg_op(ctx, scr_b)));
+						}
+						if (dst_is_temp) {
+							temp_struct_regs.insert(s_dst_slot, dst_comps);
+						} else {
+							for (int ci = 0; ci < ncomp; ci++) {
+								promo_mark_dirty(body.promo, s_dst_slot, ci);
+							}
+						}
+						continue;
+					}
+				}
+				if (has_virtual_temps()) {
+					flush_temp_float_regs();
+				}
 			}
 			if (opcode == GDScriptFunction::OPCODE_OPERATOR_VALIDATED) {
 				Variant folded;
@@ -6375,7 +7871,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						bool f_ok = addr_type_of(dst_word) == GDScriptFunction::ADDR_TYPE_STACK && f_ds >= 0 && body.fn->_stack_size > f_ds;
 						if (f_ok) {
 							int ftmp = 0;
-							if (promo_reg_for(f_ds, ftmp) || (body.unbox_active && body.typed_slots.has(f_ds))) {
+							if (promo_reg_for(f_ds, ftmp) || (body.typed_active && body.typed_slots.has(f_ds))) {
 								f_ok = false;
 							}
 						}
@@ -6383,14 +7879,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							if (f_ac) {
 								f_ok = body.fn->_constants_ptr && f_as >= 0 && body.fn->_constant_count > f_as && body.fn->_constants_ptr[f_as].get_type() == Variant::STRING;
 							} else {
-								f_ok = addr_type_of(a_word) == GDScriptFunction::ADDR_TYPE_STACK && f_as >= 0 && body.fn->_stack_size > f_as && !(body.unbox_active && body.typed_slots.has(f_as));
+								f_ok = addr_type_of(a_word) == GDScriptFunction::ADDR_TYPE_STACK && f_as >= 0 && body.fn->_stack_size > f_as && !(body.typed_active && body.typed_slots.has(f_as));
 							}
 						}
 						if (f_ok) {
 							if (f_bc) {
 								f_ok = body.fn->_constants_ptr && f_bs >= 0 && body.fn->_constant_count > f_bs && body.fn->_constants_ptr[f_bs].get_type() == fmt_rhs;
 							} else {
-								f_ok = addr_type_of(b_word) == GDScriptFunction::ADDR_TYPE_STACK && f_bs >= 0 && body.fn->_stack_size > f_bs && !(body.unbox_active && body.typed_slots.has(f_bs));
+								f_ok = addr_type_of(b_word) == GDScriptFunction::ADDR_TYPE_STACK && f_bs >= 0 && body.fn->_stack_size > f_bs && !(body.typed_active && body.typed_slots.has(f_bs));
 							}
 						}
 						if (f_ok) {
@@ -6510,6 +8006,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const Variant::Type a_want = vside == 2 ? Variant::FLOAT : vtype;
 					const Variant::Type b_want = vside == 1 ? Variant::FLOAT : vtype;
 					bool vshape_ok = addr_type_of(v_dst_word) == GDScriptFunction::ADDR_TYPE_STACK && v_dst_slot >= 0 && body.fn->_stack_size > v_dst_slot;
+					if (vshape_ok && body.typed_active && ((!v_a_const && body.typed_slots.has(v_a_slot)) || (!v_b_const && body.typed_slots.has(v_b_slot)) || body.typed_slots.has(v_dst_slot))) {
+						vshape_ok = false;
+					}
 					if (vshape_ok) {
 						if (v_a_const) {
 							vshape_ok = body.fn->_constants_ptr && v_a_slot >= 0 && body.fn->_constant_count > v_a_slot && body.fn->_constants_ptr[v_a_slot].get_type() == a_want;
@@ -6706,9 +8205,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						auto btit = body.typed_slots.find(b_slot);
 						auto dtit = body.typed_slots.find(dst_slot);
 						const int want_typed = spec_type == Variant::VECTOR2 ? 3 : 4;
-						const bool a_typed_vec = body.unbox_active && !spec_string && !a_is_const && atit && atit->value == want_typed;
-						const bool b_typed_vec = body.unbox_active && !spec_string && !b_is_const && btit && btit->value == want_typed;
-						const bool dst_typed_vec = body.unbox_active && !spec_string && dtit && dtit->value == want_typed;
+						const bool a_typed_vec = body.typed_active && !spec_string && !a_is_const && atit && atit->value == want_typed;
+						const bool b_typed_vec = body.typed_active && !spec_string && !b_is_const && btit && btit->value == want_typed;
+						const bool dst_typed_vec = body.typed_active && !spec_string && dtit && dtit->value == want_typed;
 						int tsc_a = 0;
 						int tsc_b = 0;
 						const MIR_reg_t preg_a_s = a_is_const ? MIR_reg_t(0) : promo_reg_for(a_slot, tsc_a);
@@ -6793,6 +8292,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								append_insn(MIR_new_insn(ctx, darith, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->db_reg)));
 								if (dst_typed_vec) {
 									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ci2 == 0 ? promo_reg_lo(dst_slot) : ci2 == 1 ? promo_reg_hi(dst_slot) : promo_reg_third(dst_slot)), MIR_new_reg_op(ctx, build->da_reg)));
+									promo_mark_dirty(body.promo, dst_slot, ci2);
 								} else {
 									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(dst_slot) * variant_size + coff, stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->da_reg)));
 								}
@@ -7564,6 +9064,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(offsetof(JITCtx, line_ptr)), body.ctx_reg, 0, MIR_scale_t(1))));
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, 0, build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(bcode[cur_ip + 1]))));
 				append_insn(MIR_new_insn(ctx, MIR_BF, MIR_new_label_op(ctx, after_label), MIR_new_reg_op(ctx, ensure_flag())));
+				if (has_virtual_temps()) {
+					store_virtual_temps();
+				}
 				const int largs_id = append_args_for(body.entry, bcode, cur_ip, incr);
 				emit_dispatch_imm(body.ctx_reg, opcode, largs_id, cur_ip, 0, 0);
 				emit_beq_imm(body.err3_label, 3, build->res_reg);
@@ -7752,11 +9255,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const int64_t variant_size = int64_t(sizeof(Variant));
 					const MIR_reg_t stack_reg4 = ensure_stack();
 					const auto slot_is_typed_vec = [&body](int p_slot) {
-						if (!body.unbox_active) {
+						if (!body.typed_active) {
 							return false;
 						}
 						auto it = body.typed_slots.find(p_slot);
-						return it && (it->value == 3 || it->value == 4);
+						return it && slot_type_is_struct(it->value);
 					};
 					if (!slot_is_typed_vec(dst_slot) && (src_slot < 0 || !slot_is_typed_vec(src_slot))) {
 						int dtype = 0;
@@ -7828,16 +9331,16 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							};
 							if (!is_value_assign) {
 								// Non-promoted dst: overwrite a trivial value.
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), stack_mem_op(MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, dst_slot)));
 								emit_trivial_check(build->tag_reg, helper_label);
 								const int64_t new_type = (opcode == GDScriptFunction::OPCODE_ASSIGN_NULL) ? int64_t(Variant::NIL) : int64_t(Variant::BOOL);
 								int64_t new_val = 0;
 								if (opcode == GDScriptFunction::OPCODE_ASSIGN_TRUE) {
 									new_val = 1;
 								}
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, new_type)));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, dst_slot), MIR_new_int_op(ctx, new_type)));
 								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, new_val)));
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(probe.int_data_off), stack_reg4, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(probe.int_data_off), stack_reg4, dst_slot), MIR_new_reg_op(ctx, build->ia_reg)));
 								emit_jmp(after_label);
 								emit_assign_helper();
 							} else if (dreg) {
@@ -7850,43 +9353,43 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, sreg)));
 									}
 								} else {
-									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(src_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1))));
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), stack_mem_op(MIR_T_I32, int64_t(src_slot) * variant_size + int64_t(probe.type_off), stack_reg4, src_slot)));
 									append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, helper_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, expected_tag)));
 									if (dtype == 1) {
-										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, dreg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(src_slot) * variant_size + int64_t(probe.int_data_off), stack_reg4, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, dreg), stack_mem_op(MIR_T_I64, int64_t(src_slot) * variant_size + int64_t(probe.int_data_off), stack_reg4, src_slot)));
 									} else {
-										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(src_slot) * variant_size + int64_t(probe.float_data_off), stack_reg4, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), stack_mem_op(MIR_T_D, int64_t(src_slot) * variant_size + int64_t(probe.float_data_off), stack_reg4, src_slot)));
 									}
 								}
 								emit_jmp(after_label);
 								emit_assign_helper();
 							} else if (sreg) {
 								// Promoted scalar src, non-promoted dst.
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), stack_mem_op(MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, dst_slot)));
 								emit_trivial_check(build->tag_reg, helper_label);
 								const int src_tag = stype == 1 ? int(Variant::INT) : int(Variant::FLOAT);
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, src_tag)));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, dst_slot), MIR_new_int_op(ctx, src_tag)));
 								if (stype == 1) {
-									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(probe.int_data_off), stack_reg4, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, sreg)));
+									append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(probe.int_data_off), stack_reg4, dst_slot), MIR_new_reg_op(ctx, sreg)));
 								} else {
-									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(dst_slot) * variant_size + int64_t(probe.float_data_off), stack_reg4, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, sreg)));
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, stack_mem_op(MIR_T_D, int64_t(dst_slot) * variant_size + int64_t(probe.float_data_off), stack_reg4, dst_slot), MIR_new_reg_op(ctx, sreg)));
 								}
 								emit_jmp(after_label);
 								emit_assign_helper();
 							} else {
 								// Both stack slots: guard both trivial tags (no deinit /
 								// no refcount), then copy tag + full payload.
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), stack_mem_op(MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, dst_slot)));
 								emit_trivial_check(build->tag_reg, helper_label);
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(src_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1))));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), stack_mem_op(MIR_T_I32, int64_t(src_slot) * variant_size + int64_t(probe.type_off), stack_reg4, src_slot)));
 								emit_trivial_check(build->tag_reg, helper_label);
 								if (opcode == GDScriptFunction::OPCODE_ASSIGN_TYPED_BUILTIN) {
 									append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, helper_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(var_type))));
 								}
-								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->tag_reg)));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I32, int64_t(dst_slot) * variant_size + int64_t(probe.type_off), stack_reg4, dst_slot), MIR_new_reg_op(ctx, build->tag_reg)));
 								for (int64_t pw = 0; payload_words > pw; pw++) {
-									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(src_slot) * variant_size + int64_t(probe.int_data_off) + pw * 8, stack_reg4, 0, MIR_scale_t(1))));
-									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(probe.int_data_off) + pw * 8, stack_reg4, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->t0_reg)));
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), stack_mem_op(MIR_T_I64, int64_t(src_slot) * variant_size + int64_t(probe.int_data_off) + pw * 8, stack_reg4, src_slot)));
+									append_insn(MIR_new_insn(ctx, MIR_MOV, stack_mem_op(MIR_T_I64, int64_t(dst_slot) * variant_size + int64_t(probe.int_data_off) + pw * 8, stack_reg4, dst_slot), MIR_new_reg_op(ctx, build->t0_reg)));
 								}
 								emit_jmp(after_label);
 								emit_assign_helper();
@@ -8211,7 +9714,8 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const Variant::Type a_const_type = a_is_const_op && body.fn->_constants_ptr && a_slot >= 0 && body.fn->_constant_count > a_slot ? body.fn->_constants_ptr[a_slot].get_type() : Variant::NIL;
 					const Variant::Type b_const_type = b_is_const_op && body.fn->_constants_ptr && b_slot >= 0 && body.fn->_constant_count > b_slot ? body.fn->_constants_ptr[b_slot].get_type() : Variant::NIL;
 					const bool is_arith_op = op_word == Variant::OP_ADD || op_word == Variant::OP_SUBTRACT || op_word == Variant::OP_MULTIPLY || op_word == Variant::OP_DIVIDE || op_word == Variant::OP_MODULE;
-					const bool slots_ok = addr_type_of(dst_word) == GDScriptFunction::ADDR_TYPE_STACK && dst_slot >= 0 && body.fn->_stack_size > dst_slot && (is_negate ? src_ok_op(a_word, a_is_const_op, a_slot) : is_compare ? (src_ok_op(a_word, a_is_const_op, a_slot) && src_ok_op(b_word, b_is_const_op, b_slot)) : is_arith_op ? (src_ok_num(a_word, a_is_const_op, a_slot) && src_ok_num(b_word, b_is_const_op, b_slot) && !(op_word == Variant::OP_MODULE && (a_const_type == Variant::FLOAT || b_const_type == Variant::FLOAT))) : false);
+					const bool op_struct_operand = body.typed_active && ((!a_is_const_op && body.typed_slots.has(a_slot)) || (!b_is_const_op && body.typed_slots.has(b_slot)) || body.typed_slots.has(dst_slot));
+					const bool slots_ok = !op_struct_operand && addr_type_of(dst_word) == GDScriptFunction::ADDR_TYPE_STACK && dst_slot >= 0 && body.fn->_stack_size > dst_slot && (is_negate ? src_ok_op(a_word, a_is_const_op, a_slot) : is_compare ? (src_ok_op(a_word, a_is_const_op, a_slot) && src_ok_op(b_word, b_is_const_op, b_slot)) : is_arith_op ? (src_ok_num(a_word, a_is_const_op, a_slot) && src_ok_num(b_word, b_is_const_op, b_slot) && !(op_word == Variant::OP_MODULE && (a_const_type == Variant::FLOAT || b_const_type == Variant::FLOAT))) : false);
 					if (slots_ok) {
 						const FastProbe &probe = fast_probe();
 						const int64_t variant_size = int64_t(sizeof(Variant));
@@ -8793,6 +10297,275 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					continue;
 				}
 			}
+			if ((opcode == GDScriptFunction::OPCODE_GET_NAMED || opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_NAMED || opcode == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED) && fast_probe().ok && body.typed_active && body.promo) {
+				const int mn_w0 = bcode[cur_ip + 1];
+				const int mn_w1 = bcode[cur_ip + 2];
+				const int mn_aux = bcode[cur_ip + 3];
+				const bool mn_get = opcode == GDScriptFunction::OPCODE_GET_NAMED || opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED;
+				const bool mn_validated = opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED;
+				const int base_slot = addr_type_of(mn_w0) == GDScriptFunction::ADDR_TYPE_STACK ? (mn_w0 & GDScriptFunction::ADDR_MASK) : -1;
+				int base_ty = 0;
+				if (base_slot >= 0) {
+					auto btit = body.typed_slots.find(base_slot);
+					if (btit) {
+						base_ty = btit->value;
+					} else if (temp_struct_regs.has(base_slot)) {
+						base_ty = temp_slot_type(base_slot);
+					}
+				}
+				const bool base_is_struct = slot_type_is_struct(base_ty);
+				const void *aux_ptr = nullptr;
+				if (mn_validated) {
+					if (mn_get) {
+						if (body.fn->_getters_ptr && mn_aux >= 0 && body.fn->_getters_count > mn_aux) {
+							aux_ptr = (const void *)body.fn->_getters_ptr[mn_aux];
+						}
+					} else if (body.fn->_setters_ptr && mn_aux >= 0 && body.fn->_setters_count > mn_aux) {
+						aux_ptr = (const void *)body.fn->_setters_ptr[mn_aux];
+					}
+				} else if (body.fn->_global_names_ptr && mn_aux >= 0 && body.fn->_global_names_count > mn_aux) {
+					aux_ptr = (const void *)&body.fn->_global_names_ptr[mn_aux];
+				}
+				const InlineMemberSpec *im = base_is_struct ? inline_member_spec_for(mn_get, mn_validated, aux_ptr) : nullptr;
+				const bool direct_ok = base_is_struct && im && slot_type_from_variant(im->type) == base_ty;
+				if (direct_ok) {
+					const FastProbe &probe = fast_probe();
+					const bool f32 = slot_type_component_f32(base_ty);
+					const bool c_int = slot_type_component_int(base_ty);
+					const auto struct_base_comp = [&](int p_comp) -> MIR_reg_t {
+						if (auto *tv = temp_struct_regs.getptr(base_slot)) {
+							if (p_comp >= 0 && p_comp < tv->size()) {
+								return (*tv)[p_comp];
+							}
+						}
+						return promo_vec_reg(base_slot, p_comp);
+					};
+					if (mn_get) {
+						const int dst_at = addr_type_of(mn_w1);
+						const int dst_slot = mn_w1 & GDScriptFunction::ADDR_MASK;
+						if (dst_at == GDScriptFunction::ADDR_TYPE_STACK && is_temp_float_slot(dst_slot)) {
+							const MIR_reg_t comp = struct_base_comp(im->comp);
+							const MIR_reg_t vreg = new_temp_float_reg();
+							if (c_int) {
+								append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, vreg), MIR_new_reg_op(ctx, comp)));
+							} else if (f32) {
+								append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, comp)));
+								append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, vreg), MIR_new_reg_op(ctx, build->fa_reg)));
+							} else {
+								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, vreg), MIR_new_reg_op(ctx, comp)));
+							}
+							temp_float_regs[dst_slot] = vreg;
+							continue;
+						}
+						if (dst_at == GDScriptFunction::ADDR_TYPE_STACK && is_temp_scalar_slot(dst_slot, 1)) {
+							const MIR_reg_t comp = struct_base_comp(im->comp);
+							const MIR_reg_t vreg = new_temp_int_reg();
+							if (c_int) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, vreg), MIR_new_reg_op(ctx, comp)));
+							} else if (f32) {
+								append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, comp)));
+								append_insn(MIR_new_insn(ctx, MIR_F2I, MIR_new_reg_op(ctx, vreg), MIR_new_reg_op(ctx, build->fa_reg)));
+							} else {
+								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, comp)));
+								append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, vreg), MIR_new_reg_op(ctx, build->da_reg)));
+							}
+							temp_int_regs[dst_slot] = vreg;
+							continue;
+						}
+					}
+					const int64_t vs = int64_t(sizeof(Variant));
+					const MIR_label_t mn_fb = MIR_new_label(ctx);
+					const MIR_label_t mn_after = MIR_new_label(ctx);
+					const MIR_reg_t stack_reg = ensure_stack();
+					bool emit_direct = true;
+					if (mn_get) {
+						const int dst_at = addr_type_of(mn_w1);
+						const int dst_slot = mn_w1 & GDScriptFunction::ADDR_MASK;
+						if (dst_at == GDScriptFunction::ADDR_TYPE_STACK) {
+							int tmp_ty = 0;
+							if (dst_slot < 0 || dst_slot >= body.fn->_stack_size || body.typed_slots.has(dst_slot) || promo_reg_for(dst_slot, tmp_ty)) {
+								emit_direct = false;
+							}
+						} else if (dst_at != GDScriptFunction::ADDR_TYPE_MEMBER) {
+							emit_direct = false;
+						}
+					} else {
+						const int src_at = addr_type_of(mn_w1);
+						const int src_slot = mn_w1 & GDScriptFunction::ADDR_MASK;
+						if (src_at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+							if (!body.fn->_constants_ptr || src_slot < 0 || src_slot >= body.fn->_constant_count) {
+								emit_direct = false;
+							} else {
+								const Variant::Type st = body.fn->_constants_ptr[src_slot].get_type();
+								if (st != Variant::INT && st != Variant::FLOAT) {
+									emit_direct = false;
+								}
+							}
+						} else if (src_at == GDScriptFunction::ADDR_TYPE_STACK) {
+							int tmp_ty = 0;
+							if (src_slot < 0 || src_slot >= body.fn->_stack_size) {
+								emit_direct = false;
+							} else if (temp_float_regs.find(src_slot) || temp_int_regs.find(src_slot)) {
+								// Virtual scalar source: no Variant materialization.
+							} else if (promo_reg_for(src_slot, tmp_ty)) {
+								if (tmp_ty != 1 && tmp_ty != 2) {
+									emit_direct = false;
+								}
+							} else if (body.typed_slots.has(src_slot)) {
+								emit_direct = false;
+							}
+						} else {
+							emit_direct = false;
+						}
+					}
+					bool keep_virtual = false;
+					if (!mn_get && emit_direct) {
+						const int src_at = addr_type_of(mn_w1);
+						const int src_slot = mn_w1 & GDScriptFunction::ADDR_MASK;
+						keep_virtual = src_at == GDScriptFunction::ADDR_TYPE_STACK && (temp_float_regs.has(src_slot) || temp_int_regs.has(src_slot));
+					}
+					if (!keep_virtual && has_virtual_temps()) {
+						flush_temp_float_regs();
+					}
+					if (emit_direct) {
+						if (mn_get) {
+							emit_ptr_compute(mn_w1, build->ia_reg, mn_fb);
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1))));
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, 1)));
+							append_insn(MIR_new_insn(ctx, MIR_LSH, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->tag_reg)));
+							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_int_op(ctx, int64_t(jit_trivial_tag_mask()))));
+							append_insn(MIR_new_insn(ctx, MIR_AND, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->walk_reg)));
+							append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, mn_fb), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_int_op(ctx, 0)));
+							const MIR_reg_t comp = struct_base_comp(im->comp);
+							if (c_int) {
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, comp)));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, int64_t(probe.int_data_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->walk_reg)));
+							} else {
+								if (f32) {
+									append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, comp)));
+									append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, comp)));
+								}
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(probe.type_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(probe.float_data_off), build->ia_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->da_reg)));
+							}
+						} else {
+							const int src_at = addr_type_of(mn_w1);
+							const int src_slot = mn_w1 & GDScriptFunction::ADDR_MASK;
+							const MIR_reg_t comp = struct_base_comp(im->comp);
+							if (c_int) {
+								if (src_at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+									const Variant &cv = body.fn->_constants_ptr[src_slot];
+									const double dv = cv.get_type() == Variant::FLOAT ? double(cv) : double(int64_t(cv));
+									append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_int_op(ctx, int64_t(dv))));
+								} else {
+									auto vit = temp_float_regs.find(src_slot);
+									auto iit = temp_int_regs.find(src_slot);
+									int stype = 0;
+									const MIR_reg_t sreg = promo_reg_for(src_slot, stype);
+									if (iit) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, iit->value)));
+									} else if (vit) {
+										append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, vit->value)));
+									} else if (sreg) {
+										if (stype == 1) {
+											append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, sreg)));
+										} else {
+											append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, sreg)));
+										}
+									} else if (mn_validated) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(src_slot) * vs + int64_t(probe.int_data_off), stack_reg, 0, MIR_scale_t(1))));
+									} else {
+										const MIR_label_t ii_label = MIR_new_label(ctx);
+										const MIR_label_t id_label = MIR_new_label(ctx);
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(src_slot) * vs + int64_t(probe.type_off), stack_reg, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, ii_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+										append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, mn_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(src_slot) * vs + int64_t(probe.float_data_off), stack_reg, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->da_reg)));
+										emit_jmp(id_label);
+										append_insn(ii_label);
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->walk_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(src_slot) * vs + int64_t(probe.int_data_off), stack_reg, 0, MIR_scale_t(1))));
+										append_insn(id_label);
+									}
+								}
+								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, comp), MIR_new_reg_op(ctx, build->walk_reg)));
+							} else {
+								if (src_at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+									const Variant &cv = body.fn->_constants_ptr[src_slot];
+									if (cv.get_type() == Variant::FLOAT) {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_double_op(ctx, double(cv))));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_int_op(ctx, int64_t(int64_t(cv)))));
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->ia_reg)));
+									}
+								} else {
+									auto vit = temp_float_regs.find(src_slot);
+									auto iit = temp_int_regs.find(src_slot);
+									int stype = 0;
+									const MIR_reg_t sreg = promo_reg_for(src_slot, stype);
+									if (vit) {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, vit->value)));
+									} else if (iit) {
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, iit->value)));
+									} else if (sreg) {
+										if (stype == 1) {
+											append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, sreg)));
+										} else {
+											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, sreg)));
+										}
+									} else if (mn_validated) {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(src_slot) * vs + int64_t(probe.float_data_off), stack_reg, 0, MIR_scale_t(1))));
+									} else {
+										const MIR_label_t sf_label = MIR_new_label(ctx);
+										const MIR_label_t si_label = MIR_new_label(ctx);
+										const MIR_label_t sd_label = MIR_new_label(ctx);
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(src_slot) * vs + int64_t(probe.type_off), stack_reg, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, sf_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::FLOAT))));
+										append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, si_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(Variant::INT))));
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(src_slot) * vs + int64_t(probe.int_data_off), stack_reg, 0, MIR_scale_t(1))));
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->ia_reg)));
+										emit_jmp(sd_label);
+										append_insn(si_label);
+										emit_jmp(mn_fb);
+										append_insn(sf_label);
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_mem_op(ctx, MIR_T_D, int64_t(src_slot) * vs + int64_t(probe.float_data_off), stack_reg, 0, MIR_scale_t(1))));
+										append_insn(sd_label);
+									}
+								}
+								if (f32) {
+									append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, build->da_reg)));
+									append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, comp), MIR_new_reg_op(ctx, build->fa_reg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, comp), MIR_new_reg_op(ctx, build->da_reg)));
+								}
+							}
+							promo_mark_dirty(body.promo, base_slot, im->comp);
+						}
+						emit_jmp(mn_after);
+						append_insn(mn_fb);
+						if (body.promo && body.promo->active && body.promo->active_loop) {
+							promo_sync_loop(*body.promo->active_loop, true);
+						}
+						promo_sync_typed();
+						const int mn_args = append_args_for(body.entry, bcode, cur_ip, incr);
+						emit_dispatch_imm(body.ctx_reg, opcode, mn_args, cur_ip, 0, 0);
+						emit_beq_imm(body.err3_label, 3, build->res_reg);
+						emit_bf(fail_for(cur_ip));
+						if (body.promo && body.promo->active && body.promo->active_loop) {
+							promo_reload_loop(*body.promo->active_loop);
+						}
+						promo_reload_typed();
+						append_insn(mn_after);
+						continue;
+					}
+				}
+				if (has_virtual_temps()) {
+					flush_temp_float_regs();
+				}
+			}
 			if ((opcode == GDScriptFunction::OPCODE_GET_NAMED || opcode == GDScriptFunction::OPCODE_GET_NAMED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_NAMED || opcode == GDScriptFunction::OPCODE_SET_NAMED_VALIDATED) && fast_probe().ok && !body.unbox_active) {
 				const int mn_w0 = bcode[cur_ip + 1];
 				const int mn_w1 = bcode[cur_ip + 2];
@@ -8827,6 +10600,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const int idx = p_w & GDScriptFunction::ADDR_MASK;
 					if (at == GDScriptFunction::ADDR_TYPE_STACK) {
 						if (idx < 0 || body.fn->_stack_size <= idx) {
+							return false;
+						}
+						if (body.typed_active && body.typed_slots.has(idx)) {
 							return false;
 						}
 						int tmp = 0;
@@ -8874,6 +10650,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						im = mn_get ? find_inline_member_getter(body.fn->_getters_ptr[mn_aux]) : find_inline_member_setter(body.fn->_setters_ptr[mn_aux]);
 					} else if (body.fn->_global_names_ptr) {
 						im = find_inline_member_by_name(body.fn->_global_names_ptr[mn_aux]);
+					}
+					if (im && im->type != Variant::VECTOR2 && im->type != Variant::VECTOR3 && im->type != Variant::VECTOR4 && im->type != Variant::COLOR) {
+						im = nullptr;
 					}
 					if (im) {
 						const FastProbe &mprobe = fast_probe();
@@ -8982,6 +10761,8 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					if (gm_at == GDScriptFunction::ADDR_TYPE_STACK) {
 						if (gm_slot < 0 || body.fn->_stack_size <= gm_slot) {
 							gm_ok = false;
+						} else if (body.typed_active && body.typed_slots.has(gm_slot)) {
+							gm_ok = false;
 						} else {
 							int tmp = 0;
 							if (promo_reg_for(gm_slot, tmp) && gm_get) {
@@ -9029,6 +10810,167 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					continue;
 				}
 			}
+			if ((opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED) && fast_probe().ok && body.typed_active && body.promo) {
+				const int ix_base_word = bcode[cur_ip + 1];
+				const int ix_index_word = bcode[cur_ip + 2];
+				const int ix_other_word = bcode[cur_ip + 3];
+				const bool ix_get = opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED;
+				const int ix_base_slot = addr_type_of(ix_base_word) == GDScriptFunction::ADDR_TYPE_STACK ? (ix_base_word & GDScriptFunction::ADDR_MASK) : -1;
+				int ix_base_ty = 0;
+				if (ix_base_slot >= 0) {
+					auto btit = body.typed_slots.find(ix_base_slot);
+					if (btit) {
+						ix_base_ty = btit->value;
+					}
+				}
+				int ix_comp = -1;
+				if (slot_type_is_struct(ix_base_ty)) {
+					if (addr_type_of(ix_index_word) == GDScriptFunction::ADDR_TYPE_CONSTANT && body.fn->_constants_ptr) {
+						const int ci = ix_index_word & GDScriptFunction::ADDR_MASK;
+						if (ci >= 0 && ci < body.fn->_constant_count && body.fn->_constants_ptr[ci].get_type() == Variant::INT) {
+							const int64_t idx = int64_t(body.fn->_constants_ptr[ci]);
+							if (idx >= 0 && idx < slot_type_component_count(ix_base_ty)) {
+								ix_comp = int(idx);
+							}
+						}
+					}
+				}
+				if (ix_comp >= 0) {
+					const bool ix_f32 = slot_type_component_f32(ix_base_ty);
+					const bool ix_int = slot_type_component_int(ix_base_ty);
+					const MIR_reg_t ix_comp_reg = promo_vec_reg(ix_base_slot, ix_comp);
+					bool ix_handled = false;
+					if (ix_get) {
+						if (addr_type_of(ix_other_word) == GDScriptFunction::ADDR_TYPE_STACK) {
+							const int dst_slot = ix_other_word & GDScriptFunction::ADDR_MASK;
+							if (dst_slot >= 0 && dst_slot < body.fn->_stack_size) {
+								if (is_temp_scalar_slot(dst_slot, 2)) {
+									const MIR_reg_t vr = new_temp_float_reg();
+									if (ix_int) {
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, vr), MIR_new_reg_op(ctx, ix_comp_reg)));
+									} else if (ix_f32) {
+										append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, ix_comp_reg)));
+										append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, vr), MIR_new_reg_op(ctx, build->fa_reg)));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, vr), MIR_new_reg_op(ctx, ix_comp_reg)));
+									}
+									temp_float_regs[dst_slot] = vr;
+									ix_handled = true;
+								} else if (is_temp_scalar_slot(dst_slot, 1)) {
+									const MIR_reg_t vr = new_temp_int_reg();
+									if (ix_int) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, vr), MIR_new_reg_op(ctx, ix_comp_reg)));
+									} else {
+										if (ix_f32) {
+											append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, ix_comp_reg)));
+											append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+										} else {
+											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, ix_comp_reg)));
+										}
+										append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, vr), MIR_new_reg_op(ctx, build->da_reg)));
+									}
+									temp_int_regs[dst_slot] = vr;
+									ix_handled = true;
+								} else {
+									int dty = 0;
+									const MIR_reg_t dreg = promo_reg_for(dst_slot, dty);
+									if (dreg && dty == 1 && ix_int) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, ix_comp_reg)));
+										ix_handled = true;
+									} else if (dreg && dty == 2) {
+										if (ix_int) {
+											append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, ix_comp_reg)));
+										} else if (ix_f32) {
+											append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, ix_comp_reg)));
+											append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, build->fa_reg)));
+										} else {
+											append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dreg), MIR_new_reg_op(ctx, ix_comp_reg)));
+										}
+										ix_handled = true;
+									}
+								}
+							}
+						}
+					} else if (addr_type_of(ix_other_word) == GDScriptFunction::ADDR_TYPE_STACK || addr_type_of(ix_other_word) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+						const int src_at = addr_type_of(ix_other_word);
+						const int src_slot = ix_other_word & GDScriptFunction::ADDR_MASK;
+						if (src_at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
+							if (body.fn->_constants_ptr && src_slot >= 0 && src_slot < body.fn->_constant_count) {
+								const Variant &cv = body.fn->_constants_ptr[src_slot];
+								if (cv.get_type() == Variant::FLOAT || cv.get_type() == Variant::INT) {
+									const double dval = cv.get_type() == Variant::FLOAT ? double(cv) : double(int64_t(cv));
+									if (ix_int) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_int_op(ctx, int64_t(dval))));
+									} else if (ix_f32) {
+										append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_float_op(ctx, float(dval))));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_double_op(ctx, dval)));
+									}
+									ix_handled = true;
+								}
+							}
+						} else if (src_slot >= 0 && src_slot < body.fn->_stack_size) {
+							auto fit = temp_float_regs.find(src_slot);
+							auto iit = temp_int_regs.find(src_slot);
+							int stype = 0;
+							const MIR_reg_t sreg = promo_reg_for(src_slot, stype);
+							if (fit || iit || sreg) {
+								if (ix_int) {
+									if (fit) {
+										append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, fit->value)));
+									} else if (iit) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, iit->value)));
+									} else if (stype == 1) {
+										append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, sreg)));
+									} else if (stype == 2) {
+										append_insn(MIR_new_insn(ctx, MIR_D2I, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, sreg)));
+									}
+								} else if (fit) {
+									if (ix_f32) {
+										append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, fit->value)));
+										append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, fit->value)));
+									}
+								} else if (iit) {
+									if (ix_f32) {
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, iit->value)));
+										append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, build->da_reg)));
+										append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, iit->value)));
+									}
+								} else if (stype == 1) {
+									if (ix_f32) {
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, sreg)));
+										append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, build->da_reg)));
+										append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_I2D, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, sreg)));
+									}
+								} else if (stype == 2) {
+									if (ix_f32) {
+										append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, sreg)));
+										append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+									} else {
+										append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, sreg)));
+									}
+								}
+								ix_handled = true;
+							}
+						}
+					}
+					if (ix_handled) {
+						if (!ix_get) {
+							promo_mark_dirty(body.promo, ix_base_slot, ix_comp);
+						}
+						continue;
+					}
+				}
+				if (has_virtual_temps()) {
+					flush_temp_float_regs();
+				}
+			}
 			if ((opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED || opcode == GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED) && fast_probe().ok && !body.unbox_active) {
 				const int pk_index = bcode[cur_ip + 4];
 				bool pk_is_get = opcode == GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED;
@@ -9061,6 +11003,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const int pk_index_slot = pk_index_word & GDScriptFunction::ADDR_MASK;
 					const int pk_other_slot = pk_other_word & GDScriptFunction::ADDR_MASK;
 					bool pk_ok = addr_type_of(pk_base_word) == GDScriptFunction::ADDR_TYPE_STACK && pk_base_slot >= 0 && body.fn->_stack_size > pk_base_slot && addr_type_of(pk_other_word) == GDScriptFunction::ADDR_TYPE_STACK && pk_other_slot >= 0 && body.fn->_stack_size > pk_other_slot;
+					if (pk_ok && body.typed_active && (body.typed_slots.has(pk_base_slot) || body.typed_slots.has(pk_other_slot) || (addr_type_of(pk_index_word) == GDScriptFunction::ADDR_TYPE_STACK && body.typed_slots.has(pk_index_slot)))) {
+						pk_ok = false;
+					}
 					if (pk_ok) {
 						int pktmp = 0;
 						if (promo_reg_for(pk_base_slot, pktmp) || (pk_is_get && promo_reg_for(pk_other_slot, pktmp))) {
@@ -9142,7 +11087,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							break;
 						}
 					}
-					if (fl_next && fl_next->opcode == GDScriptFunction::OPCODE_CALL_RETURN && (fl_index_const_int || fl_index_stack) && fl_base_slot >= 0 && fl_other_slot >= 0 && body.fn->_stack_size > fl_base_slot && body.fn->_stack_size > fl_other_slot) {
+					if (fl_next && fl_next->opcode == GDScriptFunction::OPCODE_CALL_RETURN && (fl_index_const_int || fl_index_stack) && fl_base_slot >= 0 && fl_other_slot >= 0 && body.fn->_stack_size > fl_base_slot && body.fn->_stack_size > fl_other_slot && !(body.typed_active && (body.typed_slots.has(fl_base_slot) || body.typed_slots.has(fl_other_slot) || (fl_index_stack && body.typed_slots.has(fl_index_slot))))) {
 						const int fl_next_ip = fl_next->ip;
 						const int fl_next_incr = fl_next->incr;
 						const int fl_next_count = fl_next_ip + 5 < body.fn->_code_size ? bcode[fl_next_ip + 1] : -1;
@@ -9724,6 +11669,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								if (promo_reg_for(b_base_slot, ntmp) || promo_reg_for(b_ret_slot, ntmp)) {
 									noarg_shape = false;
 								}
+								if (body.typed_active && (body.typed_slots.has(b_base_slot) || body.typed_slots.has(b_ret_slot))) {
+									noarg_shape = false;
+								}
 							}
 							if (noarg_shape) {
 								const MIR_label_t noarg_ft = MIR_new_label(ctx);
@@ -9780,6 +11728,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						if (rot_shape_ok) {
 							int rtmp = 0;
 							if ((b_arg_stack && promo_reg_for(b_arg_slot, rtmp)) || (b_base_stack && promo_reg_for(b_base_slot, rtmp)) || promo_reg_for(b_ret_slot, rtmp)) {
+								rot_shape_ok = false;
+							}
+							if (body.typed_active && ((b_arg_stack && body.typed_slots.has(b_arg_slot)) || (b_base_stack && body.typed_slots.has(b_base_slot)) || body.typed_slots.has(b_ret_slot))) {
 								rot_shape_ok = false;
 							}
 						}
@@ -9896,7 +11847,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							bool d_shape_ok = addr_type_of(d_base_word) == GDScriptFunction::ADDR_TYPE_STACK && d_base_slot >= 0 && body.fn->_stack_size > d_base_slot;
 							if (d_shape_ok) {
 								int dtmp = 0;
-								if (promo_reg_for(d_base_slot, dtmp) || (body.unbox_active && body.typed_slots.has(d_base_slot))) {
+								if (promo_reg_for(d_base_slot, dtmp) || (body.typed_active && body.typed_slots.has(d_base_slot))) {
 									d_shape_ok = false;
 								}
 							}
@@ -9905,7 +11856,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								d_shape_ok = addr_type_of(d_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && d_ret_slot >= 0 && body.fn->_stack_size > d_ret_slot;
 								if (d_shape_ok) {
 									int dtmp = 0;
-									if (promo_reg_for(d_ret_slot, dtmp) || (body.unbox_active && body.typed_slots.has(d_ret_slot))) {
+									if (promo_reg_for(d_ret_slot, dtmp) || (body.typed_active && body.typed_slots.has(d_ret_slot))) {
 										d_shape_ok = false;
 									}
 								}
@@ -9914,7 +11865,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								const int dw = bcode[cur_ip + 2 + di];
 								const int ds = dw & GDScriptFunction::ADDR_MASK;
 								if (addr_type_of(dw) == GDScriptFunction::ADDR_TYPE_STACK) {
-									if (ds < 0 || body.fn->_stack_size <= ds || (body.unbox_active && body.typed_slots.has(ds))) {
+									if (ds < 0 || body.fn->_stack_size <= ds || (body.typed_active && body.typed_slots.has(ds))) {
 										d_shape_ok = false;
 									}
 								} else if (addr_type_of(dw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -10037,6 +11988,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							if (promo_reg_for(cr_base_slot, crtmp) || promo_reg_for(cr_ret_slot, crtmp)) {
 								cr_shape_ok = false;
 							}
+							if (body.typed_active && (body.typed_slots.has(cr_base_slot) || body.typed_slots.has(cr_ret_slot))) {
+								cr_shape_ok = false;
+							}
 						}
 						if (cr_shape_ok) {
 							const MIR_label_t cr_ft = MIR_new_label(ctx);
@@ -10078,7 +12032,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const int rret_slot = addr_type_of(rret_word) == GDScriptFunction::ADDR_TYPE_STACK ? (rret_word & GDScriptFunction::ADDR_MASK) : -1;
 					const bool rarg_const_float = addr_type_of(rarg_word) == GDScriptFunction::ADDR_TYPE_CONSTANT && body.fn->_constants_ptr && rarg_slot >= 0 && body.fn->_constant_count > rarg_slot && body.fn->_constants_ptr[rarg_slot].get_type() == Variant::FLOAT;
 					const bool rarg_stack = addr_type_of(rarg_word) == GDScriptFunction::ADDR_TYPE_STACK && rarg_slot >= 0 && body.fn->_stack_size > rarg_slot;
-					const bool rotated_shape = rargc == 1 && rname_idx >= 0 && body.fn->_global_names_count > rname_idx && body.fn->_global_names_ptr[rname_idx] == StringName("rotated") && rbase_slot >= 0 && body.fn->_stack_size > rbase_slot && rret_slot >= 0 && body.fn->_stack_size > rret_slot && (rarg_const_float || rarg_stack);
+					const bool rotated_shape = rargc == 1 && rname_idx >= 0 && body.fn->_global_names_count > rname_idx && body.fn->_global_names_ptr[rname_idx] == StringName("rotated") && rbase_slot >= 0 && body.fn->_stack_size > rbase_slot && rret_slot >= 0 && body.fn->_stack_size > rret_slot && (rarg_const_float || rarg_stack) && !(body.typed_active && (body.typed_slots.has(rbase_slot) || (rarg_stack && body.typed_slots.has(rarg_slot)) || body.typed_slots.has(rret_slot)));
 					if (rotated_shape) {
 						const FastProbe &probe = fast_probe();
 						const int64_t variant_size = int64_t(sizeof(Variant));
@@ -10143,22 +12097,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							const int m_base_slot = m_base_word & GDScriptFunction::ADDR_MASK;
 							const int m_ret_slot = m_ret_word & GDScriptFunction::ADDR_MASK;
 							bool m_shape_ok = addr_type_of(m_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && m_ret_slot >= 0 && body.fn->_stack_size > m_ret_slot;
-							if (m_shape_ok) {
-								int mtmp = 0;
-								if (promo_reg_for(m_ret_slot, mtmp) || (body.unbox_active && body.typed_slots.has(m_ret_slot))) {
-									m_shape_ok = false;
-								}
-							}
 							const int m_base_type = addr_type_of(m_base_word);
 							if (m_shape_ok && !msp->is_static) {
 								if (m_base_type == GDScriptFunction::ADDR_TYPE_STACK) {
 									if (m_base_slot < 0 || body.fn->_stack_size <= m_base_slot) {
 										m_shape_ok = false;
-									} else {
-										int mtmp = 0;
-										if (promo_reg_for(m_base_slot, mtmp) || (body.unbox_active && body.typed_slots.has(m_base_slot))) {
-											m_shape_ok = false;
-										}
 									}
 								} else if (m_base_type == GDScriptFunction::ADDR_TYPE_CONSTANT) {
 									if (!body.fn->_constants_ptr || m_base_slot < 0 || body.fn->_constant_count <= m_base_slot) {
@@ -10172,7 +12115,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								const int mw = bcode[cur_ip + 2 + mi];
 								const int ms = mw & GDScriptFunction::ADDR_MASK;
 								if (addr_type_of(mw) == GDScriptFunction::ADDR_TYPE_STACK) {
-									if (ms < 0 || body.fn->_stack_size <= ms || (body.unbox_active && body.typed_slots.has(ms))) {
+									if (ms < 0 || body.fn->_stack_size <= ms) {
 										m_shape_ok = false;
 									}
 								} else if (addr_type_of(mw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -10206,6 +12149,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 											}
 										}
 									}
+									if (body.typed_active) {
+										promo_sync_typed();
+									}
 									emit_ptr_compute(m_ret_word, build->ia_reg, m_fb);
 									if (msp->is_static) {
 										if (b_argc >= 4) {
@@ -10223,6 +12169,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									emit_method_args(msp, b_argc, mwords, build->walk_reg, build->walk_key_reg, build->dict_tmp_reg, m_stack, m_fb);
 									append_insn(MIR_new_call_insn(ctx, size_t(8), MIR_new_ref_op(ctx, build->method_proto_item), MIR_new_ref_op(ctx, m_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_reg_op(ctx, build->dict_tmp_reg)));
 									append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, m_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+									if (body.typed_active) {
+										promo_reload_typed();
+									}
 									emit_jmp(m_after);
 									append_insn(m_fb);
 									if (body.promo && body.promo->active && body.promo->active_loop) {
@@ -10259,22 +12208,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							const int g_base_slot = g_base_word & GDScriptFunction::ADDR_MASK;
 							const int g_ret_slot = g_ret_word & GDScriptFunction::ADDR_MASK;
 							bool g_shape_ok = addr_type_of(g_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && g_ret_slot >= 0 && body.fn->_stack_size > g_ret_slot;
-							if (g_shape_ok) {
-								int gtmp = 0;
-								if (promo_reg_for(g_ret_slot, gtmp) || (body.unbox_active && body.typed_slots.has(g_ret_slot))) {
-									g_shape_ok = false;
-								}
-							}
 							const int g_base_type = addr_type_of(g_base_word);
 							if (g_shape_ok) {
 								if (g_base_type == GDScriptFunction::ADDR_TYPE_STACK) {
 									if (g_base_slot < 0 || body.fn->_stack_size <= g_base_slot) {
 										g_shape_ok = false;
-									} else {
-										int gtmp = 0;
-										if (promo_reg_for(g_base_slot, gtmp) || (body.unbox_active && body.typed_slots.has(g_base_slot))) {
-											g_shape_ok = false;
-										}
 									}
 								} else if (g_base_type == GDScriptFunction::ADDR_TYPE_CONSTANT) {
 									if (!body.fn->_constants_ptr || g_base_slot < 0 || body.fn->_constant_count <= g_base_slot) {
@@ -10288,7 +12226,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								const int gw = bcode[cur_ip + 2 + gi];
 								const int gs = gw & GDScriptFunction::ADDR_MASK;
 								if (addr_type_of(gw) == GDScriptFunction::ADDR_TYPE_STACK) {
-									if (gs < 0 || body.fn->_stack_size <= gs || (body.unbox_active && body.typed_slots.has(gs))) {
+									if (gs < 0 || body.fn->_stack_size <= gs) {
 										g_shape_ok = false;
 									}
 								} else if (addr_type_of(gw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -10314,6 +12252,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 										}
 									}
 								}
+								if (body.typed_active) {
+									promo_sync_typed();
+								}
 								emit_ptr_compute(g_ret_word, build->ia_reg, g_fb);
 								emit_ptr_compute(g_base_word, build->ib_reg, g_fb);
 								MIR_reg_t g_arg_regs[4] = { build->walk_reg, build->walk_key_reg, build->dict_tmp_reg, build->t0_reg };
@@ -10329,6 +12270,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								MIR_item_t g_import = get_direct_import("gdjit_validated_builtin_call");
 								append_insn(MIR_new_call_insn(ctx, size_t(11), MIR_new_ref_op(ctx, build->validated_builtin_proto_item), MIR_new_ref_op(ctx, g_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_reg_op(ctx, build->dict_tmp_reg), MIR_new_reg_op(ctx, build->t0_reg), MIR_new_reg_op(ctx, build->dict_kind_reg), MIR_new_reg_op(ctx, build->dict_magic_reg)));
 								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, g_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+								if (body.typed_active) {
+									promo_reload_typed();
+								}
 								emit_jmp(g_after);
 								append_insn(g_fb);
 								if (body.promo && body.promo->active && body.promo->active_loop) {
@@ -10370,17 +12314,11 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							}
 							const int s_ret_slot = s_ret_word & GDScriptFunction::ADDR_MASK;
 							bool s_shape_ok = addr_type_of(s_ret_word) == GDScriptFunction::ADDR_TYPE_STACK && s_ret_slot >= 0 && body.fn->_stack_size > s_ret_slot;
-							if (s_shape_ok) {
-								int stmp = 0;
-								if (promo_reg_for(s_ret_slot, stmp) || (body.unbox_active && body.typed_slots.has(s_ret_slot))) {
-									s_shape_ok = false;
-								}
-							}
 							for (int si = 0; s_shape_ok && s_argc > si; si++) {
 								const int sw = bcode[cur_ip + 2 + si];
 								const int ss = sw & GDScriptFunction::ADDR_MASK;
 								if (addr_type_of(sw) == GDScriptFunction::ADDR_TYPE_STACK) {
-									if (ss < 0 || body.fn->_stack_size <= ss || (body.unbox_active && body.typed_slots.has(ss))) {
+									if (ss < 0 || body.fn->_stack_size <= ss) {
 										s_shape_ok = false;
 									}
 								} else if (addr_type_of(sw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -10406,6 +12344,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 										}
 									}
 								}
+								if (body.typed_active) {
+									promo_sync_typed();
+								}
 								emit_ptr_compute(s_ret_word, build->ia_reg, s_fb);
 								if (s_argc >= 4) {
 									emit_ptr_compute(bcode[cur_ip + 5], build->ib_reg, s_fb);
@@ -10430,6 +12371,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								MIR_item_t s_import = get_direct_import(ssp->external);
 								append_insn(MIR_new_call_insn(ctx, size_t(8), MIR_new_ref_op(ctx, build->method_proto_item), MIR_new_ref_op(ctx, s_import), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_reg_op(ctx, build->ia_reg), MIR_new_reg_op(ctx, build->ib_reg), MIR_new_reg_op(ctx, build->walk_reg), MIR_new_reg_op(ctx, build->walk_key_reg), MIR_new_reg_op(ctx, build->dict_tmp_reg)));
 								append_insn(MIR_new_insn(ctx, MIR_BEQ, MIR_new_label_op(ctx, s_fb), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, 0)));
+								if (body.typed_active) {
+									promo_reload_typed();
+								}
 								emit_jmp(s_after);
 								append_insn(s_fb);
 								if (body.promo && body.promo->active && body.promo->active_loop) {
@@ -10479,14 +12423,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						const int u_dst_slot = addr_type_of(u_dst_word) == GDScriptFunction::ADDR_TYPE_STACK ? (u_dst_word & GDScriptFunction::ADDR_MASK) : -1;
 						bool u_shape_ok = u_dst_slot >= 0 && body.fn->_stack_size > u_dst_slot;
 						int u_tmp = 0;
-						if (u_shape_ok && (promo_reg_for(u_dst_slot, u_tmp) || (body.unbox_active && body.typed_slots.has(u_dst_slot)))) {
+						if (u_shape_ok && (promo_reg_for(u_dst_slot, u_tmp) || (body.typed_active && body.typed_slots.has(u_dst_slot)))) {
 							u_shape_ok = false;
 						}
 						for (int ui = 0; u_shape_ok && u_argc > ui; ui++) {
 							const int uw = bcode[cur_ip + 2 + ui];
 							if (addr_type_of(uw) == GDScriptFunction::ADDR_TYPE_STACK) {
 								const int usl = uw & GDScriptFunction::ADDR_MASK;
-								if (usl < 0 || body.fn->_stack_size <= usl || (body.unbox_active && body.typed_slots.has(usl))) {
+								if (usl < 0 || body.fn->_stack_size <= usl || (body.typed_active && body.typed_slots.has(usl))) {
 									u_shape_ok = false;
 								}
 							} else if (addr_type_of(uw) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
@@ -10878,13 +12822,13 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const bool csrc_const_numeric = csrc_const && (csrc_const_type == Variant::INT || csrc_const_type == Variant::FLOAT || (cvt == Variant::INT && csrc_const_type == Variant::BOOL));
 					if (cshape_ok && (csrc_stack || csrc_const_numeric)) {
 						if (csrc_stack) {
-							if (body.unbox_active && body.typed_slots.has(csrc_slot)) {
+							if (body.typed_active && body.typed_slots.has(csrc_slot)) {
 								cshape_ok = false;
 							}
 						}
 						if (cshape_ok) {
 							int ctmp = 0;
-							if (promo_reg_for(cdst_slot_s, ctmp) || (body.unbox_active && body.typed_slots.has(cdst_slot_s))) {
+							if (promo_reg_for(cdst_slot_s, ctmp) || (body.typed_active && body.typed_slots.has(cdst_slot_s))) {
 								cshape_ok = false;
 							}
 						}
@@ -11087,12 +13031,20 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					promo_sync_typed();
 					const MIR_reg_t stack_reg9 = ensure_stack();
 					auto dtit = body.typed_slots.find(cdst_slot);
-					const bool dst_typed_vec = body.unbox_active && dtit && ((cvt == Variant::VECTOR2 && dtit->value == 3) || (cvt == Variant::VECTOR3 && dtit->value == 4));
+					const int cvt_slot_type = slot_type_from_variant(cvt);
+					const bool dst_typed_vec = body.typed_active && dtit && dtit->value == cvt_slot_type;
 					const bool c_f32 = cvt == Variant::COLOR || sizeof(real_t) == 4;
 					const int64_t c_comp_size = c_f32 ? 4 : 8;
 					const auto emit_store_comp = [&](int p_ci, MIR_reg_t p_val) {
 						if (dst_typed_vec) {
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, p_ci == 0 ? promo_reg_lo(cdst_slot) : p_ci == 1 ? promo_reg_hi(cdst_slot) : promo_reg_third(cdst_slot)), MIR_new_reg_op(ctx, p_val)));
+							const MIR_reg_t dcomp = promo_vec_reg(cdst_slot, p_ci);
+							if (c_f32) {
+								append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, p_val)));
+								append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, dcomp), MIR_new_reg_op(ctx, build->fa_reg)));
+							} else {
+								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, dcomp), MIR_new_reg_op(ctx, p_val)));
+							}
+							promo_mark_dirty(body.promo, cdst_slot, p_ci);
 						} else if (c_f32) {
 							append_insn(MIR_new_insn(ctx, MIR_D2F, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, p_val)));
 							append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_mem_op(ctx, MIR_T_F, int64_t(cdst_slot) * variant_size + int64_t(probe.int_data_off) + int64_t(p_ci) * c_comp_size, stack_reg9, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->fa_reg)));
@@ -11140,7 +13092,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						const int w0 = bcode[cur_ip + 2];
 						const int s0 = w0 & GDScriptFunction::ADDR_MASK;
 						auto stit = body.typed_slots.find(s0);
-						const bool src_typed_vec = body.unbox_active && addr_type_of(w0) == GDScriptFunction::ADDR_TYPE_STACK && stit && ((cvt == Variant::VECTOR2 && stit->value == 3) || (cvt == Variant::VECTOR3 && stit->value == 4));
+						const bool src_typed_vec = body.typed_active && addr_type_of(w0) == GDScriptFunction::ADDR_TYPE_STACK && stit && stit->value == cvt_slot_type;
 						if (addr_type_of(w0) == GDScriptFunction::ADDR_TYPE_STACK && !src_typed_vec) {
 							append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->tag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(s0) * variant_size + int64_t(probe.type_off), stack_reg9, 0, MIR_scale_t(1))));
 							append_insn(MIR_new_insn(ctx, MIR_BNE, MIR_new_label_op(ctx, fallthrough_label), MIR_new_reg_op(ctx, build->tag_reg), MIR_new_int_op(ctx, int64_t(cvt))));
@@ -11150,7 +13102,13 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						}
 						for (int ci2 = 0; cncomp > ci2; ci2++) {
 							if (src_typed_vec) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, ci2 == 0 ? promo_reg_lo(s0) : ci2 == 1 ? promo_reg_hi(s0) : promo_reg_third(s0))));
+								const MIR_reg_t scomp = promo_vec_reg(s0, ci2);
+								if (c_f32) {
+									append_insn(MIR_new_insn(ctx, MIR_FMOV, MIR_new_reg_op(ctx, build->fa_reg), MIR_new_reg_op(ctx, scomp)));
+									append_insn(MIR_new_insn(ctx, MIR_F2D, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, build->fa_reg)));
+								} else {
+									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, build->da_reg), MIR_new_reg_op(ctx, scomp)));
+								}
 							} else if (addr_type_of(w0) == GDScriptFunction::ADDR_TYPE_CONSTANT) {
 								emit_load_comp(int64_t(s0) * variant_size, ci2, build->t0_reg);
 							} else {
@@ -11253,7 +13211,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			}
 			const int args_id = append_args_for(body.entry, bcode, cur_ip, incr);
 			const bool promo_call_sync = body.promo && body.promo->active && body.promo->active_loop && promo_is_call_op(opcode);
-			const bool promo_generic_sync = ((body.promo && body.promo->active && body.promo->active_loop) || body.unbox_active) && !promo_call_sync;
+			const bool promo_generic_sync = ((body.promo && body.promo->active && body.promo->active_loop) || body.typed_active) && !promo_call_sync;
 			if (promo_call_sync) {
 				// Callee cannot write caller frame slots (ret dst is
 				// unpromoted by analysis): sync only promoted src-arg
@@ -11378,7 +13336,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	// err3 (handled error) deliberately does not sync promoted
 	// slots: the epilogue discards frame values and teardown
 	// destructs the still-valid stale Variants in the stack slots.
-	if (top_body.unbox_active && top_body.promo) {
+	if (top_body.typed_active && top_body.promo) {
 		const FastProbe &tprobe = fast_probe();
 		const int64_t tvs = int64_t(sizeof(Variant));
 		append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->t0_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(offsetof(JITCtx, stack)), build->ctx_reg, 0, MIR_scale_t(1))));
@@ -11396,21 +13354,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 				}
 			} else {
-				auto itlo = top_body.promo->vec_lo_regs.find(slot);
-				if (itlo) {
-					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(slot) * tvs + int64_t(tprobe.type_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(ty == 3 ? int(Variant::VECTOR2) : int(Variant::VECTOR3)))));
-					append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off), build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itlo->value)));
-					auto ithi = top_body.promo->vec_hi_regs.find(slot);
-					if (ithi) {
-						append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 8, build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, ithi->value)));
-					}
-					if (ty == 4) {
-						auto itth = top_body.promo->vec_third_regs.find(slot);
-						if (itth) {
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 16, build->t0_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itth->value)));
-						}
-					}
-				}
+				promo_struct_store_slot_shared(top_body.promo, slot, ty, build->t0_reg);
 			}
 		}
 	}
@@ -11455,9 +13399,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			}
 		}
 		append_insn(promo_skip);
-		if (top_body.unbox_active) {
-			const FastProbe &tprobe = fast_probe();
-			const int64_t tvs = int64_t(sizeof(Variant));
+		if (top_body.typed_active) {
 			for (const KeyValue<int, int> &kv : top_body.typed_slots) {
 				const int slot = kv.key;
 				const int ty = kv.value;
@@ -11467,21 +13409,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						promo_store_top(slot, it->value, ty, build->top_promo->stack_reg);
 					}
 				} else {
-					auto itlo = build->top_promo->vec_lo_regs.find(slot);
-					if (itlo) {
-						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, int64_t(slot) * tvs + int64_t(tprobe.type_off), build->top_promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, int64_t(ty == 3 ? int(Variant::VECTOR2) : int(Variant::VECTOR3)))));
-						append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off), build->top_promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itlo->value)));
-						auto ithi = build->top_promo->vec_hi_regs.find(slot);
-						if (ithi) {
-							append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 8, build->top_promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, ithi->value)));
-						}
-						if (ty == 4) {
-							auto itth = build->top_promo->vec_third_regs.find(slot);
-							if (itth) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * tvs + int64_t(tprobe.int_data_off) + 16, build->top_promo->stack_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, itth->value)));
-							}
-						}
-					}
+					promo_struct_store_slot_shared(build->top_promo, slot, ty, build->top_promo->stack_reg);
 				}
 			}
 		}
@@ -11568,7 +13496,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				if (pr->flag_reg) {
 					append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, pr->flag_reg), MIR_new_int_op(ctx, int64_t(inf.loop_id + 1))));
 				}
-				if (top_body.unbox_active) {
+				if (top_body.typed_active) {
 					for (const KeyValue<int, int> &kv : top_body.typed_slots) {
 						const int slot = kv.key;
 						const int ty = kv.value;
@@ -11582,20 +13510,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								}
 							}
 						} else {
-							auto itlo = pr->vec_lo_regs.find(slot);
-							if (itlo) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, itlo->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * ovs + int64_t(oprobe.int_data_off), build->t0_reg, 0, MIR_scale_t(1))));
-							}
-							auto ithi = pr->vec_hi_regs.find(slot);
-							if (ithi) {
-								append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, ithi->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * ovs + int64_t(oprobe.int_data_off) + 8, build->t0_reg, 0, MIR_scale_t(1))));
-							}
-							if (ty == 4) {
-								auto itth = pr->vec_third_regs.find(slot);
-								if (itth) {
-									append_insn(MIR_new_insn(ctx, MIR_DMOV, MIR_new_reg_op(ctx, itth->value), MIR_new_mem_op(ctx, MIR_T_D, int64_t(slot) * ovs + int64_t(oprobe.int_data_off) + 16, build->t0_reg, 0, MIR_scale_t(1))));
-								}
-							}
+							promo_struct_load_slot_shared(pr, slot, ty, build->t0_reg);
 						}
 					}
 				}

@@ -24,6 +24,8 @@ GDScriptMIRJIT::GDScriptMIRJIT() {
 	// Function-scope unboxing is opt-in while its stack-write sync paths are
 	// still incomplete; default stack-backed emission is always correct.
 	unbox_enabled.store(ub_env && std::strcmp(ub_env, "1") == 0, std::memory_order_relaxed);
+	const char *st_env = std::getenv("GODOT_GDSCRIPT_MIR_JIT_STRUCT");
+	struct_enabled.store(!(st_env && std::strcmp(st_env, "0") == 0), std::memory_order_relaxed);
 }
 
 GDScriptMIRJIT::~GDScriptMIRJIT() {

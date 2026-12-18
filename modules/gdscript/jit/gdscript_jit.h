@@ -187,6 +187,7 @@ public:
 	std::atomic<bool> feedback_enabled{ true };
 	std::atomic<bool> tier2_enabled{ true };
 	std::atomic<bool> unbox_enabled{ true };
+	std::atomic<bool> struct_enabled{ true };
 	static int64_t dispatch(JITCtx *p_ctx, int64_t p_kind, int64_t p_args_id, int64_t p_bytecode_ip, int64_t p_extra, int64_t p_extra2);
 	static Variant *resolve_addr(JITCtx *p_ctx, int32_t p_packed);
 
