@@ -37,6 +37,11 @@
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: try the MIR JIT before interpreting a GDScript function.
+#include "jit/gdscript_jit.h"
+#endif
+
 #ifdef DEBUG_ENABLED
 
 static bool _profile_count_as_native(const Object *p_base_obj, const StringName &p_methodname) {
@@ -712,6 +717,35 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	bool awaited = false;
 	Variant *variant_addresses[ADDR_TYPE_MAX] = { stack, _constants_ptr, p_instance ? p_instance->members.ptr() : nullptr };
+
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: execute hot functions through the MIR JIT; deopt resumes the interpreter.
+	if (!p_state) {
+		GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
+		if (jit && !jit->is_disabled()) {
+			JITCtx ctx;
+			ctx.fn = this;
+			ctx.instance = p_instance;
+			ctx.stack = stack;
+			ctx.constants = _constants_ptr;
+			ctx.script = script;
+			ctx.members = p_instance ? p_instance->members.ptr() : nullptr;
+			ctx.retvalue = &retvalue;
+			ctx.ip_ptr = &ip;
+			ctx.line_ptr = &line;
+			ctx.instruction_args = instruction_args;
+			ctx.defarg = defarg;
+			ctx.stack_size = _stack_size;
+			if (jit->execute(this, ctx) == JITResult::Done) {
+#ifdef DEBUG_ENABLED
+				exit_ok = true;
+#endif
+				goto mir_jit_done;
+			}
+			ip = ctx.deopt_ip;
+		}
+	}
+#endif
 
 #ifdef DEBUG_ENABLED
 	OPCODE_WHILE(ip < _code_size) {
@@ -3987,6 +4021,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	}
 
 	OPCODES_OUT
+
+// 2dog: MIR JIT completion joins the normal interpreter epilogue.
+mir_jit_done:
 #ifdef DEBUG_ENABLED
 	if (GDScriptLanguage::get_singleton()->profiling) {
 		uint64_t time_taken = OS::get_singleton()->get_ticks_usec() - function_start_time;
