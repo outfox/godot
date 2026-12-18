@@ -21,7 +21,7 @@
 
 // Lifter for GDScript bytecode to libmir (plan step 3, core only).
 // Every bytecode instruction becomes a call to GDScriptMIRJIT::dispatch
-// (kind equals the opcode value, args_id indexes Entry.call_arg_lists)
+// (kind equals the opcode value, args_id indexes TierData::call_arg_lists)
 // followed by MIR control flow, except unconditional jumps which become
 // MIR_JMP directly. Await opcodes make the whole function Unsupported.
 // Direct self-calls to eligible earlier-defined methods are inlined
@@ -31,7 +31,6 @@
 
 namespace {
 
-extern "C" volatile int32_t gdjit_debugger_active_flag;
 extern "C" volatile int32_t gdjit_outlined_depth;
 extern "C" void *gdjit_mir_init_ctx();
 
@@ -3648,6 +3647,7 @@ struct BodyEmit {
 	LiftBuild *build = nullptr;
 	GDScriptFunction *fn = nullptr;
 	GDScriptMIRJIT::Entry *entry = nullptr;
+	GDScriptMIRJIT::TierData *tier_data = nullptr;
 	const int *code = nullptr;
 	const LiftPrescan *prescan = nullptr;
 	MIR_reg_t ctx_reg = 0;
@@ -3799,6 +3799,7 @@ struct LiftBuild {
 	HashMap<GDScriptFunction *, HashSet<int>> temp_skip_cache;
 	Vector<OutlinedSiteDesc> outlined_sites;
 	Vector<InlineSiteDesc> sites;
+	GDScriptMIRJIT::TierData *tier_data = nullptr;
 };
 
 thread_local LiftBuild *lift_tls = nullptr;
@@ -4072,12 +4073,21 @@ HashSet<int> compute_temp_skip_set(const Vector<int> &p_temp_slots, const int *p
 }
 bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMode p_tier) {
 	LiftBuild *prev_lift_tls = lift_tls;
+	TierData &td = p_entry.tier_data(p_tier);
+	td.shadow_constants.clear();
+	td.call_arg_lists.clear();
+	td.outlined_calls.clear();
+	td.inline_site_count = 0;
 	if (p_tier == TierMode::Tier1) {
 		p_entry.mir_built = false;
 		p_entry.state = State::Building;
 	}
 	const auto fail = [&](const String &p_reason) {
 		if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_TRACE")) { fprintf(stderr, "[build-fail] %s: %s\n", String(p_fn->get_name()).utf8().get_data(), p_reason.utf8().get_data()); fflush(stderr); }
+		td.shadow_constants.clear();
+		td.call_arg_lists.clear();
+		td.outlined_calls.clear();
+		td.inline_site_count = 0;
 		if (p_tier == TierMode::Tier2) {
 			p_entry.tier2_state.store(3, std::memory_order_release);
 			p_entry.tier2_blacklisted.store(true, std::memory_order_release);
@@ -4095,8 +4105,6 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		p_entry.func_item = nullptr;
 		p_entry.dispatch_proto = nullptr;
 		p_entry.code = nullptr;
-		p_entry.call_arg_lists.clear();
-		p_entry.shadow_constants.clear();
 		return false;
 	};
 	if (!p_fn || !p_fn->_code_ptr || !(p_fn->_code_size > 0)) {
@@ -4117,6 +4125,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	// state lives in the heap LiftBuild so values read on the trap path
 	// are not clobbered registers.
 	LiftBuild *build = memnew(LiftBuild);
+	build->tier_data = &td;
 	build->ctx = (MIR_context_t)gdjit_mir_init_ctx();
 	if (!build->ctx) {
 		if (build->top_promo) {
@@ -4477,20 +4486,20 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	const auto emit_beq_imm = [&append_insn, build](MIR_label_t p_label, int64_t p_value, MIR_reg_t p_reg) {
 		append_insn(MIR_new_insn(build->ctx, MIR_BEQ, MIR_new_label_op(build->ctx, p_label), MIR_new_reg_op(build->ctx, p_reg), MIR_new_int_op(build->ctx, p_value)));
 	};
-	const auto append_args_for = [](Entry *p_entry, const int *p_code, int p_ip, int p_incr) {
-		const int args_id = p_entry->call_arg_lists.size();
-		p_entry->call_arg_lists.resize(args_id + 1);
-		auto &args = p_entry->call_arg_lists.write[args_id];
+	const auto append_args_for = [](GDScriptMIRJIT::TierData *p_td, const int *p_code, int p_ip, int p_incr) {
+		const int args_id = p_td->call_arg_lists.size();
+		p_td->call_arg_lists.resize(args_id + 1);
+		auto &args = p_td->call_arg_lists.write[args_id];
 		args.resize(p_incr - 1);
 		for (int k = 0; p_incr - 1 > k; k++) {
 			args.write[k] = int32_t(p_code[p_ip + 1 + k]);
 		}
 		return args_id;
 	};
-	const auto append_custom_args = [](Entry *p_entry, const int32_t *p_vals, int p_count) {
-		const int args_id = p_entry->call_arg_lists.size();
-		p_entry->call_arg_lists.resize(args_id + 1);
-		auto &args = p_entry->call_arg_lists.write[args_id];
+	const auto append_custom_args = [](GDScriptMIRJIT::TierData *p_td, const int32_t *p_vals, int p_count) {
+		const int args_id = p_td->call_arg_lists.size();
+		p_td->call_arg_lists.resize(args_id + 1);
+		auto &args = p_td->call_arg_lists.write[args_id];
 		args.resize(p_count);
 		for (int k = 0; p_count > k; k++) {
 			args.write[k] = p_vals[k];
@@ -4956,7 +4965,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					desc.block_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, blk_cstr.get_data());
 					desc.depth = p_depth;
 					build->sites.push_back(desc);
-					p_entry.inline_site_count++;
+					td.inline_site_count++;
 					expansion_inc(desc.target);
 					collect(desc.target, tpre, desc.target == p_fn2 ? p_depth + 1 : 0);
 					expansion_dec(desc.target);
@@ -4978,7 +4987,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					GDScriptMIRJIT::OutlinedCall oc;
 					oc.target = odesc.target;
 					oc.import_name = imp_name;
-					p_entry.outlined_calls.push_back(oc);
+					td.outlined_calls.push_back(oc);
 				}
 			}
 		}
@@ -5008,14 +5017,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			store_static_imm(br, int64_t(offsetof(JITCtx, fn)), int64_t(uintptr_t(target)));
 			store_static_imm(br, int64_t(offsetof(JITCtx, script)), int64_t(uintptr_t(static_cast<Object *>(target->get_script()))));
 			store_static_imm(br, int64_t(offsetof(JITCtx, constants)), int64_t(uintptr_t(target->_constants_ptr)));
-			store_static_imm(br, int64_t(offsetof(JITCtx, shadow_constants_vec)), int64_t(uintptr_t(tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, shadow_constants)));
-			store_static_imm(br, int64_t(offsetof(JITCtx, call_arg_lists)), int64_t(uintptr_t(tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, call_arg_lists)));
-			store_static_imm(br, int64_t(offsetof(JITCtx, call_mf_cache)), tentry->call_mf_count > 0 && tentry->call_mf_cache ? int64_t(uintptr_t(tentry->call_mf_cache)) : 0);
-			store_static_32(br, int64_t(offsetof(JITCtx, call_mf_count)), int64_t(tentry->call_mf_count));
-			store_static_imm(br, int64_t(offsetof(JITCtx, call_native_methods)), tentry->call_native_count > 0 && tentry->call_native_methods ? int64_t(uintptr_t(tentry->call_native_methods)) : 0);
-			store_static_32(br, int64_t(offsetof(JITCtx, call_native_count)), int64_t(tentry->call_native_count));
-			store_static_imm(br, int64_t(offsetof(JITCtx, prop_cache)), tentry->prop_cache_count > 0 && tentry->prop_cache ? int64_t(uintptr_t(tentry->prop_cache)) : 0);
-			store_static_32(br, int64_t(offsetof(JITCtx, prop_cache_count)), int64_t(tentry->prop_cache_count));
+			store_static_imm(br, int64_t(offsetof(JITCtx, shadow_constants_vec)), int64_t(uintptr_t(&td.shadow_constants)));
+			store_static_imm(br, int64_t(offsetof(JITCtx, call_arg_lists)), int64_t(uintptr_t(&td.call_arg_lists)));
+			store_static_imm(br, int64_t(offsetof(JITCtx, call_mf_cache)), 0);
+			store_static_32(br, int64_t(offsetof(JITCtx, call_mf_count)), 0);
+			store_static_imm(br, int64_t(offsetof(JITCtx, call_native_methods)), 0);
+			store_static_32(br, int64_t(offsetof(JITCtx, call_native_count)), 0);
+			store_static_imm(br, int64_t(offsetof(JITCtx, prop_cache)), 0);
+			store_static_32(br, int64_t(offsetof(JITCtx, prop_cache_count)), 0);
 			store_static_imm(br, int64_t(offsetof(JITCtx, entry)), int64_t(uintptr_t(tentry)));
 			store_static_imm(br, int64_t(offsetof(JITCtx, owner_entry)), int64_t(uintptr_t(&p_entry)));
 			store_static_block_addr(br, int64_t(offsetof(JITCtx, stack)), int64_t(sizeof(JITInlineBlock)) + int64_t(sizeof(Variant *)) * int64_t(target->_instruction_args_size));
@@ -5316,8 +5325,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				body.flag_reg = MIR_new_func_reg(ctx, func, MIR_T_I64, (String("dbgflag_") + itos(build->reg_name_counter++)).utf8().get_data());
 			}
 			if (!body.flag_ready) {
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, body.flag_reg), MIR_new_int_op(ctx, int64_t((intptr_t)&gdjit_debugger_active_flag))));
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, body.flag_reg), MIR_new_mem_op(ctx, MIR_T_I32, 0, body.flag_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, body.flag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(offsetof(JITCtx, debugger_active)), body.ctx_reg, 0, MIR_scale_t(1))));
 				body.flag_ready = true;
 			}
 			return body.flag_reg;
@@ -6114,17 +6122,20 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			store64_from_ctx(int64_t(offsetof(JITCtx, instance)), int64_t(offsetof(JITCtx, instance)));
 			store64_imm(int64_t(offsetof(JITCtx, script)), int64_t(uintptr_t(static_cast<Object *>(p_target->get_script()))));
 			store64_imm(int64_t(offsetof(JITCtx, constants)), int64_t(uintptr_t(p_target->_constants_ptr)));
-			store64_imm(int64_t(offsetof(JITCtx, shadow_constants_vec)), int64_t(uintptr_t(p_tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, shadow_constants)));
-			store64_imm(int64_t(offsetof(JITCtx, call_arg_lists)), int64_t(uintptr_t(p_tentry)) + int64_t(offsetof(GDScriptMIRJIT::Entry, call_arg_lists)));
-			store64_imm(int64_t(offsetof(JITCtx, call_mf_cache)), p_tentry->call_mf_count > 0 && p_tentry->call_mf_cache ? int64_t(uintptr_t(p_tentry->call_mf_cache)) : 0);
-			store32_imm(int64_t(offsetof(JITCtx, call_mf_count)), int64_t(p_tentry->call_mf_count));
-			store64_imm(int64_t(offsetof(JITCtx, call_native_methods)), p_tentry->call_native_count > 0 && p_tentry->call_native_methods ? int64_t(uintptr_t(p_tentry->call_native_methods)) : 0);
-			store32_imm(int64_t(offsetof(JITCtx, call_native_count)), int64_t(p_tentry->call_native_count));
-			store64_imm(int64_t(offsetof(JITCtx, prop_cache)), p_tentry->prop_cache_count > 0 && p_tentry->prop_cache ? int64_t(uintptr_t(p_tentry->prop_cache)) : 0);
-			store32_imm(int64_t(offsetof(JITCtx, prop_cache_count)), int64_t(p_tentry->prop_cache_count));
+			GDScriptMIRJIT::TierData &ttd = p_tentry->tier1;
+			store64_imm(int64_t(offsetof(JITCtx, shadow_constants_vec)), int64_t(uintptr_t(&ttd.shadow_constants)));
+			store64_imm(int64_t(offsetof(JITCtx, call_arg_lists)), int64_t(uintptr_t(&ttd.call_arg_lists)));
+			store64_imm(int64_t(offsetof(JITCtx, call_mf_cache)), ttd.call_mf_count > 0 && ttd.call_mf_cache ? int64_t(uintptr_t(ttd.call_mf_cache)) : 0);
+			store32_imm(int64_t(offsetof(JITCtx, call_mf_count)), int64_t(ttd.call_mf_count));
+			store64_imm(int64_t(offsetof(JITCtx, call_native_methods)), ttd.call_native_count > 0 && ttd.call_native_methods ? int64_t(uintptr_t(ttd.call_native_methods)) : 0);
+			store32_imm(int64_t(offsetof(JITCtx, call_native_count)), int64_t(ttd.call_native_count));
+			store64_imm(int64_t(offsetof(JITCtx, prop_cache)), ttd.prop_cache_count > 0 && ttd.prop_cache ? int64_t(uintptr_t(ttd.prop_cache)) : 0);
+			store32_imm(int64_t(offsetof(JITCtx, prop_cache_count)), int64_t(ttd.prop_cache_count));
 			store64_imm(int64_t(offsetof(JITCtx, entry)), int64_t(uintptr_t(p_tentry)));
 			store64_from_ctx(int64_t(offsetof(JITCtx, owner_entry)), int64_t(offsetof(JITCtx, owner_entry)));
 			store64_from_ctx(int64_t(offsetof(JITCtx, members)), int64_t(offsetof(JITCtx, members)));
+			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(offsetof(JITCtx, debugger_active)), body.ctx_reg, 0, MIR_scale_t(1))));
+			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, ctx_base + int64_t(offsetof(JITCtx, debugger_active)), p_block_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
 			store64_block_addr(int64_t(offsetof(JITCtx, stack)), int64_t(sizeof(JITInlineBlock)) + int64_t(sizeof(Variant *)) * int64_t(p_target->_instruction_args_size));
 			store64_block_addr(int64_t(offsetof(JITCtx, retvalue)), int64_t(offsetof(JITInlineBlock, result)));
 			store64_block_addr(int64_t(offsetof(JITCtx, ip_ptr)), int64_t(offsetof(JITInlineBlock, ip)));
@@ -6142,6 +6153,23 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, int64_t(offsetof(JITCtx, members)), body.ctx_reg, 0, MIR_scale_t(1))));
 				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, ctx_base + int64_t(offsetof(JITCtx, members)), p_block_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
 			}
+			const auto copy64 = [&](int64_t p_off) {
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I64, p_off, body.ctx_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I64, ctx_base + p_off, p_block_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
+			};
+			const auto copy32 = [&](int64_t p_off) {
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->ia_reg), MIR_new_mem_op(ctx, MIR_T_I32, p_off, body.ctx_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, ctx_base + p_off, p_block_reg, 0, MIR_scale_t(1)), MIR_new_reg_op(ctx, build->ia_reg)));
+			};
+			copy64(int64_t(offsetof(JITCtx, shadow_constants_vec)));
+			copy64(int64_t(offsetof(JITCtx, call_arg_lists)));
+			copy64(int64_t(offsetof(JITCtx, call_mf_cache)));
+			copy32(int64_t(offsetof(JITCtx, call_mf_count)));
+			copy64(int64_t(offsetof(JITCtx, call_native_methods)));
+			copy32(int64_t(offsetof(JITCtx, call_native_count)));
+			copy64(int64_t(offsetof(JITCtx, prop_cache)));
+			copy32(int64_t(offsetof(JITCtx, prop_cache_count)));
+			copy32(int64_t(offsetof(JITCtx, debugger_active)));
 			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, ctx_base + int64_t(offsetof(JITCtx, deopt_ip)), p_block_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, 0)));
 			append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_mem_op(ctx, MIR_T_I32, ctx_base + int64_t(offsetof(JITCtx, defarg)), p_block_reg, 0, MIR_scale_t(1)), MIR_new_int_op(ctx, 0)));
 		};
@@ -6243,7 +6271,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		};
 		const auto emit_native_prep = [&](GDScriptFunction *p_target, GDScriptMIRJIT::Entry *p_tentry, MIR_reg_t p_block_reg, int p_callsite_args_id, int p_cur_ip, MIR_label_t p_fail_label, int p_argc, MIR_reg_t p_instance_reg = 0) {
 			const int32_t prep_vals[1] = { int32_t(p_callsite_args_id) };
-			const int prep_args_id = append_custom_args(body.entry, prep_vals, 1);
+			const int prep_args_id = append_custom_args(body.tier_data, prep_vals, 1);
 			const FastProbe &nprobe = fast_probe();
 			const int64_t variant_size = int64_t(sizeof(Variant));
 			const int64_t target_imm = int64_t(uintptr_t(p_target));
@@ -6372,7 +6400,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 		};
 		const auto emit_native_finish = [&](GDScriptFunction *p_target, MIR_reg_t p_block_reg, int p_dst_word, int p_cur_ip, MIR_label_t p_fail_label, MIR_label_t p_after_label, bool p_depth_counted, int p_result_type = -1) {
 			const int32_t finish_vals[1] = { int32_t(p_dst_word) };
-			const int finish_args_id = append_custom_args(body.entry, finish_vals, 1);
+			const int finish_args_id = append_custom_args(body.tier_data, finish_vals, 1);
 			const FastProbe &nprobe = fast_probe();
 			const int64_t variant_size = int64_t(sizeof(Variant));
 			const int64_t target_imm = int64_t(uintptr_t(p_target));
@@ -6501,6 +6529,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				child.build = build;
 				child.fn = p_target;
 				child.entry = p_tentry;
+				child.tier_data = body.tier_data;
 				child.code = p_target->_code_ptr;
 				child.prescan = &tpre;
 				child.ctx_reg = p_block_reg;
@@ -6554,7 +6583,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						}
 					}
 					const int32_t resume_vals[3] = { int32_t(stub.ip), int32_t(p_dst_word), int32_t(p_callsite_args_id) };
-					const int resume_args_id = append_custom_args(body.entry, resume_vals, 3);
+					const int resume_args_id = append_custom_args(body.tier_data, resume_vals, 3);
 					emit_dispatch_block(body.ctx_reg, JIT_KIND_INLINE_DEOPT_RESUME, resume_args_id, stub.ip, target_imm, p_block_reg);
 					promo_reload_typed_word(p_dst_word);
 					emit_jmp(p_after_label);
@@ -6796,7 +6825,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				promo_sync_loop(*body.promo->active_loop, true);
 			}
 			promo_sync_typed();
-			const int args_id = append_args_for(body.entry, body.code, p_cur_ip, p_incr);
+			const int args_id = append_args_for(body.tier_data, body.code, p_cur_ip, p_incr);
 			emit_dispatch_imm(body.ctx_reg, p_opcode, args_id, p_cur_ip, 0, 0);
 			emit_beq_imm(body.err3_label, 3, build->res_reg);
 			emit_bf(fail_for(p_cur_ip));
@@ -7210,7 +7239,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				promo_sync_loop(*body.promo->active_loop, true);
 			}
 			promo_sync_typed();
-			const int v_args_id = append_args_for(body.entry, body.code, p_cur_ip, p_incr);
+			const int v_args_id = append_args_for(body.tier_data, body.code, p_cur_ip, p_incr);
 			emit_dispatch_imm(body.ctx_reg, p_opcode, v_args_id, p_cur_ip, 0, 0);
 			emit_beq_imm(body.err3_label, 3, build->res_reg);
 			emit_bf(fail_for(p_cur_ip));
@@ -7772,6 +7801,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								opcode_c = s_op == Variant::OP_ADD ? MIR_DADD : s_op == Variant::OP_SUBTRACT ? MIR_DSUB : s_op == Variant::OP_MULTIPLY ? MIR_DMUL : MIR_DDIV;
 							}
 							append_insn(MIR_new_insn(ctx, opcode_c, MIR_new_reg_op(ctx, dst_comps[ci]), MIR_new_reg_op(ctx, scr_a), MIR_new_reg_op(ctx, scr_b)));
+							if (c_int) {
+								append_insn(MIR_new_insn(ctx, MIR_EXT32, MIR_new_reg_op(ctx, dst_comps[ci]), MIR_new_reg_op(ctx, dst_comps[ci])));
+							}
 						}
 						if (dst_is_temp) {
 							temp_struct_regs.insert(s_dst_slot, dst_comps);
@@ -7790,12 +7822,12 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 			if (opcode == GDScriptFunction::OPCODE_OPERATOR_VALIDATED) {
 				Variant folded;
 				if (try_fold_operator(body.fn->_constants_ptr, body.fn->_constant_count, body.fn->_operator_funcs_ptr, body.fn->_operator_funcs_count, bcode, cur_ip, folded)) {
-					const int shadow_idx = body.entry->shadow_constants.size();
-					body.entry->shadow_constants.push_back(folded);
+					const int shadow_idx = body.tier_data->shadow_constants.size();
+					body.tier_data->shadow_constants.push_back(folded);
 					const int shadow_word = shadow_idx | (JIT_ADDR_SHADOW * 16777216);
-					const int args_id = body.entry->call_arg_lists.size();
-					body.entry->call_arg_lists.resize(args_id + 1);
-					auto &args = body.entry->call_arg_lists.write[args_id];
+					const int args_id = body.tier_data->call_arg_lists.size();
+					body.tier_data->call_arg_lists.resize(args_id + 1);
+					auto &args = body.tier_data->call_arg_lists.write[args_id];
 					args.resize(2);
 					args.write[0] = int32_t(bcode[cur_ip + 3]);
 					args.write[1] = int32_t(shadow_word);
@@ -7817,14 +7849,14 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const MIR_label_t normal_label = MIR_new_label(ctx);
 					const MIR_label_t after_label = MIR_new_label(ctx);
 					const MIR_label_t finish_label = MIR_new_label(ctx);
-					const int callsite_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int callsite_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					const int32_t finish_vals[1] = { int32_t(desc.dst_word) };
-					const int finish_args_id = append_custom_args(body.entry, finish_vals, 1);
+					const int finish_args_id = append_custom_args(body.tier_data, finish_vals, 1);
 					const int64_t target_imm = int64_t(uintptr_t(desc.target));
 					promo_sync_typed_call_args(opcode, cur_ip, incr);
 					emit_inline_ctx_dynamic(desc.block_reg, true);
 					const int32_t fused_vals[2] = { int32_t(desc.name_idx), int32_t(callsite_args_id) };
-					const int fused_args_id = append_custom_args(body.entry, fused_vals, 2);
+					const int fused_args_id = append_custom_args(body.tier_data, fused_vals, 2);
 					emit_dispatch_block(body.ctx_reg, JIT_KIND_INLINE_GUARD_PREPARE, fused_args_id, cur_ip, target_imm, desc.block_reg);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_beq_imm(normal_label, 2, build->res_reg);
@@ -7927,7 +7959,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
 							promo_sync_typed();
-							const int boargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int boargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, boargs_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
@@ -8009,7 +8041,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
 							promo_sync_typed();
-							const int f_args = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int f_args = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, f_args, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
@@ -8222,12 +8254,12 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
 						promo_sync_typed();
-						const int vargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int vargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, vargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
 						if (vfuse.ok) {
-							const int vfargs2 = append_args_for(body.entry, bcode, vfuse.assign_ip, vfuse.assign_incr);
+							const int vfargs2 = append_args_for(body.tier_data, bcode, vfuse.assign_ip, vfuse.assign_incr);
 							emit_dispatch_imm(body.ctx_reg, vfuse.assign_op, vfargs2, vfuse.assign_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(vfuse.assign_ip));
@@ -8395,7 +8427,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						if (body.promo && body.promo->active && body.promo->active_loop) {
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
-						const int sargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int sargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, sargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -8562,7 +8594,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							emit_jmp(after_label);
 							append_insn(helper_label);
 							promo_sync_loop(*active_info, true);
-							const int pfargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int pfargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, pfargs_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
@@ -8697,7 +8729,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						if (body.promo && body.promo->active && body.promo->active_loop) {
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
-						const int cargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int cargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, cargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -8795,7 +8827,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					emit_jmp(after_label);
 					append_insn(helper_label);
 					promo_sync_typed();
-					const int fargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int fargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, fargs_id, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_bf(fail_for(cur_ip));
@@ -8913,7 +8945,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								emit_jmp(cache_init_label);
 							}
 							append_insn(helper_label);
-							const int phargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int phargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, phargs_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_beq_imm(fail_label, 0, build->res_reg);
@@ -8954,7 +8986,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							emit_jmp(after_label);
 							append_insn(helper_label);
 							promo_sync_loop(*pinfo, true);
-							const int phargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int phargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, phargs_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_beq_imm(fail_for(cur_ip), 0, build->res_reg);
@@ -8980,7 +9012,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							emit_jmp(after_label);
 							append_insn(helper_label);
 							promo_sync_loop(*pinfo, true);
-							const int phargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int phargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, phargs_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_beq_imm(fail_for(cur_ip), 0, build->res_reg);
@@ -9136,7 +9168,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						emit_jmp(after_label);
 					}
 					append_insn(helper_label);
-					const int hargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int hargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, hargs_id, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_beq_imm(fail_for(cur_ip), 0, build->res_reg);
@@ -9156,7 +9188,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				if (has_virtual_temps()) {
 					store_virtual_temps();
 				}
-				const int largs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+				const int largs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 				emit_dispatch_imm(body.ctx_reg, opcode, largs_id, cur_ip, 0, 0);
 				emit_beq_imm(body.err3_label, 3, build->res_reg);
 				emit_bf(fail_for(cur_ip));
@@ -9189,7 +9221,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						}
 						emit_jmp(body.err3_label);
 						append_insn(helper_label);
-						const int rargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int rargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, rargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -9237,7 +9269,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 					append_insn(helper_label);
 					promo_sync_loop(*active_info, true);
-					const int aargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int aargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, aargs_id, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_bf(fail_for(cur_ip));
@@ -9319,7 +9351,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					if (body.promo && body.promo->active && body.promo->active_loop) {
 						promo_sync_loop(*body.promo->active_loop, true);
 					}
-					const int jargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int jargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, jargs_id, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_beq_imm(fail_for(cur_ip), -1, build->res_reg);
@@ -9407,7 +9439,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 										promo_sync_loop(*body.promo->active_loop, true);
 									}
 									promo_sync_typed();
-									const int aargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+									const int aargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 									emit_dispatch_imm(body.ctx_reg, opcode, aargs_id, cur_ip, 0, 0);
 									emit_beq_imm(body.err3_label, 3, build->res_reg);
 									emit_bf(fail_for(cur_ip));
@@ -9502,7 +9534,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const MIR_label_t after_label = MIR_new_label(ctx);
 					const MIR_label_t finish_label = MIR_new_label(ctx);
 					pending_after_label = after_label;
-					const int callsite_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int callsite_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					if (body.promo && body.promo->active && body.promo->active_loop) {
 						const int icount = bcode[cur_ip + 1];
 						const int parc = icount >= 0 && incr > icount + 2 ? bcode[cur_ip + 2 + icount] : -1;
@@ -9578,7 +9610,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const MIR_label_t after_label = MIR_new_label(ctx);
 					const MIR_label_t finish_label = MIR_new_label(ctx);
 					pending_after_label = after_label;
-					const int callsite_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int callsite_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_native_script_guard(body.ctx_reg, normal_label, int64_t(uintptr_t(static_cast<Object *>(body.fn->get_script()))));
 					if (body.promo && body.promo->active && body.promo->active_loop) {
 						const int icount = bcode[cur_ip + 1];
@@ -9626,7 +9658,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					const MIR_label_t resume_label = MIR_new_label(ctx);
 					pending_after_label = after_label;
 					const int64_t target_imm = int64_t(uintptr_t(desc.target));
-					const int callsite_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int callsite_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_native_script_guard(body.ctx_reg, normal_label, int64_t(uintptr_t(static_cast<Object *>(body.fn->get_script()))));
 					if (desc.per_invocation) {
 						append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, build->outlined_depth_ptr_reg), MIR_new_int_op(ctx, int64_t((intptr_t)&gdjit_outlined_depth))));
@@ -9665,7 +9697,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					promo_reload_typed_word(desc.dst_word);
 					append_insn(resume_label);
 					const int32_t resume_vals[3] = { -1, int32_t(desc.dst_word), int32_t(callsite_args_id) };
-					const int resume_args_id = append_custom_args(body.entry, resume_vals, 3);
+					const int resume_args_id = append_custom_args(body.tier_data, resume_vals, 3);
 					emit_dispatch_block(body.ctx_reg, JIT_KIND_INLINE_DEOPT_RESUME, resume_args_id, cur_ip, target_imm, desc.block_reg);
 					emit_bf(call_fail_label);
 					promo_reload_typed_word(desc.dst_word);
@@ -9763,7 +9795,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
 						promo_sync_typed();
-						const int bitargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int bitargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, bitargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -10288,7 +10320,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						if (body.promo && body.promo->active && body.promo->active_loop) {
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
-						const int oargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int oargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, oargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -10378,7 +10410,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 					emit_jmp(after_label);
 					append_insn(helper_label);
-					const int aargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int aargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, aargs_id, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_bf(fail_for(cur_ip));
@@ -10582,6 +10614,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									}
 								}
 								append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, comp), MIR_new_reg_op(ctx, build->walk_reg)));
+								append_insn(MIR_new_insn(ctx, MIR_EXT32, MIR_new_reg_op(ctx, comp), MIR_new_reg_op(ctx, comp)));
 							} else {
 								if (src_at == GDScriptFunction::ADDR_TYPE_CONSTANT) {
 									const Variant &cv = body.fn->_constants_ptr[src_slot];
@@ -10640,7 +10673,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
 						promo_sync_typed();
-						const int mn_args = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int mn_args = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, mn_args, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -10828,7 +10861,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						promo_sync_loop(*body.promo->active_loop, true);
 					}
 					promo_sync_typed();
-					const int mn_args = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int mn_args = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, mn_args, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_bf(fail_for(cur_ip));
@@ -10888,7 +10921,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 						promo_sync_loop(*body.promo->active_loop, true);
 					}
 					promo_sync_typed();
-					const int gm_args = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int gm_args = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, gm_args, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_bf(fail_for(cur_ip));
@@ -11052,6 +11085,9 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 					if (ix_handled) {
 						if (!ix_get) {
+							if (ix_int) {
+								append_insn(MIR_new_insn(ctx, MIR_EXT32, MIR_new_reg_op(ctx, ix_comp_reg), MIR_new_reg_op(ctx, ix_comp_reg)));
+							}
 							promo_mark_dirty(body.promo, ix_base_slot, ix_comp);
 						}
 						continue;
@@ -11145,7 +11181,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
 						promo_sync_typed();
-						const int pk_args = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int pk_args = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, pk_args, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -11256,7 +11292,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							if (body.promo && body.promo->active && body.promo->active_loop) {
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
-							const int fl_get_args = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int fl_get_args = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, fl_get_args, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
@@ -11264,7 +11300,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								promo_reload_loop(*body.promo->active_loop);
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
-							const int fl_call_args = append_args_for(body.entry, bcode, fl_next_ip, fl_next_incr);
+							const int fl_call_args = append_args_for(body.tier_data, bcode, fl_next_ip, fl_next_incr);
 							emit_dispatch_imm(body.ctx_reg, GDScriptFunction::OPCODE_CALL_RETURN, fl_call_args, fl_next_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(fl_next_ip));
@@ -11716,7 +11752,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					if (body.promo && body.promo->active && body.promo->active_loop) {
 						promo_sync_loop(*body.promo->active_loop, true);
 					}
-					const int kargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+					const int kargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 					emit_dispatch_imm(body.ctx_reg, opcode, kargs_id, cur_ip, 0, 0);
 					emit_beq_imm(body.err3_label, 3, build->res_reg);
 					emit_bf(fail_for(cur_ip));
@@ -11776,7 +11812,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									promo_sync_loop(*body.promo->active_loop, true);
 								}
 								promo_sync_typed();
-								const int noargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+								const int noargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 								emit_dispatch_imm(body.ctx_reg, opcode, noargs_id, cur_ip, 0, 0);
 								emit_beq_imm(body.err3_label, 3, build->res_reg);
 								emit_bf(fail_for(cur_ip));
@@ -11845,10 +11881,10 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								const real_t rot_angle = real_t(double(body.fn->_constants_ptr[b_arg_slot]));
 								const real_t rot_sin = Math::sin(rot_angle);
 								const real_t rot_cos = Math::cos(rot_angle);
-								const int sin_shadow = body.entry->shadow_constants.size();
-								body.entry->shadow_constants.push_back(Variant(double(rot_sin)));
-								const int cos_shadow = body.entry->shadow_constants.size();
-								body.entry->shadow_constants.push_back(Variant(double(rot_cos)));
+								const int sin_shadow = body.tier_data->shadow_constants.size();
+								body.tier_data->shadow_constants.push_back(Variant(double(rot_sin)));
+								const int cos_shadow = body.tier_data->shadow_constants.size();
+								body.tier_data->shadow_constants.push_back(Variant(double(rot_cos)));
 								const int sin_word = sin_shadow | (JIT_ADDR_SHADOW * 16777216);
 								const int cos_word = cos_shadow | (JIT_ADDR_SHADOW * 16777216);
 								emit_ptr_compute(b_ret_word, build->ia_reg, fallthrough_label);
@@ -11901,12 +11937,12 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
 							promo_sync_typed();
-							const int rargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int rargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, rargs_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
 							if (rfuse.ok) {
-								const int rfargs2 = append_args_for(body.entry, bcode, rfuse.assign_ip, rfuse.assign_incr);
+								const int rfargs2 = append_args_for(body.tier_data, bcode, rfuse.assign_ip, rfuse.assign_incr);
 								emit_dispatch_imm(body.ctx_reg, rfuse.assign_op, rfargs2, rfuse.assign_ip, 0, 0);
 								emit_beq_imm(body.err3_label, 3, build->res_reg);
 								emit_bf(fail_for(rfuse.assign_ip));
@@ -12040,7 +12076,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									promo_sync_loop(*body.promo->active_loop, true);
 								}
 								promo_sync_typed();
-								const int d_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+								const int d_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 								emit_dispatch_imm(body.ctx_reg, opcode, d_args_id, cur_ip, 0, 0);
 								emit_beq_imm(body.err3_label, 3, build->res_reg);
 								emit_bf(fail_for(cur_ip));
@@ -12095,7 +12131,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
 							promo_sync_typed();
-							const int crargs = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int crargs = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, crargs, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
@@ -12268,7 +12304,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 										promo_sync_loop(*body.promo->active_loop, true);
 									}
 									promo_sync_typed();
-									const int m_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+									const int m_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 									emit_dispatch_imm(body.ctx_reg, opcode, m_args_id, cur_ip, 0, 0);
 									emit_beq_imm(body.err3_label, 3, build->res_reg);
 									emit_bf(fail_for(cur_ip));
@@ -12369,7 +12405,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									promo_sync_loop(*body.promo->active_loop, true);
 								}
 								promo_sync_typed();
-								const int g_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+								const int g_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 								emit_dispatch_imm(body.ctx_reg, opcode, g_args_id, cur_ip, 0, 0);
 								emit_beq_imm(body.err3_label, 3, build->res_reg);
 								emit_bf(fail_for(cur_ip));
@@ -12470,7 +12506,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 									promo_sync_loop(*body.promo->active_loop, true);
 								}
 								promo_sync_typed();
-								const int s_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+								const int s_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 								emit_dispatch_imm(body.ctx_reg, opcode, s_args_id, cur_ip, 0, 0);
 								emit_beq_imm(body.err3_label, 3, build->res_reg);
 								emit_bf(fail_for(cur_ip));
@@ -12859,7 +12895,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 								promo_sync_loop(*body.promo->active_loop, true);
 							}
 							promo_sync_typed();
-							const int u_args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+							const int u_args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 							emit_dispatch_imm(body.ctx_reg, opcode, u_args_id, cur_ip, 0, 0);
 							emit_beq_imm(body.err3_label, 3, build->res_reg);
 							emit_bf(fail_for(cur_ip));
@@ -13042,7 +13078,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 							promo_sync_loop(*body.promo->active_loop, true);
 						}
 						promo_sync_typed();
-						const int cargs_id = append_args_for(body.entry, bcode, cur_ip, incr);
+						const int cargs_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 						emit_dispatch_imm(body.ctx_reg, opcode, cargs_id, cur_ip, 0, 0);
 						emit_beq_imm(body.err3_label, 3, build->res_reg);
 						emit_bf(fail_for(cur_ip));
@@ -13300,7 +13336,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 					}
 				}
 			}
-			const int args_id = append_args_for(body.entry, bcode, cur_ip, incr);
+			const int args_id = append_args_for(body.tier_data, bcode, cur_ip, incr);
 			const bool promo_call_sync = body.promo && body.promo->active && body.promo->active_loop && promo_is_call_op(opcode);
 			const bool promo_generic_sync = ((body.promo && body.promo->active && body.promo->active_loop) || body.typed_active) && !promo_call_sync;
 			if (promo_call_sync) {
@@ -13410,6 +13446,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	top_body.build = build;
 	top_body.fn = p_fn;
 	top_body.entry = &p_entry;
+	top_body.tier_data = build->tier_data;
 	top_body.code = code;
 	top_body.prescan = &top_prescan;
 	top_body.ctx_reg = build->ctx_reg;
@@ -13607,8 +13644,7 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 				}
 			}
 			if (top_body.flag_reg) {
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, top_body.flag_reg), MIR_new_int_op(ctx, int64_t((intptr_t)&gdjit_debugger_active_flag))));
-				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, top_body.flag_reg), MIR_new_mem_op(ctx, MIR_T_I32, 0, top_body.flag_reg, 0, MIR_scale_t(1))));
+				append_insn(MIR_new_insn(ctx, MIR_MOV, MIR_new_reg_op(ctx, top_body.flag_reg), MIR_new_mem_op(ctx, MIR_T_I32, int64_t(offsetof(JITCtx, debugger_active)), top_body.ctx_reg, 0, MIR_scale_t(1))));
 			}
 			emit_jmp(oc.resume_label);
 		}
@@ -13626,29 +13662,29 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	free_prescan(top_prescan);
 	memdelete(build);
 	{
-		const int mf_count = p_entry.call_arg_lists.size();
-		if (p_tier == TierMode::Tier1 && mf_count > 0) {
-			p_entry.call_mf_cache = memnew_arr(JITCacheSlot, mf_count);
-			p_entry.call_mf_count = mf_count;
-			p_entry.call_native_methods = memnew_arr(JITCacheSlot, mf_count);
-			p_entry.call_native_count = mf_count;
+		const int mf_count = td.call_arg_lists.size();
+		if (mf_count > 0) {
+			td.call_mf_cache = memnew_arr(JITCacheSlot, mf_count);
+			td.call_mf_count = mf_count;
+			td.call_native_methods = memnew_arr(JITCacheSlot, mf_count);
+			td.call_native_count = mf_count;
 			for (int i = 0; mf_count > i; i++) {
-				p_entry.call_mf_cache[i].seq.store(0, std::memory_order_relaxed);
-				p_entry.call_mf_cache[i].key.store(nullptr, std::memory_order_relaxed);
-				p_entry.call_mf_cache[i].value.store(nullptr, std::memory_order_relaxed);
-				p_entry.call_native_methods[i].seq.store(0, std::memory_order_relaxed);
-				p_entry.call_native_methods[i].key.store(nullptr, std::memory_order_relaxed);
-				p_entry.call_native_methods[i].value.store(nullptr, std::memory_order_relaxed);
+				td.call_mf_cache[i].seq.store(0, std::memory_order_relaxed);
+				td.call_mf_cache[i].key.store(nullptr, std::memory_order_relaxed);
+				td.call_mf_cache[i].value.store(nullptr, std::memory_order_relaxed);
+				td.call_native_methods[i].seq.store(0, std::memory_order_relaxed);
+				td.call_native_methods[i].key.store(nullptr, std::memory_order_relaxed);
+				td.call_native_methods[i].value.store(nullptr, std::memory_order_relaxed);
 			}
 		}
 		const int prop_count = prop_cache_used ? p_fn->_code_size : 0;
-		if (p_tier == TierMode::Tier1 && prop_count > 0) {
-			p_entry.prop_cache = memnew_arr(JITCacheSlot, prop_count);
-			p_entry.prop_cache_count = prop_count;
+		if (prop_count > 0) {
+			td.prop_cache = memnew_arr(JITCacheSlot, prop_count);
+			td.prop_cache_count = prop_count;
 			for (int i = 0; prop_count > i; i++) {
-				p_entry.prop_cache[i].seq.store(0, std::memory_order_relaxed);
-				p_entry.prop_cache[i].key.store(nullptr, std::memory_order_relaxed);
-				p_entry.prop_cache[i].value.store(nullptr, std::memory_order_relaxed);
+				td.prop_cache[i].seq.store(0, std::memory_order_relaxed);
+				td.prop_cache[i].key.store(nullptr, std::memory_order_relaxed);
+				td.prop_cache[i].value.store(nullptr, std::memory_order_relaxed);
 			}
 		}
 	}

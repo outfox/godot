@@ -22,10 +22,10 @@ class GDScriptInstance;
 
 enum class JITResult { Done = 0, Deopt = 1 };
 
-// Seqlock-published key/value cache slot. Readers accept a pair only if the
-// sequence number is unchanged and even across both loads; writers take the
-// odd sequence with a CAS so concurrent updates never publish a mismatched
-// key/value pair.
+// Seqlock-published key/value cache slot. Writers publish an odd sequence,
+// fence, store the pair, fence, then publish the next even sequence. Readers
+// acquire-load the sequence, load the pair, acquire-fence, then validate the
+// sequence so the payload cannot be observed across a concurrent update.
 struct JITCacheSlot {
 	std::atomic<uint32_t> seq{ 0 };
 	std::atomic<void *> key{ nullptr };
@@ -55,6 +55,7 @@ struct JITCtx {
 	int call_native_count = 0;
 	JITCacheSlot *prop_cache = nullptr;
 	int prop_cache_count = 0;
+	int32_t debugger_active = 0;
 	void *entry = nullptr; // GDScriptMIRJIT::Entry (opaque here)
 	void *owner_entry = nullptr; // Top-level Entry for inlined children (opaque here)
 };
@@ -136,6 +137,21 @@ public:
 		GDScriptFunction *target = nullptr;
 		String import_name;
 	};
+	// Everything emitted native code references at runtime. Tier 1 and tier 2
+	// each own a complete, immutable-after-build set so compiling one tier
+	// never reallocates storage another thread is reading.
+	struct TierData {
+		Vector<Variant> shadow_constants;
+		Vector<Vector<int32_t>> call_arg_lists;
+		Vector<OutlinedCall> outlined_calls;
+		int inline_site_count = 0;
+		JITCacheSlot *call_mf_cache = nullptr;
+		int call_mf_count = 0;
+		JITCacheSlot *call_native_methods = nullptr;
+		int call_native_count = 0;
+		JITCacheSlot *prop_cache = nullptr;
+		int prop_cache_count = 0;
+	};
 	struct SiteFeedback {
 		std::atomic<uint64_t> total{ 0 };
 		std::atomic<uint64_t> mask{ 0 };
@@ -155,15 +171,8 @@ public:
 		void *func_item = nullptr; // MIR_item_t
 		void *dispatch_proto = nullptr; // MIR_item_t
 		void *code = nullptr; // generated native code (JITResult (*)(void*))
-		Vector<Variant> shadow_constants;
-		Vector<Vector<int32_t>> call_arg_lists;
-		int inline_site_count = 0;
-		JITCacheSlot *call_mf_cache = nullptr;
-		int call_mf_count = 0;
-		JITCacheSlot *call_native_methods = nullptr;
-		int call_native_count = 0;
-		JITCacheSlot *prop_cache = nullptr;
-		int prop_cache_count = 0;
+		TierData tier1;
+		TierData tier2;
 		SiteFeedback *feedback = nullptr;
 		int feedback_size = 0;
 		std::atomic<uint64_t> exec_count{ 0 };
@@ -175,8 +184,9 @@ public:
 		void *tier2_func_item = nullptr;
 		std::atomic<int> tier2_state{ 0 };
 		std::atomic<uint64_t> samples_total{ 0 };
-		Vector<OutlinedCall> outlined_calls;
 		const int *fingerprint_code = nullptr;
+		TierData &tier_data(TierMode p_tier) { return p_tier == TierMode::Tier2 ? tier2 : tier1; }
+		const TierData &tier_data(TierMode p_tier) const { return p_tier == TierMode::Tier2 ? tier2 : tier1; }
 		int fingerprint_size = 0;
 		const Variant *fingerprint_consts = nullptr;
 		SafeNumeric<int32_t> active;
@@ -238,4 +248,5 @@ private:
 	static std::atomic<Entry *> hazard_slots[64];
 	bool hazard_contains(Entry *p_entry);
 	void sweep_retired_locked();
+	void retire_entry_locked(Entry *p_entry);
 };

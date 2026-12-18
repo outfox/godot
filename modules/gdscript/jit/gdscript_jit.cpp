@@ -11,7 +11,6 @@
 #include <cstring>
 
 extern "C" void gdjit_mir_finish_ctx(void *p_ctx);
-extern "C" volatile int32_t gdjit_debugger_active_flag;
 
 static GDScriptMIRJIT *singleton = nullptr;
 
@@ -59,6 +58,28 @@ static bool fingerprint_matches(const int *p_code, int p_size, const Variant *p_
 	return p_entry->fingerprint_code == p_code && p_entry->fingerprint_size == p_size && p_entry->fingerprint_consts == p_consts;
 }
 
+static void free_tier_data(GDScriptMIRJIT::TierData &p_data) {
+	if (p_data.call_mf_cache) {
+		memdelete_arr(p_data.call_mf_cache);
+		p_data.call_mf_cache = nullptr;
+	}
+	p_data.call_mf_count = 0;
+	if (p_data.call_native_methods) {
+		memdelete_arr(p_data.call_native_methods);
+		p_data.call_native_methods = nullptr;
+	}
+	p_data.call_native_count = 0;
+	if (p_data.prop_cache) {
+		memdelete_arr(p_data.prop_cache);
+		p_data.prop_cache = nullptr;
+	}
+	p_data.prop_cache_count = 0;
+	p_data.shadow_constants.clear();
+	p_data.call_arg_lists.clear();
+	p_data.outlined_calls.clear();
+	p_data.inline_site_count = 0;
+}
+
 void GDScriptMIRJIT::free_entry_mir(Entry &p_entry) {
 	if (p_entry.mir_ctx) {
 		gdjit_mir_finish_ctx(p_entry.mir_ctx);
@@ -68,21 +89,8 @@ void GDScriptMIRJIT::free_entry_mir(Entry &p_entry) {
 	p_entry.func_item = nullptr;
 	p_entry.dispatch_proto = nullptr;
 	p_entry.code = nullptr;
-	if (p_entry.call_mf_cache) {
-		memdelete_arr(p_entry.call_mf_cache);
-		p_entry.call_mf_cache = nullptr;
-	}
-	p_entry.call_mf_count = 0;
-	if (p_entry.call_native_methods) {
-		memdelete_arr(p_entry.call_native_methods);
-		p_entry.call_native_methods = nullptr;
-	}
-	p_entry.call_native_count = 0;
-	if (p_entry.prop_cache) {
-		memdelete_arr(p_entry.prop_cache);
-		p_entry.prop_cache = nullptr;
-	}
-	p_entry.prop_cache_count = 0;
+	free_tier_data(p_entry.tier1);
+	free_tier_data(p_entry.tier2);
 	if (p_entry.tier2_mir_ctx) {
 		gdjit_mir_finish_ctx(p_entry.tier2_mir_ctx);
 		p_entry.tier2_mir_ctx = nullptr;
@@ -265,13 +273,13 @@ GDScriptMIRJIT::Entry *GDScriptMIRJIT::find_entry(GDScriptFunction *p_fn) {
 const Vector<Vector<int32_t>> *GDScriptMIRJIT::call_arg_lists_for(GDScriptFunction *p_fn) {
 	MutexLock lock(mutex);
 	Entry *e = find_entry(p_fn);
-	return e ? &e->call_arg_lists : nullptr;
+	return e ? &e->tier1.call_arg_lists : nullptr;
 }
 
 int GDScriptMIRJIT::inline_site_count_for(GDScriptFunction *p_fn) {
 	MutexLock lock(mutex);
 	Entry *e = find_entry(p_fn);
-	return e ? e->inline_site_count : 0;
+	return e ? e->tier1.inline_site_count : 0;
 }
 
 std::atomic<GDScriptMIRJIT::Entry *> GDScriptMIRJIT::hazard_slots[64];
@@ -293,6 +301,24 @@ void GDScriptMIRJIT::sweep_retired_locked() {
 			retired.remove_at(i);
 		}
 	}
+}
+
+void GDScriptMIRJIT::retire_entry_locked(Entry *p_entry) {
+	p_entry->retired.store(true, std::memory_order_release);
+	retired.push_back(p_entry);
+	sweep_retired_locked();
+}
+
+static void setup_tier_ctx(JITCtx &p_ctx, GDScriptMIRJIT::Entry *p_entry, bool p_tier2) {
+	GDScriptMIRJIT::TierData &td = p_entry->tier_data(p_tier2 ? GDScriptMIRJIT::TierMode::Tier2 : GDScriptMIRJIT::TierMode::Tier1);
+	p_ctx.shadow_constants_vec = &td.shadow_constants;
+	p_ctx.call_arg_lists = &td.call_arg_lists;
+	p_ctx.call_mf_cache = td.call_mf_cache;
+	p_ctx.call_mf_count = td.call_mf_count;
+	p_ctx.call_native_methods = td.call_native_methods;
+	p_ctx.call_native_count = td.call_native_count;
+	p_ctx.prop_cache = td.prop_cache;
+	p_ctx.prop_cache_count = td.prop_cache_count;
 }
 
 JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
@@ -345,14 +371,7 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 						tier2_used = true;
 					}
 				}
-				p_ctx.shadow_constants_vec = &entry->shadow_constants;
-				p_ctx.call_arg_lists = &entry->call_arg_lists;
-				p_ctx.call_mf_cache = entry->call_mf_cache;
-				p_ctx.call_mf_count = entry->call_mf_count;
-				p_ctx.call_native_methods = entry->call_native_methods;
-				p_ctx.call_native_count = entry->call_native_count;
-				p_ctx.prop_cache = entry->prop_cache;
-				p_ctx.prop_cache_count = entry->prop_cache_count;
+				setup_tier_ctx(p_ctx, entry, tier2_used);
 				hazard_depth++;
 			} else {
 				hazard_slots[my_slot].store(nullptr, std::memory_order_release);
@@ -371,13 +390,7 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 			epoch.increment();
 			p_fn->mir_cache_entry.store(nullptr, std::memory_order_release);
 			entries.erase(p_fn);
-			if (e->active.get()) {
-				e->retired = true;
-				retired.push_back(e);
-			} else {
-				free_entry_mir(*e);
-				memdelete(e);
-			}
+			retire_entry_locked(e);
 			e = nullptr;
 		}
 		if (!e) {
@@ -415,17 +428,10 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 		entry->active.increment();
 		p_ctx.entry = entry;
 		p_ctx.owner_entry = entry;
-		p_ctx.shadow_constants_vec = &entry->shadow_constants;
-		p_ctx.call_arg_lists = &entry->call_arg_lists;
-				p_ctx.call_mf_cache = entry->call_mf_cache;
-				p_ctx.call_mf_count = entry->call_mf_count;
-				p_ctx.call_native_methods = entry->call_native_methods;
-				p_ctx.call_native_count = entry->call_native_count;
-				p_ctx.prop_cache = entry->prop_cache;
-				p_ctx.prop_cache_count = entry->prop_cache_count;
+		setup_tier_ctx(p_ctx, entry, tier2_used);
 		p_fn->mir_cache_entry.store(entry, std::memory_order_release);
 	}
-	gdjit_debugger_active_flag = EngineDebugger::is_active() ? 1 : 0;
+	p_ctx.debugger_active = EngineDebugger::is_active() ? 1 : 0;
 	typedef JITResult (*NativeFn)(void *);
 	JITResult result = reinterpret_cast<NativeFn>(code)(&p_ctx);
 	if (tier2_used && result == JITResult::Deopt && entry) {
@@ -435,13 +441,16 @@ JITResult GDScriptMIRJIT::execute(GDScriptFunction *p_fn, JITCtx &p_ctx) {
 			entry->tier2_state.store(3, std::memory_order_release);
 		}
 	}
+	// Read retirement state while entry is still protected; never touch the
+	// entry after releasing the hazard or decrementing active below.
+	const bool was_retired = entry && entry->retired.load(std::memory_order_acquire);
 	if (my_slot >= 0) {
 		hazard_depth--;
 		hazard_slots[my_slot].store(nullptr, std::memory_order_release);
 	} else {
 		entry->active.decrement();
 	}
-	if (entry->retired.load(std::memory_order_acquire) && !entry->active.get()) {
+	if (was_retired) {
 		MutexLock lock(mutex);
 		sweep_retired_locked();
 	}
@@ -466,14 +475,5 @@ void GDScriptMIRJIT::erase(GDScriptFunction *p_fn) {
 	epoch.increment();
 	p_fn->mir_cache_entry.store(nullptr, std::memory_order_release);
 	entries.erase(p_fn);
-	if (e->active.get()) {
-		e->retired = true;
-		retired.push_back(e);
-	} else if (!hazard_contains(e)) {
-		free_entry_mir(*e);
-		memdelete(e);
-	} else {
-		e->retired = true;
-		retired.push_back(e);
-	}
+	retire_entry_locked(e);
 }

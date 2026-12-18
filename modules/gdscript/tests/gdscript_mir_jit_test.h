@@ -24,6 +24,9 @@
 
 #include "tests/test_macros.h"
 
+#include <atomic>
+#include <thread>
+
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
 namespace GDScriptTests {
 
@@ -62,6 +65,36 @@ func rec_loop(n: int, depth: int) -> int:
     var s := 0
     for i in n:
         s += rec_loop(1, depth - 1)
+    return s
+
+func component_named(n: int, value: int) -> int:
+    var v := Vector2i.ZERO
+    var result := 0
+    for i in n:
+        v.x = value
+        result += v.x
+    return result
+
+func component_indexed(n: int, value: int) -> int:
+    var v := Vector2i.ZERO
+    var result := 0
+    for i in n:
+        v[0] = value
+        result += v[0]
+    return result
+
+func component_arith(n: int, value: int) -> int:
+    var v := Vector2i(1, 2)
+    var result := 0
+    for i in n:
+        var z := v * value
+        result += z.x
+    return result
+
+func concurrent_op(a: int, b: int, n: int) -> int:
+    var s := 0
+    for i in n:
+        s += a + b
     return s
 
 class A:
@@ -210,6 +243,101 @@ func make_b_val(x: int) -> int:
 	// than accumulating native stack frames per iteration.
 	const Variant rec_result = obj->call("rec_loop", Variant(100000), Variant(1));
 	CHECK(int64_t(rec_result) == 0);
+
+	// Integer vector components must wrap to signed 32-bit both in the
+	// interpreter and in the promoted register path. Force the interpreter
+	// path first via the unsupported entry state, then restore it so the
+	// same calls run through generated native code.
+	constexpr int width_count = 7;
+	const int64_t width_values[width_count] = {
+		-2147483649LL, -2147483648LL, -1LL,
+		2147483647LL, 2147483648LL, 4294967296LL, 4294967297LL,
+	};
+	const char *width_fns[] = { "component_named", "component_indexed", "component_arith" };
+	for (const char *width_fn : width_fns) {
+		GDScriptFunction *width_function = gdscript->get_member_functions()[StringName(width_fn)];
+		REQUIRE(width_function != nullptr);
+		GDScriptMIRJIT::Entry *width_entry = jit->find_entry(width_function);
+		REQUIRE(width_entry != nullptr);
+		width_entry->state = GDScriptMIRJIT::State::Unsupported;
+		int64_t baselines[width_count];
+		for (int wi = 0; wi < width_count; wi++) {
+			const Variant res = obj->call(width_fn, Variant(7), Variant(width_values[wi]));
+			baselines[wi] = int64_t(res);
+		}
+		CHECK(width_entry->code == nullptr);
+		width_entry->state = GDScriptMIRJIT::State::Compiled;
+		for (int wi = 0; wi < width_count; wi++) {
+			const Variant res = obj->call(width_fn, Variant(7), Variant(width_values[wi]));
+			CHECK(int64_t(res) == baselines[wi]);
+		}
+		CHECK(width_entry->code != nullptr);
+		if (feedback_on && tier2_on) {
+			REQUIRE(jit->build_tier2_for_osr(width_entry, width_function));
+			CHECK(width_entry->tier2_state.load(std::memory_order_acquire) == 2);
+			CHECK(width_entry->tier2_code != nullptr);
+			for (int wi = 0; wi < width_count; wi++) {
+				const Variant res = obj->call(width_fn, Variant(7), Variant(width_values[wi]));
+				CHECK(int64_t(res) == baselines[wi]);
+			}
+		}
+	}
+
+	// Compile tier 2 from one worker while two workers execute the function
+	// on separate instances of the same script.
+	if (feedback_on && tier2_on) {
+		GDScriptFunction *concurrent_fn = gdscript->get_member_functions()["concurrent_op"];
+		REQUIRE(concurrent_fn != nullptr);
+		GDScriptMIRJIT::Entry *concurrent_entry = jit->find_entry(concurrent_fn);
+		REQUIRE(concurrent_entry != nullptr);
+		Ref<RefCounted> obj_a = memnew(RefCounted);
+		obj_a->set_script(gdscript);
+		Ref<RefCounted> obj_b = memnew(RefCounted);
+		obj_b->set_script(gdscript);
+		const int64_t expected_concurrent = 30;
+		std::atomic<int64_t> calls_a{ 0 };
+		std::atomic<int64_t> calls_b{ 0 };
+		std::atomic<int64_t> failures{ 0 };
+		std::atomic<bool> built{ false };
+		std::atomic<bool> stop{ false };
+		std::thread worker_a([&]() {
+			while (!stop.load(std::memory_order_relaxed)) {
+				const Variant r = obj_a->call("concurrent_op", Variant(1), Variant(2), Variant(10));
+				if (int64_t(r) != expected_concurrent) {
+					failures.fetch_add(1, std::memory_order_relaxed);
+				}
+				calls_a.fetch_add(1, std::memory_order_relaxed);
+			}
+		});
+		std::thread worker_b([&]() {
+			// Wait until the other worker is actively executing the function,
+			// then trigger publication of the tier-2 code while both run.
+			while (calls_a.load(std::memory_order_relaxed) < 16) {
+				std::this_thread::yield();
+			}
+			jit->build_tier2_for_osr(concurrent_entry, concurrent_fn);
+			built.store(true, std::memory_order_release);
+			while (!stop.load(std::memory_order_relaxed)) {
+				const Variant r = obj_b->call("concurrent_op", Variant(1), Variant(2), Variant(10));
+				if (int64_t(r) != expected_concurrent) {
+					failures.fetch_add(1, std::memory_order_relaxed);
+				}
+				calls_b.fetch_add(1, std::memory_order_relaxed);
+			}
+		});
+		while (!built.load(std::memory_order_acquire)) {
+			std::this_thread::yield();
+		}
+		while (calls_a.load(std::memory_order_relaxed) < 256 || calls_b.load(std::memory_order_relaxed) < 256) {
+			std::this_thread::yield();
+		}
+		stop.store(true, std::memory_order_relaxed);
+		worker_a.join();
+		worker_b.join();
+		CHECK(failures.load(std::memory_order_relaxed) == 0);
+		CHECK(concurrent_entry->tier2_state.load(std::memory_order_acquire) == 2);
+		CHECK(concurrent_entry->tier2_code != nullptr);
+	}
 }
 
 } // namespace GDScriptTests

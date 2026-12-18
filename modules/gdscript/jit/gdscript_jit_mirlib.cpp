@@ -80,8 +80,9 @@ void *GDScriptMIRJIT::emit_native(Entry &p_entry, String &r_error, TierMode p_ti
 		r_error = "missing libmir state";
 		return nullptr;
 	}
-	for (int oi = 0; p_entry.outlined_calls.size() > oi; oi++) {
-		const OutlinedCall &oc = p_entry.outlined_calls[oi];
+	const TierData &td = p_entry.tier_data(p_tier);
+	for (int oi = 0; td.outlined_calls.size() > oi; oi++) {
+		const OutlinedCall &oc = td.outlined_calls[oi];
 		Entry *te = find_entry(oc.target);
 		if (!te || !te->mir_built) {
 			r_error = "outlined call target missing";

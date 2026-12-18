@@ -271,9 +271,19 @@ int64_t GDScriptMIRJIT::inline_prepare_common(JITCtx *p_ctx, int32_t p_callsite_
 		cctx.instance = instance;
 		cctx.script = target->get_script();
 		cctx.constants = target->_constants_ptr;
-		cctx.shadow_constants_vec = &entry->shadow_constants;
+		// Inlined code was lifted into the caller's tier, so all argument
+		// lists, shadow constants, and caches must be the caller's tier data.
+		cctx.shadow_constants_vec = p_ctx->shadow_constants_vec;
 		cctx.entry = entry;
-		cctx.call_arg_lists = &entry->call_arg_lists;
+		cctx.owner_entry = p_ctx->owner_entry ? p_ctx->owner_entry : p_ctx->entry;
+		cctx.call_arg_lists = p_ctx->call_arg_lists;
+		cctx.call_mf_cache = p_ctx->call_mf_cache;
+		cctx.call_mf_count = p_ctx->call_mf_count;
+		cctx.call_native_methods = p_ctx->call_native_methods;
+		cctx.call_native_count = p_ctx->call_native_count;
+		cctx.prop_cache = p_ctx->prop_cache;
+		cctx.prop_cache_count = p_ctx->prop_cache_count;
+		cctx.debugger_active = p_ctx->debugger_active;
 		cctx.members = instance ? instance->members.ptr() : nullptr;
 		cctx.ip_ptr = &block->ip;
 		cctx.line_ptr = &block->line;
@@ -535,11 +545,6 @@ extern "C" void gdjit_variant_dtor(void *p_slot) {
 	}
 	((Variant *)p_slot)->~Variant();
 }
-// Set from GDScriptMIRJIT::execute() and refreshed on every dispatch call.
-// Native-emitted OPCODE_LINE stores skip the poll helper while this is 0
-// (no debugger attached when native code started); a debugger attaching
-// mid-execution is picked up at the next dispatch call or JIT entry.
-extern "C" volatile int32_t gdjit_debugger_active_flag = 0;
 extern "C" volatile int32_t gdjit_outlined_depth = 0;
 
 static void record_call_target(JITCtx *p_ctx, int p_ip, GDScriptFunction *p_fn) {
@@ -2202,6 +2207,10 @@ static bool jit_cache_lookup(JITCacheSlot *p_cache, int64_t p_index, int64_t p_c
 		return false;
 	}
 	const JITCacheSlot &slot = p_cache[p_index];
+	// Seqlock reader: the first acquire load orders the payload reads after it
+	// when the sequence is already published; the fence before the final
+	// sequence load is required on weakly ordered CPUs so the payload reads
+	// cannot be reordered past the validation load.
 	const uint32_t s0 = slot.seq.load(std::memory_order_acquire);
 	if (s0 & 1u) {
 		return false;
@@ -2210,7 +2219,8 @@ static bool jit_cache_lookup(JITCacheSlot *p_cache, int64_t p_index, int64_t p_c
 		return false;
 	}
 	void *v = slot.value.load(std::memory_order_relaxed);
-	const uint32_t s1 = slot.seq.load(std::memory_order_acquire);
+	std::atomic_thread_fence(std::memory_order_acquire);
+	const uint32_t s1 = slot.seq.load(std::memory_order_relaxed);
 	if (s0 != s1 || (s1 & 1u) || !v) {
 		return false;
 	}
@@ -2230,8 +2240,12 @@ static void jit_cache_store(JITCacheSlot *p_cache, int64_t p_index, int64_t p_co
 	if (!slot.seq.compare_exchange_strong(s, s + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
 		return;
 	}
+	// Publish the odd sequence before the payload stores, then publish the
+	// payload before the even sequence (store-store ordering on weak CPUs).
+	std::atomic_thread_fence(std::memory_order_release);
 	slot.key.store(p_key, std::memory_order_relaxed);
 	slot.value.store(p_value, std::memory_order_relaxed);
+	std::atomic_thread_fence(std::memory_order_release);
 	slot.seq.store(s + 2, std::memory_order_release);
 }
 
