@@ -550,12 +550,8 @@ namespace Godot.Bridge
             _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
             try
             {
-                if (_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
-                {
-                    // Use existing
-                    NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
+                if (_scriptTypeBiMap.TryGetScriptRef(scriptType, outScript))
                     return;
-                }
 
                 // This path is slower, but it's only executed for the first instantiation of the type
                 CreateScriptBridgeForType(scriptType, outScript);
@@ -578,10 +574,8 @@ namespace Godot.Bridge
                 _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
                 try
                 {
-                    if (_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
+                    if (_scriptTypeBiMap.TryGetScriptRef(scriptType, outScript))
                     {
-                        // Use existing
-                        NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
                         scriptPath = null;
                         return false;
                     }
@@ -702,7 +696,6 @@ namespace Godot.Bridge
         [UnmanagedCallersOnly]
         internal static void RemoveScriptBridge(IntPtr scriptPtr)
         {
-            _scriptTypeBiMap.ReadWriteLock.EnterWriteLock();
             try
             {
                 _scriptTypeBiMap.Remove(scriptPtr);
@@ -710,10 +703,6 @@ namespace Godot.Bridge
             catch (Exception e)
             {
                 ExceptionUtils.LogException(e);
-            }
-            finally
-            {
-                _scriptTypeBiMap.ReadWriteLock.ExitWriteLock();
             }
         }
 

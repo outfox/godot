@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using Godot.NativeInterop;
 
 namespace Godot.Bridge;
 
@@ -38,8 +39,16 @@ public static partial class ScriptManagerBridge
 
         public void Remove(IntPtr scriptPtr)
         {
-            if (_scriptTypeMap.Remove(scriptPtr, out Type? scriptType))
-                _ = _typeScriptMap.Remove(scriptType);
+            ReadWriteLock.EnterWriteLock();
+            try
+            {
+                if (_scriptTypeMap.Remove(scriptPtr, out Type? scriptType))
+                    _ = _typeScriptMap.Remove(scriptType);
+            }
+            finally
+            {
+                ReadWriteLock.ExitWriteLock();
+            }
         }
 
         public bool RemoveByScriptType(Type scriptType, out IntPtr scriptPtr)
@@ -62,9 +71,20 @@ public static partial class ScriptManagerBridge
             [MaybeNullWhen(false)] [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] out Type scriptType) =>
             _scriptTypeMap.TryGetValue(scriptPtr, out scriptType);
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool TryGetScriptPtr(Type scriptType, out IntPtr scriptPtr) =>
-            _typeScriptMap.TryGetValue(scriptType, out scriptPtr);
+        public unsafe bool TryGetScriptRef(Type scriptType, godot_ref* outScript)
+        {
+            Debug.Assert(ReadWriteLock.IsUpgradeableReadLockHeld);
+            if (!_typeScriptMap.TryGetValue(scriptType, out IntPtr scriptPtr))
+                return false;
+
+            NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
+            if (!outScript->IsNull)
+                return true;
+
+            // Final release is waiting to unregister. Remove both entries now so its later removal is a no-op.
+            Remove(scriptPtr);
+            return false;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsScriptRegistered(IntPtr scriptPtr) => _scriptTypeMap.ContainsKey(scriptPtr);
