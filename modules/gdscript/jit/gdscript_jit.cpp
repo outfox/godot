@@ -126,8 +126,8 @@ static void alloc_feedback_for(GDScriptMIRJIT::Entry *p_entry, int p_code_size) 
 		fb.top2_count.store(0, std::memory_order_relaxed);
 		fb.call_target.store(nullptr, std::memory_order_relaxed);
 		fb.call_target_conflict.store(0, std::memory_order_relaxed);
-		fb.top1_type = -1;
-		fb.top2_type = -1;
+		fb.top1_type.store(-1, std::memory_order_relaxed);
+		fb.top2_type.store(-1, std::memory_order_relaxed);
 	}
 }
 void GDScriptMIRJIT::maybe_build_tier2_locked(Entry *p_entry, GDScriptFunction *p_fn, bool p_force) {

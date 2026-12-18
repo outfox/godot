@@ -97,6 +97,16 @@ func concurrent_op(a: int, b: int, n: int) -> int:
         s += a + b
     return s
 
+func osr_leaf(x: int) -> int:
+    return x + 1
+
+func osr_call_op(n: int) -> int:
+    var o = self
+    var s := 0
+    for i in range(n):
+        s += o.osr_leaf(1)
+    return s
+
 class A:
     func leaf(x: int) -> int:
         return x * 3
@@ -337,6 +347,22 @@ func make_b_val(x: int) -> int:
 		CHECK(failures.load(std::memory_order_relaxed) == 0);
 		CHECK(concurrent_entry->tier2_state.load(std::memory_order_acquire) == 2);
 		CHECK(concurrent_entry->tier2_code != nullptr);
+	}
+
+	// OSR transfers from tier-1 native code into tier-2 code mid-call; the
+	// tier-2 code must see tier-2 constants, argument lists, and caches.
+	GDScriptFunction *osr_fn = gdscript->get_member_functions()["osr_call_op"];
+	REQUIRE(osr_fn != nullptr);
+	GDScriptMIRJIT::Entry *osr_entry = jit->find_entry(osr_fn);
+	REQUIRE(osr_entry != nullptr);
+	CHECK(int64_t(obj->call("osr_call_op", Variant(1))) == 2);
+	CHECK(osr_entry->code != nullptr);
+	CHECK(osr_entry->tier2_state.load(std::memory_order_acquire) == 0);
+	if (feedback_on && tier2_on) {
+		osr_entry->samples_total.store(200000, std::memory_order_relaxed);
+		CHECK(int64_t(obj->call("osr_call_op", Variant(70000))) == 140000);
+		CHECK(osr_entry->tier2_state.load(std::memory_order_acquire) == 2);
+		CHECK(osr_entry->tier2_code != nullptr);
 	}
 }
 

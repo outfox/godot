@@ -1708,7 +1708,7 @@ static int feedback_dominant(GDScriptMIRJIT::Entry *p_entry, int p_ip) {
 	if (total * 9 > top1 * 10) {
 		return -1;
 	}
-	return fb.top1_type;
+	return fb.top1_type.load(std::memory_order_relaxed);
 }
 static int dominant_return_type(GDScriptMIRJIT::Entry *p_entry, const LiftPrescan &p_pre) {
 	if (!p_entry || !p_entry->feedback) {

@@ -159,8 +159,8 @@ public:
 		std::atomic<uint32_t> top2_count{ 0 };
 		std::atomic<void *> call_target{ nullptr };
 		std::atomic<uint32_t> call_target_conflict{ 0 };
-		int32_t top1_type = -1;
-		int32_t top2_type = -1;
+		std::atomic<int32_t> top1_type{ -1 };
+		std::atomic<int32_t> top2_type{ -1 };
 	};
 	struct Entry {
 		State state = State::Uncompiled;

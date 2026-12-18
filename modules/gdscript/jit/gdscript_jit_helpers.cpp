@@ -391,7 +391,7 @@ GDScriptInstance *GDScriptMIRJIT::resolve_dynamic_inline_instance(const void *p_
 		return nullptr;
 	}
 	ScriptInstance *si = obj->get_script_instance();
-	if (!si) {
+	if (!si || si->is_placeholder() || si->get_language() != GDScriptLanguage::get_singleton()) {
 		return nullptr;
 	}
 	GDScript *gscr = Object::cast_to<GDScript>(si->get_script());
@@ -605,15 +605,15 @@ static void record_feedback(JITCtx *p_ctx, int p_ip, int p_type1, int p_type2) {
 	if (0 > p_type1) {
 		return;
 	}
-	if (p_type1 == fb.top1_type) {
+	if (p_type1 == fb.top1_type.load(std::memory_order_relaxed)) {
 		fb.top1_count.fetch_add(1, std::memory_order_relaxed);
-	} else if (p_type1 == fb.top2_type) {
+	} else if (p_type1 == fb.top2_type.load(std::memory_order_relaxed)) {
 		fb.top2_count.fetch_add(1, std::memory_order_relaxed);
 	} else if (fb.top1_count.load(std::memory_order_relaxed) == 0) {
-		fb.top1_type = p_type1;
+		fb.top1_type.store(p_type1, std::memory_order_relaxed);
 		fb.top1_count.store(1, std::memory_order_relaxed);
 	} else {
-		fb.top2_type = p_type1;
+		fb.top2_type.store(p_type1, std::memory_order_relaxed);
 		fb.top2_count.store(1, std::memory_order_relaxed);
 	}
 }
@@ -2486,8 +2486,33 @@ extern "C" int64_t gdjit_loop_osr(void *p_ctx_v, int64_t p_resume_ip) {
 		return -1;
 	}
 	ctx->osr_ip = int(p_resume_ip);
+	const GDScriptMIRJIT::TierData &td = entry->tier2;
+	const Vector<Variant> *prev_shadow = ctx->shadow_constants_vec;
+	const Vector<Vector<int32_t>> *prev_args = ctx->call_arg_lists;
+	JITCacheSlot *prev_mf_cache = ctx->call_mf_cache;
+	int prev_mf_count = ctx->call_mf_count;
+	JITCacheSlot *prev_native_cache = ctx->call_native_methods;
+	int prev_native_count = ctx->call_native_count;
+	JITCacheSlot *prev_prop_cache = ctx->prop_cache;
+	int prev_prop_count = ctx->prop_cache_count;
+	ctx->shadow_constants_vec = &td.shadow_constants;
+	ctx->call_arg_lists = &td.call_arg_lists;
+	ctx->call_mf_cache = td.call_mf_cache;
+	ctx->call_mf_count = td.call_mf_count;
+	ctx->call_native_methods = td.call_native_methods;
+	ctx->call_native_count = td.call_native_count;
+	ctx->prop_cache = td.prop_cache;
+	ctx->prop_cache_count = td.prop_cache_count;
 	typedef JITResult (*NativeFn)(void *);
 	JITResult result = reinterpret_cast<NativeFn>(entry->tier2_code)(ctx);
+	ctx->shadow_constants_vec = prev_shadow;
+	ctx->call_arg_lists = prev_args;
+	ctx->call_mf_cache = prev_mf_cache;
+	ctx->call_mf_count = prev_mf_count;
+	ctx->call_native_methods = prev_native_cache;
+	ctx->call_native_count = prev_native_count;
+	ctx->prop_cache = prev_prop_cache;
+	ctx->prop_cache_count = prev_prop_count;
 	ctx->osr_ip = 0;
 	if (result == JITResult::Deopt) {
 		const uint64_t deopts = entry->tier2_deopts.fetch_add(1, std::memory_order_relaxed) + 1;
