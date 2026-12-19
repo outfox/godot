@@ -39,6 +39,10 @@
 // 2dog: hook GDScript compilation into the MIR JIT.
 #include "jit/gdscript_jit.h"
 #endif
+#ifdef TOOLS_ENABLED
+// 2dog: optional IR recorder for 2dog.gdscript compilation.
+#include "gdscript_ir_recorder.h"
+#endif
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -2292,7 +2296,11 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_script, const GDScriptParser::ClassNode *p_class, const GDScriptParser::FunctionNode *p_func, bool p_for_ready, bool p_for_lambda) {
 	r_error = OK;
 	CodeGen codegen;
+#ifdef TOOLS_ENABLED
+	codegen.generator = GDScriptIRRecorder::create_generator();
+#else
 	codegen.generator = memnew(GDScriptByteCodeGenerator);
+#endif
 
 	codegen.class_node = p_class;
 	codegen.script = p_script;
@@ -2556,7 +2564,11 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 GDScriptFunction *GDScriptCompiler::_make_static_initializer(Error &r_error, GDScript *p_script, const GDScriptParser::ClassNode *p_class) {
 	r_error = OK;
 	CodeGen codegen;
+#ifdef TOOLS_ENABLED
+	codegen.generator = GDScriptIRRecorder::create_generator();
+#else
 	codegen.generator = memnew(GDScriptByteCodeGenerator);
+#endif
 
 	codegen.class_node = p_class;
 	codegen.script = p_script;
@@ -3026,6 +3038,11 @@ Error GDScriptCompiler::_prepare_compilation(GDScript *p_script, const GDScriptP
 }
 
 Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state) {
+#ifdef TOOLS_ENABLED
+	if (GDScriptIRRecorder::is_recording()) {
+		GDScriptIRRecorder::begin_class_compilation(p_script);
+	}
+#endif
 	// Compile member functions, getters, and setters.
 	for (const GDScriptParser::ClassNode::Member &member : p_class->members) {
 		if (member.type == member.FUNCTION) {
@@ -3087,6 +3104,12 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
 #endif //DEBUG_ENABLED
 
 	has_static_data = p_class->has_static_data;
+
+#ifdef TOOLS_ENABLED
+	if (GDScriptIRRecorder::is_recording()) {
+		GDScriptIRRecorder::record_class_metadata(p_script, p_class);
+	}
+#endif
 
 	for (const GDScriptParser::ClassNode::Member &member : p_class->members) {
 		if (member.type != GDScriptParser::ClassNode::Member::CLASS) {

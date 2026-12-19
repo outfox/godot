@@ -78,6 +78,10 @@ class GDScript : public Script {
 	// 2dog: MIR JIT reads script/function internals during lifting.
 	friend class GDScriptMIRJIT;
 #endif
+#ifdef TOOLS_ENABLED
+	// 2dog: IR recorder serializes script metadata during --extract-gdscript-ir.
+	friend class GDScriptIRRecorder;
+#endif
 	friend class GDScriptLambdaCallable;
 	friend class GDScriptLambdaSelfCallable;
 	friend class GDScriptLanguage;

@@ -153,6 +153,9 @@
 
 #ifdef MODULE_GDSCRIPT_ENABLED
 #include "modules/gdscript/gdscript.h"
+#ifdef TOOLS_ENABLED
+#include "modules/gdscript/gdscript_ir_recorder.h"
+#endif // TOOLS_ENABLED
 #if defined(TOOLS_ENABLED) && !defined(GDSCRIPT_NO_LSP)
 #include "modules/gdscript/language_server/gdscript_language_server.h"
 #endif // TOOLS_ENABLED && !GDSCRIPT_NO_LSP
@@ -225,6 +228,9 @@ static bool auto_build_solutions = false;
 static String debug_server_uri;
 static bool wait_for_import = false;
 static bool restore_editor_window_layout = true;
+#ifdef MODULE_GDSCRIPT_ENABLED
+static String gdscript_ir_extract_path;
+#endif
 #ifndef DISABLE_DEPRECATED
 static int converter_max_kb_file = 4 * 1024; // 4MB
 static int converter_max_line_length = 100000;
@@ -346,6 +352,9 @@ static void reset_command_line_state() {
 	debug_server_uri = "";
 	wait_for_import = false;
 	restore_editor_window_layout = true;
+#ifdef MODULE_GDSCRIPT_ENABLED
+	gdscript_ir_extract_path = "";
+#endif
 #ifndef DISABLE_DEPRECATED
 	converter_max_kb_file = 4 * 1024;
 	converter_max_line_length = 100000;
@@ -1890,6 +1899,16 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			cmdline_tool = true;
 			wait_for_import = true;
 			quit_after = 1;
+#ifdef MODULE_GDSCRIPT_ENABLED
+		} else if (arg == "--extract-gdscript-ir") {
+			if (N) {
+				gdscript_ir_extract_path = N->get();
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing path argument after --extract-gdscript-ir, aborting.\n");
+				goto error;
+			}
+#endif
 		} else if (arg == "--export-release" || arg == "--export-debug" ||
 				arg == "--export-pack" || arg == "--export-patch") { // Export project
 			// Actually handling is done in start().
@@ -5503,6 +5522,15 @@ bool Main::iteration(double p_delta_seconds) {
 	if (wait_for_import && EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->doing_first_scan()) {
 		exit = false;
 	}
+#ifdef MODULE_GDSCRIPT_ENABLED
+	if (exit && !gdscript_ir_extract_path.is_empty()) {
+		String out_path = gdscript_ir_extract_path;
+		gdscript_ir_extract_path = "";
+		if (GDScriptIRRecorder::extract_project_to_file(out_path) != OK) {
+			OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+		}
+	}
+#endif
 #endif
 
 	if (fixed_fps != -1) {
