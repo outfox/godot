@@ -205,6 +205,7 @@ public:
 
 	static GDScriptMIRJIT *get_singleton();
 	static void lift_aot(GDScriptFunction *p_fn);
+	static void erase_if_initialized(GDScriptFunction *p_fn);
 	static void shutdown();
 
 	bool is_disabled() const { return disabled; }

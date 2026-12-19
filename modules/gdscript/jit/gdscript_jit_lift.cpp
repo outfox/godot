@@ -15,6 +15,7 @@
 #include "cstdint"
 #include "cstdio"
 #include "cstdarg"
+#include "cstdlib"
 #include "cstring"
 #include "functional"
 #include "mutex"
@@ -3804,7 +3805,8 @@ struct LiftBuild {
 
 thread_local LiftBuild *lift_tls = nullptr;
 
-void mir_lift_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
+// 2dog: libmir callbacks must never return and clang enforces it, so crash when no trap can unwind.
+void MIR_NO_RETURN mir_lift_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
 	// Nested errors (e.g. from MIR_finish cleanup on a half-built ctx)
 	// must not format %s args: libmir can pass pointers into freed
 	// state (curr_func after module teardown). Longjmp straight out.
@@ -3813,7 +3815,7 @@ void mir_lift_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
 		if (lift_tls) {
 			longjmp(lift_tls->jmp, 1);
 		}
-		return;
+		CRASH_NOW_MSG("Nested libmir error outside a trap.");
 	}
 	lift_error_depth++;
 	char buf[512];
@@ -3836,6 +3838,7 @@ void mir_lift_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
 		longjmp(lift_tls->jmp, 1);
 	}
 	if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_TRACE")) { fprintf(stderr, "GDScript MIR JIT lift: libmir error %d: %s\n", int(p_type), buf); }
+	CRASH_NOW_MSG(vformat("libmir error outside a trap: %s", buf));
 }
 
 } // namespace
@@ -4071,6 +4074,11 @@ HashSet<int> compute_temp_skip_set(const Vector<int> &p_temp_slots, const int *p
 	}
 	return result;
 }
+
+// 2dog: MSVC does not finish optimizing this 9,600-line function. It only builds MIR, so leave it unoptimized.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)
+#endif
 bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMode p_tier) {
 	LiftBuild *prev_lift_tls = lift_tls;
 	TierData &td = p_entry.tier_data(p_tier);
@@ -13694,3 +13702,6 @@ bool GDScriptMIRJIT::build_libmir(GDScriptFunction *p_fn, Entry &p_entry, TierMo
 	}
 	return true;
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)
+#endif

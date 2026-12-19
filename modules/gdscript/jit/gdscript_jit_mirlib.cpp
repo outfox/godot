@@ -14,14 +14,15 @@ static thread_local jmp_buf mir_jmp;
 static thread_local char mir_error_buf[512];
 static thread_local bool mir_trap_active = false;
 
-static void mir_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
+// 2dog: libmir callbacks must never return and clang enforces it, so crash when no trap can unwind.
+static void MIR_NO_RETURN mir_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
 	// See mir_lift_error_throw: never format nested errors.
 	static thread_local int mir_error_depth = 0;
 	if (mir_error_depth > 0) {
 		if (mir_trap_active) {
 			longjmp(mir_jmp, 1);
 		}
-		return;
+		CRASH_NOW_MSG("Nested libmir error outside a trap.");
 	}
 	mir_error_depth++;
 	va_list ap;
@@ -33,6 +34,7 @@ static void mir_error_throw(MIR_error_type_t p_type, const char *p_fmt, ...) {
 	if (mir_trap_active) {
 		longjmp(mir_jmp, 1);
 	}
+	CRASH_NOW_MSG(vformat("libmir error outside a trap: %s", mir_error_buf));
 }
 
 extern "C" void gdjit_mir_finish_ctx(void *p_ctx) {

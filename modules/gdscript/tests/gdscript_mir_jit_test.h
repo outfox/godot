@@ -22,9 +22,12 @@
 #include "../gdscript.h"
 #include "../jit/gdscript_jit.h"
 
+#include "core/os/os.h"
 #include "tests/test_macros.h"
 
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <thread>
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
@@ -147,12 +150,44 @@ func make_b_val(x: int) -> int:
 
 	GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
 	REQUIRE(jit != nullptr);
+
+	struct ScopedJITToggle {
+		bool restore = false;
+		bool prev = false;
+		~ScopedJITToggle() {
+			if (restore) {
+				OS::get_singleton()->set_gdscript_jit_enabled(prev);
+				GDScriptMIRJIT::shutdown();
+			}
+		}
+	} jit_guard;
+
 	if (jit->is_disabled()) {
-		Ref<RefCounted> obj = memnew(RefCounted);
-		obj->set_script(gdscript);
-		const Variant arith_result = obj->call("arith", Variant(1000));
-		CHECK(int64_t(arith_result) == 499500);
-		return;
+		GDScriptFunction *disabled_arith_fn = gdscript->get_member_functions()["arith"];
+		REQUIRE(disabled_arith_fn != nullptr);
+		CHECK(jit->find_entry(disabled_arith_fn) == nullptr);
+		Ref<RefCounted> disabled_obj = memnew(RefCounted);
+		disabled_obj->set_script(gdscript);
+		const Variant disabled_arith_result = disabled_obj->call("arith", Variant(1000));
+		CHECK(int64_t(disabled_arith_result) == 499500);
+		disabled_obj.unref(); // 2dog: reload() below refuses to run while the script has instances.
+
+		const char *env = std::getenv("GODOT_GDSCRIPT_MIR_JIT");
+		if (env && std::strcmp(env, "0") == 0) {
+			return;
+		}
+		// Default runs have --jit off; toggle it on to exercise the JIT below.
+		jit_guard.prev = OS::get_singleton()->is_gdscript_jit_enabled();
+		jit_guard.restore = true;
+		OS::get_singleton()->set_gdscript_jit_enabled(true);
+		GDScriptMIRJIT::shutdown();
+		ERR_PRINT_OFF;
+		const Error jit_reload_err = gdscript->reload();
+		ERR_PRINT_ON;
+		REQUIRE_MESSAGE(jit_reload_err == OK, "The script should recompile with JIT enabled.");
+		jit = GDScriptMIRJIT::get_singleton();
+		REQUIRE(jit != nullptr);
+		REQUIRE(!jit->is_disabled());
 	}
 
 	GDScriptFunction *arith_fn = gdscript->get_member_functions()["arith"];

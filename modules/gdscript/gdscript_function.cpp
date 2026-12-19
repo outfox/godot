@@ -221,9 +221,7 @@ GDScriptFunction::GDScriptFunction() {
 GDScriptFunction::~GDScriptFunction() {
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
 	// 2dog: invalidate the cached MIR entry for this function on teardown.
-	if (GDScriptMIRJIT::get_singleton()) {
-		GDScriptMIRJIT::get_singleton()->erase(this);
-	}
+	GDScriptMIRJIT::erase_if_initialized(this);
 #endif
 	get_script()->member_functions.erase(name);
 

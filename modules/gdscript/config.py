@@ -6,12 +6,12 @@ def can_build(env, platform):
 def get_opts(platform):
     from SCons.Variables import BoolVariable
 
-    # 2dog: opt-in experimental MIR JIT build option.
+    # 2dog: MIR JIT is compiled in by default on desktop platforms (x86_64/arm64).
     return [
         BoolVariable(
             "gdscript_mir_jit",
-            "Build experimental MIR-based GDScript runtime JIT (x86_64/arm64)",
-            False,
+            "Build experimental MIR-based GDScript runtime JIT (desktop x86_64/arm64)",
+            platform in ("windows", "linuxbsd", "macos"),
         ),
     ]
 

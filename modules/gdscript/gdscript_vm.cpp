@@ -720,7 +720,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
 	// 2dog: execute hot functions through the MIR JIT; deopt resumes the interpreter.
-	if (!p_state) {
+	if (!p_state && OS::get_singleton()->is_gdscript_jit_enabled()) {
 		GDScriptMIRJIT *jit = GDScriptMIRJIT::get_singleton();
 		if (jit && !jit->is_disabled()) {
 			JITCtx ctx;
@@ -4022,8 +4022,10 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	OPCODES_OUT
 
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
 // 2dog: MIR JIT completion joins the normal interpreter epilogue.
 mir_jit_done:
+#endif
 #ifdef DEBUG_ENABLED
 	if (GDScriptLanguage::get_singleton()->profiling) {
 		uint64_t time_taken = OS::get_singleton()->get_ticks_usec() - function_start_time;

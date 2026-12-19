@@ -37,6 +37,11 @@
 #include "gdscript_tokenizer_buffer.h"
 #include "gdscript_utility_functions.h"
 
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: tear down MIR JIT state when the module uninitializes.
+#include "jit/gdscript_jit.h"
+#endif
+
 #ifdef TOOLS_ENABLED
 #include "editor/gdscript_editor_language.h"
 #include "editor/gdscript_highlighter.h"
@@ -192,6 +197,10 @@ void uninitialize_gdscript_module(ModuleInitializationLevel p_level) {
 
 		GDScriptParser::cleanup();
 		GDScriptUtilityFunctions::unregister_functions();
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+		// 2dog: release MIR JIT state so libgodot restarts re-evaluate --jit.
+		GDScriptMIRJIT::shutdown();
+#endif
 	}
 
 #ifdef TOOLS_ENABLED

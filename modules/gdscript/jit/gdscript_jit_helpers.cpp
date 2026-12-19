@@ -107,6 +107,7 @@ Variant *GDScriptMIRJIT::resolve_addr(JITCtx *p_ctx, int32_t p_packed) {
 	}
 }
 
+#ifdef DEBUG_ENABLED
 static String jit_get_element_type(Variant::Type p_builtin, const StringName &p_native, const Ref<Script> &p_script) {
 	if (p_script.is_valid() && p_script->is_script_valid()) {
 		return GDScript::debug_get_script_name(p_script);
@@ -152,6 +153,12 @@ static String jit_get_var_type(const Variant *p_var) {
 	}
 	return basestr;
 }
+#else
+// 2dog: error_exit() ignores its message in release builds, as the VM does, so no type name is needed.
+static String jit_get_var_type(const Variant *p_var) {
+	return String();
+}
+#endif // DEBUG_ENABLED
 
 // Mirrors the VM error epilogue (gdscript_vm.cpp) for failures that already
 // produced observable output (underlying set/call error prints): helpers

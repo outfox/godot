@@ -5,6 +5,7 @@
 #include "../gdscript.h"
 
 #include "core/debugger/engine_debugger.h"
+#include "core/os/os.h"
 
 #include <cstdlib>
 #include <cstdio>
@@ -15,8 +16,9 @@ extern "C" void gdjit_mir_finish_ctx(void *p_ctx);
 static GDScriptMIRJIT *singleton = nullptr;
 
 GDScriptMIRJIT::GDScriptMIRJIT() {
+	const bool cli_enabled = OS::get_singleton() && OS::get_singleton()->is_gdscript_jit_enabled();
 	const char *env = std::getenv("GODOT_GDSCRIPT_MIR_JIT");
-	disabled = env && std::strcmp(env, "0") == 0;
+	disabled = !cli_enabled || (env && std::strcmp(env, "0") == 0);
 	const char *fb_env = std::getenv("GODOT_GDSCRIPT_MIR_JIT_FEEDBACK");
 	feedback_enabled.store(!(fb_env && std::strcmp(fb_env, "0") == 0), std::memory_order_relaxed);
 	const char *t2_env = std::getenv("GODOT_GDSCRIPT_MIR_JIT_TIER2");
@@ -45,6 +47,12 @@ GDScriptMIRJIT *GDScriptMIRJIT::get_singleton() {
 		singleton = memnew(GDScriptMIRJIT);
 	}
 	return singleton;
+}
+
+void GDScriptMIRJIT::erase_if_initialized(GDScriptFunction *p_fn) {
+	if (singleton && p_fn) {
+		singleton->erase(p_fn);
+	}
 }
 
 void GDScriptMIRJIT::shutdown() {
@@ -219,7 +227,7 @@ void GDScriptMIRJIT::maybe_build_tier2(Entry *p_entry, GDScriptFunction *p_fn) {
 }
 
 void GDScriptMIRJIT::lift_aot(GDScriptFunction *p_fn) {
-	if (!p_fn) {
+	if (!p_fn || !OS::get_singleton() || !OS::get_singleton()->is_gdscript_jit_enabled()) {
 		return;
 	}
 	GDScriptMIRJIT *jit = get_singleton();
