@@ -92,10 +92,14 @@ Dictionary serialize_type(const GDScriptDataType &p_type) {
 			d["kind"] = "builtin";
 			d["builtin"] = Variant::get_type_name(p_type.builtin_type);
 			break;
-		case GDScriptDataType::NATIVE:
+		case GDScriptDataType::NATIVE: {
 			d["kind"] = "native";
 			d["native"] = String(p_type.native_type);
-			break;
+			const ClassDB::APIType api = ClassDB::get_api_type(p_type.native_type);
+			if (api == ClassDB::API_EXTENSION || api == ClassDB::API_EDITOR_EXTENSION) {
+				d["extension"] = true;
+			}
+		} break;
 		case GDScriptDataType::SCRIPT:
 			d["kind"] = "script";
 			if (p_type.script_type) {
