@@ -321,6 +321,7 @@ public:
 
 	bool get_property_default_value(const StringName &p_property, Variant &r_value) const override;
 	void get_script_property_list(List<PropertyInfo> *r_list) const override;
+	void get_constants(HashMap<StringName, Variant> *r_constants) override;
 	void update_exports() override;
 
 	void get_members(HashSet<StringName> *r_members) override;

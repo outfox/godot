@@ -45,6 +45,7 @@
 #endif
 
 #ifdef TOOLS_ENABLED
+#include "core/os/os.h"
 #include "editor/gdscript_editor_language.h"
 #include "editor/gdscript_highlighter.h"
 #include "editor/gdscript_translation_parser_plugin.h"
@@ -93,10 +94,23 @@ class GDScriptExportPlugin : public EditorExportPlugin {
 
 	static constexpr EditorExportPreset::ScriptExportMode DEFAULT_SCRIPT_MODE = EditorExportPreset::MODE_SCRIPT_BINARY_TOKENS_COMPRESSED;
 	EditorExportPreset::ScriptExportMode script_mode = DEFAULT_SCRIPT_MODE;
+	HashSet<String> compiled_paths;
 
 protected:
 	virtual void _export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) override {
 		script_mode = DEFAULT_SCRIPT_MODE;
+		compiled_paths.clear();
+		const String manifest = OS::get_singleton()->get_environment("TWODOG_COMPILED_GDSCRIPT");
+		if (!manifest.is_empty()) {
+			Ref<FileAccess> file = FileAccess::open(manifest, FileAccess::READ);
+			ERR_FAIL_COND_MSG(file.is_null(), "Cannot read compiled GDScript manifest: " + manifest);
+			while (!file->eof_reached()) {
+				const String path = file->get_line().trim_prefix(String::chr(0xfeff));
+				if (path.begins_with("res://") && path.ends_with(".gd")) {
+					compiled_paths.insert(path);
+				}
+			}
+		}
 
 		const Ref<EditorExportPreset> &preset = get_export_preset();
 		if (preset.is_valid()) {
@@ -105,6 +119,11 @@ protected:
 	}
 
 	virtual void _export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) override {
+		if (compiled_paths.has(p_path)) {
+			add_file(p_path, String("# Compiled by 2dog\n").to_utf8_buffer(), false);
+			skip();
+			return;
+		}
 		if (p_path.get_extension() != "gd" || script_mode == EditorExportPreset::MODE_SCRIPT_TEXT) {
 			return;
 		}

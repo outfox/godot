@@ -2866,9 +2866,22 @@ bool CSharpScript::_callp_static(const CSharpScript *p_script, const StringName 
 		return false;
 	}
 
-	Variant ret;
 	return GDMonoCache::managed_callbacks.ScriptManagerBridge_CallStatic(
-			p_script, &p_method, p_args, p_argcount, &r_error, &ret);
+			p_script, &p_method, p_args, p_argcount, &r_error, &r_ret);
+}
+
+void CSharpScript::get_constants(HashMap<StringName, Variant> *r_constants) {
+	if (!get_path().ends_with(".gd")) {
+		return;
+	}
+	Callable::CallError error;
+	Variant result;
+	if (_callp_static(this, SNAME("@gd_constants"), nullptr, 0, error, result) && result.get_type() == Variant::DICTIONARY) {
+		const Dictionary constants = result;
+		for (const KeyValue<Variant, Variant> &entry : constants) {
+			r_constants->insert(entry.key, entry.value);
+		}
+	}
 }
 
 Variant CSharpScript::callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
