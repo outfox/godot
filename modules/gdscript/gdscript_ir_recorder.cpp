@@ -1243,7 +1243,7 @@ Error GDScriptIRRecorder::extract_project_to_file(const String &p_output_path) {
 	root["scripts"] = scripts_arr;
 	root["errors"] = errors;
 
-	String json = JSON::stringify(root, "  ", false);
+	String json = JSON::stringify(root, "  ", false, true);
 	Ref<FileAccess> out = FileAccess::open(p_output_path, FileAccess::WRITE);
 	if (out.is_null()) {
 		ERR_PRINT(vformat("GDScriptIRRecorder: failed to write '%s'.", p_output_path));
