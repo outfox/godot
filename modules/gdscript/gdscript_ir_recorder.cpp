@@ -19,6 +19,7 @@
 #include "core/io/json.h"
 #include "core/io/resource_loader.h"
 #include "core/object/method_bind.h"
+#include "core/variant/variant_utility.h"
 #include "core/version.h"
 
 namespace {
@@ -211,6 +212,8 @@ Dictionary serialize_variant(const Variant &p_val, int p_depth = 0) {
 		} break;
 		case Variant::ARRAY: {
 			Array src = p_val;
+			d["element_builtin"] = (int)src.get_typed_builtin();
+			d["element_class"] = String(src.get_typed_class_name());
 			Array dst;
 			for (int i = 0; i < src.size(); i++) {
 				dst.push_back(serialize_variant(src[i], p_depth + 1));
@@ -249,8 +252,11 @@ Dictionary serialize_variant(const Variant &p_val, int p_depth = 0) {
 				d["class"] = obj->get_class();
 			}
 		} break;
+		case Variant::CALLABLE:
+			d["name"] = String(Callable(p_val).get_method());
+			break;
 		default:
-			d["repr"] = p_val.stringify();
+			d["repr"] = VariantUtilityFunctions::var_to_str(p_val);
 			break;
 	}
 	return d;
@@ -1056,7 +1062,7 @@ void GDScriptIRRecorder::write_assert(const Address &p_test, const Address &p_me
 	_push_op("assert", d);
 }
 
-void GDScriptIRRecorder::record_class_metadata(GDScript *p_script, const GDScriptParser::ClassNode *p_class) {
+void GDScriptIRRecorder::record_class_metadata(GDScript *p_script, const GDScriptParser::ClassNode *p_class, const GDScriptParser *p_parser) {
 	if (!g_ir_session.active || !p_script) {
 		return;
 	}
@@ -1072,9 +1078,20 @@ void GDScriptIRRecorder::record_class_metadata(GDScript *p_script, const GDScrip
 	cls["global_name"] = String(p_script->global_name);
 	cls["local_name"] = String(p_script->local_name);
 	cls["owner_key"] = p_script->_owner ? script_key_for(p_script->_owner) : "";
+#ifdef DEBUG_ENABLED
+	if (!p_script->_owner) {
+		Array warnings;
+		for (const GDScriptWarning &warning : p_parser->get_warnings()) {
+			warnings.push_back(vformat("~~ WARNING at line %d: (%s) %s", warning.start_line, warning.get_name(), warning.get_message()));
+		}
+		cls["warnings"] = warnings;
+	}
+#endif
 	cls["is_tool"] = p_script->tool;
 	cls["is_abstract"] = p_script->_is_abstract;
 	cls["native_base"] = p_script->native.is_valid() ? String(p_script->native->get_name()) : String(p_script->get_instance_base_type());
+	const ClassDB::APIType api = ClassDB::get_api_type(p_script->get_instance_base_type());
+	cls["extension_base"] = api == ClassDB::API_EXTENSION || api == ClassDB::API_EDITOR_EXTENSION;
 	cls["base_script_key"] = p_script->base.is_valid() ? script_key_for(p_script->base.ptr()) : "";
 	cls["base_script_path"] = p_script->base.is_valid() ? p_script->base->get_path() : "";
 
@@ -1195,10 +1212,11 @@ Error GDScriptIRRecorder::extract_project_to_file(const String &p_output_path) {
 	for (int i = 0; i < gd_files.size(); i++) {
 		Error load_err = OK;
 		Ref<Resource> res = ResourceLoader::load(gd_files[i], "GDScript", ResourceFormatLoader::CACHE_MODE_IGNORE, &load_err);
-		if (load_err != OK || res.is_null()) {
+		Ref<GDScript> script = res;
+		if (load_err != OK || script.is_null() || !script->is_script_valid()) {
 			Dictionary e;
 			e["path"] = gd_files[i];
-			e["error"] = (int)load_err;
+			e["error"] = (int)(load_err == OK ? ERR_COMPILATION_FAILED : load_err);
 			errors.push_back(e);
 		}
 	}

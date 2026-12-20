@@ -2114,9 +2114,15 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
 
 void CSharpInstance::_call_notification(int p_notification, bool p_reversed) const {
 	Variant arg = p_notification;
-	const Variant *args[1] = { &arg };
-
 	Callable::CallError call_error;
+	// Compiled GDScript chains every handler, reversing the chain for teardown.
+	if (p_reversed && script.is_valid() && script->get_path().ends_with(".gd")) {
+		Variant reversed = true;
+		const Variant *args[2] = { &arg, &reversed };
+		_callp(SNAME("_notification"), args, 2, call_error);
+		return;
+	}
+	const Variant *args[1] = { &arg };
 	_callp(SNAME("_notification"), args, 1, call_error);
 }
 
@@ -2536,6 +2542,12 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
 		}
 
 		mi.flags = (uint32_t)method_info_dict["flags"];
+		if (method_info_dict.has("default_args")) {
+			Array defaults = method_info_dict["default_args"];
+			for (int j = 0; j < defaults.size(); j++) {
+				mi.default_arguments.push_back(defaults[j]);
+			}
+		}
 
 		p_script->methods.set(push_index++, CSharpMethodInfo{ name, mi });
 	}

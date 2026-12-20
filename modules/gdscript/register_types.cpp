@@ -35,7 +35,9 @@
 #include "gdscript_parser.h"
 #include "gdscript_resource_format.h"
 #include "gdscript_tokenizer_buffer.h"
+#include "gdscript_utility_callable.h"
 #include "gdscript_utility_functions.h"
+#include "core/extension/gdextension.h"
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED
 // 2dog: tear down MIR JIT state when the module uninitializes.
@@ -140,6 +142,18 @@ static void _editor_init() {
 
 #endif // TOOLS_ENABLED
 
+// Preserve Godot's Variant conversions and callable metadata for compiled GDScript.
+static void gdscript_get_utility_callable(const StringName *p_name, Variant *r_callable) {
+	memnew_placement(r_callable, Variant(Callable(memnew(GDScriptUtilityCallable(*p_name)))));
+}
+
+static void gdscript_get_native_callable(const StringName *p_class, const StringName *p_method, Variant *r_callable) {
+	GDScriptLanguage *language = GDScriptLanguage::get_singleton();
+	const int *index = language->get_global_map().getptr(*p_class);
+	Object *target = index ? language->get_global_array()[*index].get_validated_object() : nullptr;
+	memnew_placement(r_callable, Variant(Callable(target, *p_method)));
+}
+
 void initialize_gdscript_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		GDREGISTER_CLASS(GDScript);
@@ -157,6 +171,8 @@ void initialize_gdscript_module(ModuleInitializationLevel p_level) {
 		gdscript_cache = memnew(GDScriptCache);
 
 		GDScriptUtilityFunctions::register_functions();
+		GDExtension::register_interface_function("gdscript_get_utility_callable", (GDExtensionInterfaceFunctionPtr)&gdscript_get_utility_callable);
+		GDExtension::register_interface_function("gdscript_get_native_callable", (GDExtensionInterfaceFunctionPtr)&gdscript_get_native_callable);
 	}
 
 #ifdef TOOLS_ENABLED

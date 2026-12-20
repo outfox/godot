@@ -39,9 +39,11 @@ public:
 	~GDScriptIRRecorder() override;
 
 	static bool is_recording();
+	void begin_assert() { _push_op("begin_assert"); }
+	void set_vararg() { fn_record["vararg"] = true; }
 	static GDScriptCodeGenerator *create_generator();
 	static void begin_class_compilation(GDScript *p_script);
-	static void record_class_metadata(GDScript *p_script, const GDScriptParser::ClassNode *p_class);
+	static void record_class_metadata(GDScript *p_script, const GDScriptParser::ClassNode *p_class, const GDScriptParser *p_parser);
 	static Error extract_project_to_file(const String &p_output_path);
 
 	uint32_t add_parameter(const StringName &p_name, bool p_is_optional, const GDScriptDataType &p_type) override;

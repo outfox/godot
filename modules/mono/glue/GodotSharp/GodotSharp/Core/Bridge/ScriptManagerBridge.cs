@@ -968,6 +968,8 @@ namespace Godot.Bridge
                             methodInfo.Add("params", methodParams);
 
                             methodInfo.Add("flags", (int)method.Flags);
+                            if (method.DefaultArguments is { Count: > 0 } defaults)
+                                methodInfo.Add("default_args", new Collections.Array(defaults.ToArray()));
 
                             methods.Add(methodInfo);
                         }

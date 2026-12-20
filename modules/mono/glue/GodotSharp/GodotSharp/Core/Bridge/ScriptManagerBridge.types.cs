@@ -100,6 +100,9 @@ public static partial class ScriptManagerBridge
         // 2dog: use the same annotation contract as ScriptTypeBiMap.
         public void Add(string scriptPath, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type scriptType)
         {
+            // Startup discovery and explicit registration may overlap. A different type still conflicts.
+            if (_pathTypeMap.TryGetValue(scriptPath, out var existing) && existing == scriptType)
+                return;
             _pathTypeMap.Add(scriptPath, scriptType);
 
             // Due to partial classes, more than one file can point to the same type, so

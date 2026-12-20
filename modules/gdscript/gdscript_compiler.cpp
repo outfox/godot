@@ -2190,6 +2190,11 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 			case GDScriptParser::Node::ASSERT: {
 #ifdef DEBUG_ENABLED
 				const GDScriptParser::AssertNode *as = static_cast<const GDScriptParser::AssertNode *>(s);
+#ifdef TOOLS_ENABLED
+				if (GDScriptIRRecorder::is_recording()) {
+					static_cast<GDScriptIRRecorder *>(gen)->begin_assert();
+				}
+#endif
 
 				GDScriptCodeGenerator::Address condition = _parse_expression(codegen, err, as->condition);
 				if (err) {
@@ -2532,6 +2537,11 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 		codegen.generator->set_initial_line(0);
 	}
 
+#ifdef TOOLS_ENABLED
+	if (p_func && p_func->is_vararg() && GDScriptIRRecorder::is_recording()) {
+		static_cast<GDScriptIRRecorder *>(codegen.generator)->set_vararg();
+	}
+#endif
 	GDScriptFunction *gd_function = codegen.generator->write_end();
 
 	if (is_initializer) {
@@ -3107,7 +3117,7 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
 
 #ifdef TOOLS_ENABLED
 	if (GDScriptIRRecorder::is_recording()) {
-		GDScriptIRRecorder::record_class_metadata(p_script, p_class);
+		GDScriptIRRecorder::record_class_metadata(p_script, p_class, parser);
 	}
 #endif
 
