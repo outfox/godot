@@ -121,6 +121,8 @@ public:
 		 */
 		bool is_generic_type_definition = false;
 
+		bool is_collectible = false;
+
 		/**
 		 * The C# type that corresponds to this script contains generic type parameters,
 		 * regardless of whether the type parameters are bound or not.

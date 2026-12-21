@@ -647,19 +647,14 @@ void CSharpLanguage::reload_assemblies() {
 		MutexLock lock(script_instances_mutex);
 
 		for (CSharpScript &script : script_list) {
-			// Do not reload scripts with only non-collectible instances to avoid disrupting event subscriptions and such.
-			bool is_reloadable = script.instances.is_empty();
-			for (Object *obj : script.instances) {
-				CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
-				// A stale entry has no instance to ask. Reload the script, so the clearing loop below drops the entry.
-				if (!csi || GDMonoCache::managed_callbacks.GCHandleBridge_GCHandleIsTargetCollectible(csi->get_gchandle_intptr())) {
-					is_reloadable = true;
-					break;
-				}
+			// The finalizer can release an instance's handle before unregistering its owner.
+			// Use the registered type to leave live GodotTools scripts and their subscriptions alone.
+			if (script.valid && !script.type_info.is_collectible && !script.instances.is_empty()) {
+				continue;
 			}
-			if (is_reloadable) {
-				// Cast to CSharpScript to avoid being erased by accident.
-				scripts.push_back(Ref<CSharpScript>(&script));
+			Ref<CSharpScript> keep_alive(&script);
+			if (keep_alive.is_valid()) {
+				scripts.push_back(keep_alive);
 			}
 		}
 	}
@@ -671,8 +666,6 @@ void CSharpLanguage::reload_assemblies() {
 		MutexLock lock(ManagedCallable::instances_mutex);
 
 		for (ManagedCallable &managed_callable : ManagedCallable::instances) {
-			ERR_CONTINUE(managed_callable.delegate_handle.value == nullptr);
-
 			if (!GDMonoCache::managed_callbacks.GCHandleBridge_GCHandleIsTargetCollectible(managed_callable.delegate_handle)) {
 				continue;
 			}
@@ -701,15 +694,42 @@ void CSharpLanguage::reload_assemblies() {
 	// We need to keep reference instances alive during reloading
 	List<Ref<RefCounted>> rc_instances;
 
-	for (const KeyValue<Object *, CSharpScriptBinding> &E : script_bindings) {
-		const CSharpScriptBinding &script_binding = E.value;
-		RefCounted *rc = Object::cast_to<RefCounted>(script_binding.owner);
-		if (rc) {
-			rc_instances.push_back(Ref<RefCounted>(rc));
+	{
+		MutexLock lock(language_bind_mutex);
+		for (const KeyValue<Object *, CSharpScriptBinding> &E : script_bindings) {
+			if (!E.value.inited) {
+				continue;
+			}
+			if (RefCounted *rc = Object::cast_to<RefCounted>(E.value.owner)) {
+				rc_instances.push_back(Ref<RefCounted>(rc));
+			}
 		}
 	}
 
-	// As scripts are going to be reloaded, must proceed without locking here
+	// Acquire live owners under the registry lock. Run user code on the snapshot after unlocking.
+	auto snapshot_instances = [&](CSharpScript *p_script) {
+		Vector<ObjectID> ids;
+		MutexLock lock(script_instances_mutex);
+		for (Object *obj : p_script->instances) {
+			Ref<RefCounted> keep_alive;
+			if (RefCounted *rc = Object::cast_to<RefCounted>(obj)) {
+				keep_alive = rc;
+				if (keep_alive.is_null()) {
+					continue; // Already at zero, waiting to unregister.
+				}
+			}
+			CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
+			if (csi && (csi->gchandle.is_released() || csi->gchandle.is_weak())) {
+				// Promoting a collected weak target failed. Leave its owner to the finalizer.
+				continue;
+			}
+			if (keep_alive.is_valid()) {
+				rc_instances.push_back(keep_alive);
+			}
+			ids.push_back(obj->get_instance_id());
+		}
+		return ids;
+	};
 
 	for (Ref<CSharpScript> &scr : scripts) {
 		// If someone removes a script from a node, deletes the script, builds, adds a script to the
@@ -724,20 +744,16 @@ void CSharpLanguage::reload_assemblies() {
 		// Script::instances are deleted during managed object disposal, which happens on domain finalize.
 		// Only placeholders are kept. Therefore we need to keep a copy before that happens.
 
-		for (Object *obj : scr->instances) {
-			scr->pending_reload_instances.insert(obj->get_instance_id());
+		const Vector<ObjectID> instances = snapshot_instances(scr.ptr());
+		for (ObjectID id : instances) {
+			scr->pending_reload_instances.insert(id);
 
 			// Since this script instance wasn't a placeholder, add it to the list of placeholders
 			// that will have to be eventually replaced with a script instance in case it turns into one.
 			// This list is not cleared after the reload and the collected instances only leave
 			// the list if the script is instantiated or if it was a tool script but becomes a
 			// non-tool script in a rebuild.
-			scr->pending_replace_placeholders.insert(obj->get_instance_id());
-
-			RefCounted *rc = Object::cast_to<RefCounted>(obj);
-			if (rc) {
-				rc_instances.push_back(Ref<RefCounted>(rc));
-			}
+			scr->pending_replace_placeholders.insert(id);
 		}
 
 #ifdef TOOLS_ENABLED
@@ -755,9 +771,15 @@ void CSharpLanguage::reload_assemblies() {
 		// Save state and remove script from instances
 		RBMap<ObjectID, CSharpScript::StateBackup> &owners_map = scr->pending_reload_state;
 
-		for (Object *obj : scr->instances) {
+		for (ObjectID id : instances) {
+			Object *obj = ObjectDB::get_instance(id);
+			if (!obj) {
+				continue;
+			}
 			CSharpInstance *csi = CAST_CSHARP_INSTANCE(obj->get_script_instance());
-			ERR_CONTINUE(!csi);
+			if (!csi || csi->get_script() != scr.ptr() || csi->gchandle.is_released()) {
+				continue;
+			}
 
 			// Call OnBeforeSerialize and save instance info
 
@@ -774,20 +796,30 @@ void CSharpLanguage::reload_assemblies() {
 				state.properties.push_back(Pair<StringName, Variant>(name, value));
 			}
 
-			owners_map[obj->get_instance_id()] = state;
+			owners_map[id] = state;
 		}
 	}
 
 	// After the state of all instances is saved, clear scripts and script instances
 	for (Ref<CSharpScript> &scr : scripts) {
-		while (scr->instances.begin()) {
-			Object *obj = *scr->instances.begin();
-			obj->set_script(Ref<RefCounted>()); // Remove script and existing script instances (placeholder are not removed before domain reload)
-			if (!obj->get_script_instance()) {
-				// set_script() does nothing for an object without a script, so a stale entry would spin this loop.
-				// An object whose script_changed handler attached the script again keeps its entry for the next pass.
-				MutexLock lock(script_instances_mutex);
-				scr->instances.erase(obj);
+		// A script_changed handler can attach another instance during removal.
+		while (true) {
+			const Vector<ObjectID> instances = snapshot_instances(scr.ptr());
+			if (instances.is_empty()) {
+				break;
+			}
+			for (ObjectID id : instances) {
+				Object *obj = ObjectDB::get_instance(id);
+				if (!obj) {
+					continue;
+				}
+				CSharpInstance *si = CAST_CSHARP_INSTANCE(obj->get_script_instance());
+				if (!si || si->get_script() != scr.ptr()) {
+					MutexLock lock(script_instances_mutex);
+					scr->instances.erase(obj);
+					continue;
+				}
+				obj->set_script(Ref<RefCounted>());
 			}
 		}
 
@@ -1310,7 +1342,8 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
 					old_gchandle, &new_gchandle, create_weak);
 
 			if (!target_alive) {
-				return false; // Called after the managed side was collected, so nothing to do here
+				gchandle.handle = new_gchandle; // The editor retains a cleared weak handle until finalization.
+				return false;
 			}
 
 			gchandle = MonoGCHandleData(new_gchandle, gdmono::GCHandleType::STRONG_HANDLE);
@@ -1941,8 +1974,7 @@ void CSharpInstance::mono_object_disposed(GCHandleIntPtr p_gchandle_to_free) {
 }
 
 void CSharpInstance::mono_object_disposed_baseref(GCHandleIntPtr p_gchandle_to_free, bool p_is_finalizer, bool &r_delete_owner, bool &r_remove_script_instance) {
-	// 2dog: the handle may already be released: referencing the owner after its managed instance was collected
-	// frees it (see refcount_incremented), and the finalizer of that instance still ends up here.
+	// A failed weak handle promotion can leave the finalizer with an already released handle.
 #ifdef DEBUG_ENABLED
 	CRASH_COND(!base_ref_counted);
 #endif // DEBUG_ENABLED
@@ -1952,11 +1984,18 @@ void CSharpInstance::mono_object_disposed_baseref(GCHandleIntPtr p_gchandle_to_f
 
 	r_remove_script_instance = false;
 
-	if (_unreference_owner_unsafe()) {
-		// Safe to self destruct here with memdelete(owner), but it's deferred to the caller to prevent future mistakes.
-		r_delete_owner = true;
-	} else {
-		r_delete_owner = false;
+#ifdef GD_MONO_HOT_RELOAD
+	if (p_is_finalizer && Engine::get_singleton()->is_editor_hint()) {
+		// The reload snapshot briefly references collected owners while attempting weak handle promotion.
+		// Wait for it to drop that reference before deciding whether to recreate the managed instance.
+		MutexLock lock(CSharpLanguage::get_singleton()->script_instances_mutex);
+		r_delete_owner = _unreference_owner_unsafe();
+	} else
+#endif
+	{
+		r_delete_owner = _unreference_owner_unsafe();
+	}
+	if (!r_delete_owner) {
 		CSharpLanguage::get_singleton()->release_script_gchandle_thread_safe(p_gchandle_to_free, gchandle);
 
 		if (!p_is_finalizer) {
@@ -2028,7 +2067,8 @@ void CSharpInstance::refcount_incremented() {
 				old_gchandle, &new_gchandle, create_weak);
 
 		if (!target_alive) {
-			return; // Called after the managed side was collected, so nothing to do here
+			gchandle.handle = new_gchandle; // The editor retains a cleared weak handle until finalization.
+			return;
 		}
 
 		gchandle = MonoGCHandleData(new_gchandle, gdmono::GCHandleType::STRONG_HANDLE);

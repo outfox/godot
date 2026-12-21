@@ -819,6 +819,7 @@ namespace Godot.Bridge
             outTypeInfo->IsAbstract = scriptType.IsAbstract.ToGodotBool();
             outTypeInfo->IsGenericTypeDefinition = scriptType.IsGenericTypeDefinition.ToGodotBool();
             outTypeInfo->IsConstructedGenericType = scriptType.IsConstructedGenericType.ToGodotBool();
+            outTypeInfo->IsCollectible = scriptType.IsCollectible.ToGodotBool();
         }
 
         [ThreadStatic] private static TrampolineCollectorPool? _cachedTrampolineCollectorPool;
@@ -1516,6 +1517,13 @@ namespace Godot.Bridge
 
                 if (target == null)
                 {
+                    // The finalizer may already be reading the weak handle. Leave it with the owner
+                    // when promotion fails, so normal teardown can free it after that read.
+                    if (!createWeak.ToBool() && AlcReloadCfg.IsAlcReloadingEnabled)
+                    {
+                        *outNewGCHandlePtr = oldGCHandlePtr;
+                        return godot_bool.False;
+                    }
                     CustomGCHandle.Free(oldGCHandle);
                     *outNewGCHandlePtr = IntPtr.Zero;
                     return godot_bool.False; // Called after the managed side was collected, so nothing to do here

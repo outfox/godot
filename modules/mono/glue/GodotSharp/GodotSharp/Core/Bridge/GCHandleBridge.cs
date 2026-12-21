@@ -26,7 +26,14 @@ namespace Godot.Bridge
         {
             try
             {
+                // A delegate that could not be restored on an earlier reload has no handle.
+                if (gcHandlePtr == IntPtr.Zero)
+                    return godot_bool.False;
+
                 var target = GCHandle.FromIntPtr(gcHandlePtr).Target;
+                if (target == null)
+                    return godot_bool.False;
+
                 if (target is Callable.ManagedTrampolineState state)
                     target = state.Delegate;
 
