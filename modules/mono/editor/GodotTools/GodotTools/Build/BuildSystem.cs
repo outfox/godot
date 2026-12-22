@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Godot;
 using GodotTools.BuildLogger;
@@ -78,11 +79,16 @@ namespace GodotTools.Build
         }
 
         public static async Task<int> BuildAsync(BuildInfo buildInfo, Action<string?>? stdOutHandler,
-            Action<string?>? stdErrHandler)
+            Action<string?>? stdErrHandler, CancellationToken cancellationToken = default)
         {
             using (var process = LaunchBuild(buildInfo, stdOutHandler, stdErrHandler))
             {
-                await process.WaitForExitAsync();
+                using var registration = cancellationToken.Register(() =>
+                {
+                    if (!process.HasExited)
+                        process.Kill();
+                });
+                await process.WaitForExitAsync().ConfigureAwait(false);
 
                 return process.ExitCode;
             }
