@@ -804,8 +804,6 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("--text-driver <driver>", "Text driver (used for font rendering, bidirectional support and shaping).\n");
 	print_help_option("--tablet-driver <driver>", "Pen tablet input driver.\n");
 	print_help_option("--headless", "Enable headless mode (--display-driver headless --audio-driver Dummy). Useful for servers and with --script. With an explicit --rendering-driver or --rendering-method, a window-less rendering device still runs, as shader baking needs one.\n");
-	// 2dog: opt in to the experimental GDScript MIR JIT backend.
-	print_help_option("--jit", "Enable the experimental GDScript MIR JIT compiler (2dog).\n");
 	print_help_option("--log-file <file>", "Write output/error log to the specified path instead of the default location defined by the project.\n");
 	print_help_option("", "<file> path should be absolute or relative to the project directory.\n");
 	print_help_option("--write-movie <file>", "Write a video to the specified path (usually with .avi or .png extension).\n");
@@ -2319,9 +2317,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "--no-taskbar") {
 			// 2dog: omit windows from the OS taskbar, Dock, and window switcher.
 			OS::get_singleton()->_no_taskbar = true;
-		} else if (arg == "--jit") {
-			// 2dog: opt in to the experimental GDScript MIR JIT backend.
-			OS::get_singleton()->_gdscript_jit = true;
 		} else if (arg == "--wid") {
 			if (N) {
 				init_embed_parent_window_id = N->get().to_int();
