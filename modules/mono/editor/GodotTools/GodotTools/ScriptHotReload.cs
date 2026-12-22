@@ -22,6 +22,7 @@ internal sealed class ScriptHotReload
     private readonly Guid _module;
     private string? _pending;
     private volatile bool _applied;
+    private volatile bool _warmedUp;
     internal bool Applied => _applied;
 
     // The SDK invokes this on a worker thread. Never retain collectible types or call Godot here.
@@ -94,14 +95,15 @@ internal sealed class ScriptHotReload
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    internal bool Queue(string name)
+    internal int QueueDelay(string name)
     {
         string path = "res://" + name.Replace('\\', '/');
         lock (this)
         {
             _applied = false;
             _pending = (_pending == null || _pending == path) && _scripts.ContainsKey(path) ? path : "";
-            return _pending.Length != 0;
+            // Loading a large game's compilation on the first edit can take several seconds.
+            return _pending.Length == 0 ? 250 : _warmedUp ? 3000 : 10000;
         }
     }
 
@@ -117,8 +119,11 @@ internal sealed class ScriptHotReload
         }
 
         // A successful SDK update can still add exports. Godot needs fresh script metadata for those.
-        return ReadScript(path) is { } current && OutsideMethods(current) is { } shape &&
-            shape == OutsideMethods(_scripts[path]);
+        if (ReadScript(path) is not { } current || OutsideMethods(current) is not { } shape ||
+            shape != OutsideMethods(_scripts[path]))
+            return false;
+        _warmedUp = true;
+        return true;
     }
 
     private static string? OutsideMethods(string source)

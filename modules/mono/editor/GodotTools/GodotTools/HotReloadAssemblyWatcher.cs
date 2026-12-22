@@ -93,7 +93,7 @@ namespace GodotTools
                     return;
             }
             // Give the SDK time to acknowledge a single edited script before falling back to MSBuild.
-            int delay = _hotReload?.Queue(name) == true ? 3000 : 250;
+            int delay = _hotReload?.QueueDelay(name) ?? 250;
             Interlocked.Exchange(ref _buildAfter, Environment.TickCount64 + delay);
         }
 
