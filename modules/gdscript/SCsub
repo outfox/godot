@@ -24,25 +24,6 @@ if env.editor_build:
         env.Append(CPPDEFINES=["GDSCRIPT_NO_LSP"])
 
 
-# 2dog: build the MIR JIT and its unpatched vendored MIR backend on supported desktop targets.
-if (
-    env["gdscript_mir_jit"]
-    and env["platform"] in ["windows", "linuxbsd", "macos"]
-    and env["arch"] in ["x86_64", "arm64"]
-):
-    env_gdscript.Append(CPPDEFINES=["GDSCRIPT_MIR_JIT_ENABLED", "MIR_NO_IO", "MIR_NO_SCAN"])
-    jit_obj = []
-    env_gdscript.add_source_files(jit_obj, "./jit/*.cpp")
-
-    env_thirdparty_mir = env_gdscript.Clone()
-    env_thirdparty_mir.disable_warnings()
-    env_thirdparty_mir.Append(CPPDEFINES=["MIR_NO_IO", "MIR_NO_SCAN"])
-    thirdparty_obj = []
-    env_thirdparty_mir.add_source_files(thirdparty_obj, ["./jit/mir/mir.c", "./jit/mir/mir-gen.c"])
-    env.modules_sources += jit_obj + thirdparty_obj
-    env.Depends(jit_obj, thirdparty_obj)
-
-
 if env["tests"]:
     # TODO: Handle test creation magic without needing to pass macro.
     env_gdscript.Append(CPPDEFINES=["TESTS_ENABLED"])
