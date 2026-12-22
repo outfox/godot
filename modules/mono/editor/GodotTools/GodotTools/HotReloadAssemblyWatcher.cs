@@ -19,6 +19,7 @@ namespace GodotTools
         private CancellationTokenSource? _build;
         private long _buildAfter;
         private Exception? _watchError;
+        private volatile ScriptHotReload? _hotReload;
 
         public override void _EnterTree()
         {
@@ -37,6 +38,7 @@ namespace GodotTools
         {
             _sources?.Dispose();
             _sources = null;
+            EndHotReload();
             Interlocked.Exchange(ref _buildAfter, 0);
         }
 
@@ -68,6 +70,7 @@ namespace GodotTools
                     QueueBuild(args.Name);
                 };
                 _sources.Error += (_, args) => Interlocked.Exchange(ref _watchError, args.GetException());
+                _hotReload = ScriptHotReload.Start();
                 _sources.EnableRaisingEvents = true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
@@ -89,7 +92,9 @@ namespace GodotTools
                 if (part is ".godot" or ".git" or "obj" or "bin")
                     return;
             }
-            Interlocked.Exchange(ref _buildAfter, Environment.TickCount64 + 250);
+            // Give the SDK time to acknowledge a single edited script before falling back to MSBuild.
+            int delay = _hotReload?.Queue(name) == true ? 3000 : 250;
+            Interlocked.Exchange(ref _buildAfter, Environment.TickCount64 + delay);
         }
 
         public override void _Notification(int what)
@@ -111,15 +116,21 @@ namespace GodotTools
             if (!CanWatchAssemblies() || BuildManager.IsBuilding)
                 return;
 
+            ScriptHotReload.Refresh();
             long due = Interlocked.Read(ref _buildAfter);
             if (_sources != null && due != 0)
             {
-                if (Environment.TickCount64 < due || Interlocked.CompareExchange(ref _buildAfter, 0, due) != due)
+                if ((Environment.TickCount64 < due && _hotReload?.Applied != true) ||
+                    Interlocked.CompareExchange(ref _buildAfter, 0, due) != due)
+                    return;
+
+                if (_hotReload?.TryConsume() == true)
                     return;
 
                 if (!File.Exists(GodotSharpDirs.ProjectCsProjPath))
                     return;
 
+                EndHotReload();
                 using var build = new CancellationTokenSource();
                 _build = build;
                 try
@@ -149,7 +160,15 @@ namespace GodotTools
                 return;
 
             BuildManager.UpdateLastValidBuildDateTime();
+            EndHotReload();
             Internal.ReloadAssemblies();
+        }
+
+        // After a rebuild the SDK's deltas still target the original module.
+        private void EndHotReload()
+        {
+            ScriptHotReload.Stop();
+            _hotReload = null;
         }
 
         [UsedImplicitly]
