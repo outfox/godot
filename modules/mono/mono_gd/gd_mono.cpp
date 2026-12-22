@@ -55,6 +55,9 @@
 
 #ifdef UNIX_ENABLED
 #include <dlfcn.h>
+#include <sys/stat.h>
+#elif defined(WINDOWS_ENABLED)
+#include <windows.h>
 #endif
 
 #ifndef TOOLS_ENABLED
@@ -837,6 +840,37 @@ uint64_t GDMono::get_api_editor_hash() {
 #endif // DEBUG_ENABLED
 
 #if defined(TOOLS_ENABLED) || defined(LIBGODOT_HOSTFXR)
+#ifdef GD_MONO_HOT_RELOAD
+// FileAccess timestamps are whole seconds. Two incremental builds can finish in the same second.
+static uint64_t assembly_write_time(const String &p_path) {
+#ifdef WINDOWS_ENABLED
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	if (!GetFileAttributesExW((LPCWSTR)p_path.utf16().get_data(), GetFileExInfoStandard, &data)) {
+		return 0;
+	}
+	return (uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+#elif defined(UNIX_ENABLED)
+	struct stat data;
+	if (stat(p_path.utf8().get_data(), &data) != 0) {
+		return 0;
+	}
+#if defined(__APPLE__) || defined(__NetBSD__)
+	const timespec &time = data.st_mtimespec;
+#else
+	const timespec &time = data.st_mtim;
+#endif
+	return uint64_t(time.tv_sec) * 1000000000 + time.tv_nsec;
+#else
+	return FileAccess::get_modified_time(p_path);
+#endif
+}
+
+bool GDMono::project_assembly_changed() const {
+	uint64_t current = assembly_write_time(project_assembly_path);
+	return current != 0 && current != project_assembly_write_time;
+}
+#endif
+
 bool GDMono::_load_project_assembly() {
 	String assembly_name = Path::get_csharp_project_name();
 
@@ -868,6 +902,9 @@ bool GDMono::_load_project_assembly() {
 	if (success) {
 		project_assembly_path = loaded_assembly_path.simplify_path();
 		project_assembly_modified_time = FileAccess::get_modified_time(loaded_assembly_path);
+#ifdef GD_MONO_HOT_RELOAD
+		project_assembly_write_time = assembly_write_time(project_assembly_path);
+#endif
 	}
 
 	return success;
@@ -883,11 +920,12 @@ void GDMono::reload_failure() {
 
 		ERR_PRINT_ED(".NET: Giving up on assembly reloading. Please restart the editor if unloading was failing.");
 
-		String assembly_name = Path::get_csharp_project_name();
-		String assembly_path = GodotSharpDirs::get_res_temp_assemblies_dir().path_join(assembly_name + ".dll");
-		assembly_path = ProjectSettings::get_singleton()->globalize_path(assembly_path);
-		project_assembly_path = assembly_path.simplify_path();
-		project_assembly_modified_time = FileAccess::get_modified_time(assembly_path);
+		if (project_assembly_path.is_empty()) {
+			String assembly_path = GodotSharpDirs::get_res_temp_assemblies_dir().path_join(Path::get_csharp_project_name() + ".dll");
+			project_assembly_path = ProjectSettings::get_singleton()->globalize_path(assembly_path).simplify_path();
+		}
+		project_assembly_modified_time = FileAccess::get_modified_time(project_assembly_path);
+		project_assembly_write_time = assembly_write_time(project_assembly_path);
 	}
 }
 

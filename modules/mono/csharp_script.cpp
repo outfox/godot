@@ -603,26 +603,11 @@ bool CSharpLanguage::is_assembly_reloading_needed() {
 	String assembly_path = gdmono->get_project_assembly_path();
 
 	if (!assembly_path.is_empty()) {
-		if (!FileAccess::exists(assembly_path)) {
-			return false; // No assembly to load
-		}
-
-		if (FileAccess::get_modified_time(assembly_path) <= gdmono->get_project_assembly_modified_time()) {
-			return false; // Already up to date
-		}
-	} else {
-		String assembly_name = Path::get_csharp_project_name();
-
-		assembly_path = GodotSharpDirs::get_res_temp_assemblies_dir()
-								.path_join(assembly_name + ".dll");
-		assembly_path = ProjectSettings::get_singleton()->globalize_path(assembly_path);
-
-		if (!FileAccess::exists(assembly_path)) {
-			return false; // No assembly to load
-		}
+		return gdmono->project_assembly_changed();
 	}
 
-	return true;
+	assembly_path = GodotSharpDirs::get_res_temp_assemblies_dir().path_join(Path::get_csharp_project_name() + ".dll");
+	return FileAccess::exists(ProjectSettings::get_singleton()->globalize_path(assembly_path));
 }
 
 void CSharpLanguage::reload_assemblies() {

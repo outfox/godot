@@ -43,6 +43,9 @@ namespace Godot
             try
             {
                 var @delegate = GetDelegate(GCHandle.FromIntPtr(delegateGCHandle).Target);
+                // Reload replaces both the method and its managed target. Native code mixes in the stable ObjectID.
+                if (Bridge.AlcReloadCfg.IsAlcReloadingEnabled && @delegate != null)
+                    return @delegate.Method.Name.GetHashCode(StringComparison.Ordinal);
                 return @delegate?.GetHashCode() ?? 0;
             }
             catch (Exception e)

@@ -43,11 +43,11 @@ bool ManagedCallable::compare_equal(const CallableCustom *p_a, const CallableCus
 	const ManagedCallable *a = static_cast<const ManagedCallable *>(p_a);
 	const ManagedCallable *b = static_cast<const ManagedCallable *>(p_b);
 
+	if (!a->delegate_handle.value || !b->delegate_handle.value) {
+		return a == b;
+	}
 	if (a->delegate_handle.value == b->delegate_handle.value) {
 		return true;
-	}
-	if (!a->delegate_handle.value || !b->delegate_handle.value) {
-		return false;
 	}
 
 	// Call Delegate's 'Equals'
@@ -63,7 +63,12 @@ bool ManagedCallable::compare_less(const CallableCustom *p_a, const CallableCust
 }
 
 uint32_t ManagedCallable::hash() const {
+#ifdef GD_MONO_HOT_RELOAD
+	// Signal maps keep this key while the managed delegate is released and recreated.
+	return delegate_hash;
+#else
 	return GDMonoCache::managed_callbacks.DelegateUtils_DelegateHash(delegate_handle);
+#endif
 }
 
 String ManagedCallable::get_as_text() const {
@@ -113,6 +118,7 @@ void ManagedCallable::release_delegate_handle() {
 ManagedCallable::ManagedCallable(GCHandleIntPtr p_delegate_handle, void *p_trampoline, ObjectID p_object_id) :
 		delegate_handle(p_delegate_handle), trampoline(p_trampoline), object_id(p_object_id) {
 #ifdef GD_MONO_HOT_RELOAD
+	delegate_hash = hash_murmur3_one_64(object_id, GDMonoCache::managed_callbacks.DelegateUtils_DelegateHash(delegate_handle));
 	{
 		MutexLock lock(instances_mutex);
 		instances.add(&self_instance);
