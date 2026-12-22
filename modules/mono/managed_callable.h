@@ -47,6 +47,7 @@ class ManagedCallable : public CallableCustom {
 	ObjectID object_id;
 
 #ifdef GD_MONO_HOT_RELOAD
+	uint32_t delegate_hash;
 	SelfList<ManagedCallable> self_instance = this;
 	static SelfList<ManagedCallable>::List instances;
 	static RBMap<ManagedCallable *, Array> instances_pending_reload;

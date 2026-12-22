@@ -69,6 +69,7 @@ class GDMono {
 	String project_assembly_path;
 	uint64_t project_assembly_modified_time = 0;
 #ifdef GD_MONO_HOT_RELOAD
+	uint64_t project_assembly_write_time = 0;
 	int project_load_failure_count = 0;
 #endif
 
@@ -141,6 +142,7 @@ public:
 #endif
 
 #ifdef GD_MONO_HOT_RELOAD
+	bool project_assembly_changed() const;
 	void reload_failure();
 	Error reload_project_assemblies();
 #endif
