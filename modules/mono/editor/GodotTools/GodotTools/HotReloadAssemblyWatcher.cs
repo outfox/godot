@@ -44,7 +44,10 @@ namespace GodotTools
 
         internal void ConfigureWatcher()
         {
-            if (!(bool)EditorInterface.Singleton.GetEditorSettings().GetSetting(GodotSharpEditor.Settings.BuildOnSave))
+            // Embedded editor hosts can override this session without changing the user's preferences.
+            if (!AppContext.TryGetSwitch("Godot.Editor.BuildOnSave", out bool enabled))
+                enabled = (bool)EditorInterface.Singleton.GetEditorSettings().GetSetting(GodotSharpEditor.Settings.BuildOnSave);
+            if (!enabled)
             {
                 StopWatching();
                 return;
