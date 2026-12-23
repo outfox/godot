@@ -37,6 +37,7 @@
 #include "gdscript_tokenizer_buffer.h"
 #include "gdscript_utility_callable.h"
 #include "gdscript_utility_functions.h"
+
 #include "core/extension/gdextension.h"
 
 #ifdef GDSCRIPT_MIR_JIT_ENABLED

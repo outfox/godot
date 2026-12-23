@@ -1,7 +1,36 @@
+/**************************************************************************/
+/*  gdscript_jit_mirlib.cpp                                               */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
 // SPDX-License-Identifier: MIT
 // 2dog: this file is part of https://2dog.dev
 #include "gdscript_jit.h"
-
 #include "mir/mir-gen.h"
 #include "mir/mir.h"
 
@@ -30,7 +59,9 @@ static void MIR_NO_RETURN mir_error_throw(MIR_error_type_t p_type, const char *p
 	vsnprintf(mir_error_buf, sizeof(mir_error_buf), p_fmt, ap);
 	va_end(ap);
 	mir_error_depth--;
-	if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_TRACE")) { fprintf(stderr, "GDScript MIR JIT: libmir error %d: %s\n", (int)p_type, mir_error_buf); }
+	if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_TRACE")) {
+		fprintf(stderr, "GDScript MIR JIT: libmir error %d: %s\n", (int)p_type, mir_error_buf);
+	}
 	if (mir_trap_active) {
 		longjmp(mir_jmp, 1);
 	}
@@ -134,49 +165,52 @@ void *GDScriptMIRJIT::emit_native(Entry &p_entry, String &r_error, TierMode p_ti
 	mir_trap_active = true;
 	MIR_load_module(ctx, module);
 	MIR_load_external(ctx, "gdjit_dispatch", (void *)&GDScriptMIRJIT::dispatch);
-		MIR_load_external(ctx, "gdjit_feedback_miss", (void *)&gdjit_feedback_miss);
-		MIR_load_external(ctx, "gdjit_string_add", (void *)&gdjit_string_add);
-		MIR_load_external(ctx, "gdjit_vec2_rotated", (void *)&gdjit_vec2_rotated);
-		MIR_load_external(ctx, "gdjit_validated_bind_call", (void *)&gdjit_validated_bind_call);
-		MIR_load_external(ctx, "gdjit_variant_hash", (void *)&gdjit_variant_hash);
-		MIR_load_external(ctx, "gdjit_dict_capacity", (void *)&gdjit_dict_capacity);
-		MIR_load_external(ctx, "gdjit_string_equal", (void *)&gdjit_string_equal);
-		MIR_load_external(ctx, "gdjit_dict_set_missing", (void *)&gdjit_dict_set_missing);
-		MIR_load_external(ctx, "gdjit_string_length", (void *)&gdjit_string_length);
-		MIR_load_external(ctx, "gdjit_array_size", (void *)&gdjit_array_size);
-		MIR_load_external(ctx, "gdjit_dict_size", (void *)&gdjit_dict_size);
-		MIR_load_external(ctx, "gdjit_array_or_dict_size", (void *)&gdjit_array_or_dict_size);
-		MIR_load_external(ctx, "gdjit_array_try_set", (void *)&gdjit_array_try_set);
-		MIR_load_external(ctx, "gdjit_dict_try_set", (void *)&gdjit_dict_try_set);
-		MIR_load_external(ctx, "gdjit_array_set_guard", (void *)&gdjit_array_set_guard);
-		MIR_load_external(ctx, "gdjit_dict_set_guard", (void *)&gdjit_dict_set_guard);
-		MIR_load_external(ctx, "gdjit_vec2_from_angle", (void *)&gdjit_vec2_from_angle);
-		MIR_load_external(ctx, "gdjit_color_from_hsv", (void *)&gdjit_color_from_hsv);
-		MIR_load_external(ctx, "gdjit_string_chr", (void *)&gdjit_string_chr);
-		MIR_load_external(ctx, "gdjit_indexed_get", (void *)&gdjit_indexed_get);
-		MIR_load_external(ctx, "gdjit_indexed_set", (void *)&gdjit_indexed_set);
-		MIR_load_external(ctx, "gdjit_string_format", (void *)&gdjit_string_format);
-		MIR_load_external(ctx, "gdjit_validated_op", (void *)&gdjit_validated_op);
-		MIR_load_external(ctx, "gdjit_named_get_validated", (void *)&gdjit_named_get_validated);
-		MIR_load_external(ctx, "gdjit_named_set_validated", (void *)&gdjit_named_set_validated);
-		MIR_load_external(ctx, "gdjit_named_get", (void *)&gdjit_named_get);
-		MIR_load_external(ctx, "gdjit_named_set", (void *)&gdjit_named_set);
-		MIR_load_external(ctx, "gdjit_get_member", (void *)&gdjit_get_member);
-		MIR_load_external(ctx, "gdjit_set_member", (void *)&gdjit_set_member);
-		MIR_load_external(ctx, "gdjit_str_value", (void *)&gdjit_str_value);
-		MIR_load_external(ctx, "gdjit_variant_operator", (void *)&gdjit_variant_operator);
-		MIR_load_external(ctx, "gdjit_loop_osr", (void *)&gdjit_loop_osr);
-		gdjit_register_helper_externals([](void *p_ctx, const char *p_name, void *p_ptr) {
-			MIR_load_external(reinterpret_cast<MIR_context_t>(p_ctx), p_name, p_ptr);
-		}, ctx);
-		MIR_gen_init(ctx);
+	MIR_load_external(ctx, "gdjit_feedback_miss", (void *)&gdjit_feedback_miss);
+	MIR_load_external(ctx, "gdjit_string_add", (void *)&gdjit_string_add);
+	MIR_load_external(ctx, "gdjit_vec2_rotated", (void *)&gdjit_vec2_rotated);
+	MIR_load_external(ctx, "gdjit_validated_bind_call", (void *)&gdjit_validated_bind_call);
+	MIR_load_external(ctx, "gdjit_variant_hash", (void *)&gdjit_variant_hash);
+	MIR_load_external(ctx, "gdjit_dict_capacity", (void *)&gdjit_dict_capacity);
+	MIR_load_external(ctx, "gdjit_string_equal", (void *)&gdjit_string_equal);
+	MIR_load_external(ctx, "gdjit_dict_set_missing", (void *)&gdjit_dict_set_missing);
+	MIR_load_external(ctx, "gdjit_string_length", (void *)&gdjit_string_length);
+	MIR_load_external(ctx, "gdjit_array_size", (void *)&gdjit_array_size);
+	MIR_load_external(ctx, "gdjit_dict_size", (void *)&gdjit_dict_size);
+	MIR_load_external(ctx, "gdjit_array_or_dict_size", (void *)&gdjit_array_or_dict_size);
+	MIR_load_external(ctx, "gdjit_array_try_set", (void *)&gdjit_array_try_set);
+	MIR_load_external(ctx, "gdjit_dict_try_set", (void *)&gdjit_dict_try_set);
+	MIR_load_external(ctx, "gdjit_array_set_guard", (void *)&gdjit_array_set_guard);
+	MIR_load_external(ctx, "gdjit_dict_set_guard", (void *)&gdjit_dict_set_guard);
+	MIR_load_external(ctx, "gdjit_vec2_from_angle", (void *)&gdjit_vec2_from_angle);
+	MIR_load_external(ctx, "gdjit_color_from_hsv", (void *)&gdjit_color_from_hsv);
+	MIR_load_external(ctx, "gdjit_string_chr", (void *)&gdjit_string_chr);
+	MIR_load_external(ctx, "gdjit_indexed_get", (void *)&gdjit_indexed_get);
+	MIR_load_external(ctx, "gdjit_indexed_set", (void *)&gdjit_indexed_set);
+	MIR_load_external(ctx, "gdjit_string_format", (void *)&gdjit_string_format);
+	MIR_load_external(ctx, "gdjit_validated_op", (void *)&gdjit_validated_op);
+	MIR_load_external(ctx, "gdjit_named_get_validated", (void *)&gdjit_named_get_validated);
+	MIR_load_external(ctx, "gdjit_named_set_validated", (void *)&gdjit_named_set_validated);
+	MIR_load_external(ctx, "gdjit_named_get", (void *)&gdjit_named_get);
+	MIR_load_external(ctx, "gdjit_named_set", (void *)&gdjit_named_set);
+	MIR_load_external(ctx, "gdjit_get_member", (void *)&gdjit_get_member);
+	MIR_load_external(ctx, "gdjit_set_member", (void *)&gdjit_set_member);
+	MIR_load_external(ctx, "gdjit_str_value", (void *)&gdjit_str_value);
+	MIR_load_external(ctx, "gdjit_variant_operator", (void *)&gdjit_variant_operator);
+	MIR_load_external(ctx, "gdjit_loop_osr", (void *)&gdjit_loop_osr);
+	gdjit_register_helper_externals([](void *p_ctx, const char *p_name, void *p_ptr) {
+		MIR_load_external(reinterpret_cast<MIR_context_t>(p_ctx), p_name, p_ptr);
+	},
+			ctx);
+	MIR_gen_init(ctx);
 	int opt_level = 2;
 	if (const char *env_level = std::getenv("GODOT_GDSCRIPT_MIR_OPT_LEVEL")) {
 		opt_level = std::atoi(env_level);
 	}
 	MIR_gen_set_optimize_level(ctx, (unsigned)opt_level);
 	MIR_link(ctx, MIR_set_gen_interface, nullptr);
-	if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_DUMP")) { MIR_output(ctx, stderr); }
+	if (std::getenv("GODOT_GDSCRIPT_MIR_JIT_DUMP")) {
+		MIR_output(ctx, stderr);
+	}
 	void *code = MIR_gen(ctx, func_item);
 	MIR_gen_finish(ctx);
 	mir_trap_active = false;
