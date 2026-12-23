@@ -424,6 +424,7 @@ def generate_scu_files(max_includes_per_scu):
             "/core",
             "/core/config",
             "/core/crypto",
+            "/core/extension",  # 2dog:
             "/core/input",
             "/core/io",
             "/core/math",
@@ -433,6 +434,8 @@ def generate_scu_files(max_includes_per_scu):
             "/core/templates",
             "/core/threads",
             "/core/variant",
+            "/main",  # 2dog:
+            "/platform/web",  # 2dog:
             "/scene",
             "/servers",
             "/servers/rendering",

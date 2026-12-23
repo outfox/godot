@@ -123,7 +123,10 @@ int test_main(int argc, char *argv[]) {
 	// Clean arguments of "--test" from the args.
 	for (int x = 0; x < argc; x++) {
 		String arg = String(argv[x]);
-		if (arg != "--test") {
+		if (arg == "--jit") {
+			// 2dog: allow running unit tests with the GDScript MIR JIT enabled.
+			OS::get_singleton()->set_gdscript_jit_enabled(true);
+		} else if (arg != "--test") {
 			test_args.push_back(arg);
 		}
 	}
