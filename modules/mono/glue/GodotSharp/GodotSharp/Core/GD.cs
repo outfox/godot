@@ -57,6 +57,7 @@ namespace Godot
         public static Variant Convert(Variant what, Variant.Type type)
         {
             NativeFuncs.godotsharp_convert((godot_variant)what.NativeVar, (int)type, out godot_variant ret);
+            what.KeepAlive();
             return Variant.CreateTakingOwnershipOfDisposableValue(ret);
         }
 
@@ -72,7 +73,9 @@ namespace Godot
         /// <returns>Hash of the variable passed.</returns>
         public static int Hash(Variant var)
         {
-            return NativeFuncs.godotsharp_hash((godot_variant)var.NativeVar);
+            int ret = NativeFuncs.godotsharp_hash((godot_variant)var.NativeVar);
+            var.KeepAlive();
+            return ret;
         }
 
         /// <summary>
@@ -347,8 +350,9 @@ namespace Godot
             if (stackFrame != null)
             {
                 string fileName = stackFrame.GetFileName();
-				if (fileName is not null)
-					callerFilePath = ProjectSettings.LocalizePath(fileName);
+                // 2dog: AOT or trimmed builds report an empty file name.
+                if (!string.IsNullOrEmpty(fileName))
+                    callerFilePath = ProjectSettings.LocalizePath(fileName);
                 DebuggingUtils.GetStackFrameMethodDecl(stackFrame, out callerName);
                 callerLineNumber = stackFrame.GetFileLineNumber();
             }
@@ -646,6 +650,7 @@ namespace Godot
         public static byte[] VarToBytes(Variant var)
         {
             NativeFuncs.godotsharp_var_to_bytes((godot_variant)var.NativeVar, godot_bool.False, out var varBytes);
+            var.KeepAlive();
             using (varBytes)
                 return Marshaling.ConvertNativePackedByteArrayToSystemArray(varBytes);
         }
@@ -659,6 +664,7 @@ namespace Godot
         public static byte[] VarToBytesWithObjects(Variant var)
         {
             NativeFuncs.godotsharp_var_to_bytes((godot_variant)var.NativeVar, godot_bool.True, out var varBytes);
+            var.KeepAlive();
             using (varBytes)
                 return Marshaling.ConvertNativePackedByteArrayToSystemArray(varBytes);
         }
@@ -683,6 +689,7 @@ namespace Godot
         public static string VarToStr(Variant var)
         {
             NativeFuncs.godotsharp_var_to_str((godot_variant)var.NativeVar, out godot_string ret);
+            var.KeepAlive();
             using (ret)
                 return Marshaling.ConvertStringToManaged(ret);
         }

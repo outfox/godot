@@ -121,6 +121,8 @@ public:
 		 */
 		bool is_generic_type_definition = false;
 
+		bool is_collectible = false;
+
 		/**
 		 * The C# type that corresponds to this script contains generic type parameters,
 		 * regardless of whether the type parameters are bound or not.
@@ -321,6 +323,7 @@ public:
 
 	bool get_property_default_value(const StringName &p_property, Variant &r_value) const override;
 	void get_script_property_list(List<PropertyInfo> *r_list) const override;
+	void get_constants(HashMap<StringName, Variant> *r_constants) override;
 	void update_exports() override;
 
 	void get_members(HashSet<StringName> *r_members) override;

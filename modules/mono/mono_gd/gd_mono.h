@@ -45,7 +45,7 @@
 
 namespace gdmono {
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(LIBGODOT_HOSTFXR)
 struct PluginCallbacks {
 	using FuncLoadProjectAssemblyCallback = bool(GD_CLR_STDCALL *)(const char16_t *, String *);
 	using FuncLoadToolsAssemblyCallback = Object *(GD_CLR_STDCALL *)(const char16_t *, const void **, int32_t);
@@ -69,10 +69,11 @@ class GDMono {
 	String project_assembly_path;
 	uint64_t project_assembly_modified_time = 0;
 #ifdef GD_MONO_HOT_RELOAD
+	uint64_t project_assembly_write_time = 0;
 	int project_load_failure_count = 0;
 #endif
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(LIBGODOT_HOSTFXR)
 	bool _load_project_assembly();
 	void _try_load_project_assembly();
 #endif
@@ -85,7 +86,7 @@ class GDMono {
 #endif
 	void _init_godot_api_hashes();
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(LIBGODOT_HOSTFXR)
 	gdmono::PluginCallbacks plugin_callbacks;
 #endif
 
@@ -101,7 +102,8 @@ public:
 #endif // DEBUG_ENABLED
 
 	_FORCE_INLINE_ static String get_expected_api_build_config() {
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(LIBGODOT_HOSTFXR)
+		// 2dog: editor and libgodot builds use Debug API assemblies.
 		return "Debug";
 #else
 #ifdef DEBUG_ENABLED
@@ -133,13 +135,14 @@ public:
 		return project_assembly_modified_time;
 	}
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(LIBGODOT_HOSTFXR)
 	const gdmono::PluginCallbacks &get_plugin_callbacks() {
 		return plugin_callbacks;
 	}
 #endif
 
 #ifdef GD_MONO_HOT_RELOAD
+	bool project_assembly_changed() const;
 	void reload_failure();
 	Error reload_project_assemblies();
 #endif

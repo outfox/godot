@@ -35,9 +35,12 @@
 #include "gdscript_parser.h"
 #include "gdscript_resource_format.h"
 #include "gdscript_tokenizer_buffer.h"
+#include "gdscript_utility_callable.h"
 #include "gdscript_utility_functions.h"
+#include "core/extension/gdextension.h"
 
 #ifdef TOOLS_ENABLED
+#include "core/os/os.h"
 #include "editor/gdscript_editor_language.h"
 #include "editor/gdscript_highlighter.h"
 #include "editor/gdscript_translation_parser_plugin.h"
@@ -86,10 +89,23 @@ class GDScriptExportPlugin : public EditorExportPlugin {
 
 	static constexpr EditorExportPreset::ScriptExportMode DEFAULT_SCRIPT_MODE = EditorExportPreset::MODE_SCRIPT_BINARY_TOKENS_COMPRESSED;
 	EditorExportPreset::ScriptExportMode script_mode = DEFAULT_SCRIPT_MODE;
+	HashSet<String> compiled_paths;
 
 protected:
 	virtual void _export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) override {
 		script_mode = DEFAULT_SCRIPT_MODE;
+		compiled_paths.clear();
+		const String manifest = OS::get_singleton()->get_environment("TWODOG_COMPILED_GDSCRIPT");
+		if (!manifest.is_empty()) {
+			Ref<FileAccess> file = FileAccess::open(manifest, FileAccess::READ);
+			ERR_FAIL_COND_MSG(file.is_null(), "Cannot read compiled GDScript manifest: " + manifest);
+			while (!file->eof_reached()) {
+				const String path = file->get_line().trim_prefix(String::chr(0xfeff));
+				if (path.begins_with("res://") && path.ends_with(".gd")) {
+					compiled_paths.insert(path);
+				}
+			}
+		}
 
 		const Ref<EditorExportPreset> &preset = get_export_preset();
 		if (preset.is_valid()) {
@@ -98,6 +114,11 @@ protected:
 	}
 
 	virtual void _export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) override {
+		if (compiled_paths.has(p_path)) {
+			add_file(p_path, String("# Compiled by 2dog\n").to_utf8_buffer(), false);
+			skip();
+			return;
+		}
 		if (p_path.get_extension() != "gd" || script_mode == EditorExportPreset::MODE_SCRIPT_TEXT) {
 			return;
 		}
@@ -135,6 +156,18 @@ static void _editor_init() {
 
 #endif // TOOLS_ENABLED
 
+// Preserve Godot's Variant conversions and callable metadata for compiled GDScript.
+static void gdscript_get_utility_callable(const StringName *p_name, Variant *r_callable) {
+	memnew_placement(r_callable, Variant(Callable(memnew(GDScriptUtilityCallable(*p_name)))));
+}
+
+static void gdscript_get_native_callable(const StringName *p_class, const StringName *p_method, Variant *r_callable) {
+	GDScriptLanguage *language = GDScriptLanguage::get_singleton();
+	const int *index = language->get_global_map().getptr(*p_class);
+	Object *target = index ? language->get_global_array()[*index].get_validated_object() : nullptr;
+	memnew_placement(r_callable, Variant(Callable(target, *p_method)));
+}
+
 void initialize_gdscript_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		GDREGISTER_CLASS(GDScript);
@@ -152,6 +185,8 @@ void initialize_gdscript_module(ModuleInitializationLevel p_level) {
 		gdscript_cache = memnew(GDScriptCache);
 
 		GDScriptUtilityFunctions::register_functions();
+		GDExtension::register_interface_function("gdscript_get_utility_callable", (GDExtensionInterfaceFunctionPtr)&gdscript_get_utility_callable);
+		GDExtension::register_interface_function("gdscript_get_native_callable", (GDExtensionInterfaceFunctionPtr)&gdscript_get_native_callable);
 	}
 
 #ifdef TOOLS_ENABLED
