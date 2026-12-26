@@ -5,6 +5,7 @@ default_language_version:
 exclude: |
   (?x)^(
     .*thirdparty/.*|
+    modules/gdscript/jit/mir/.*| # 2dog: vendored unpatched.
     .*-(dll|dylib|so)_wrap\.[ch]|
     platform/android/java/editor/src/main/java/com/android/.*
   )$
