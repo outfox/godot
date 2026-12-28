@@ -500,14 +500,19 @@ namespace Godot.NativeInterop
 
             [FieldOffset(8)] private godot_variant_data.godot_variant_data_mem _data;
 
+            // 2dog: the GC can move the object that holds this value while native code runs, so destroy a copy on the stack.
+            public void Dispose()
+            {
+                var value = (godot_variant)this;
+                this = default;
+                value.Dispose();
+            }
+
             public static unsafe explicit operator movable(in godot_variant value)
                 => *(movable*)CustomUnsafe.AsPointer(ref CustomUnsafe.AsRef(value));
 
             public static unsafe explicit operator godot_variant(movable value)
                 => *(godot_variant*)Unsafe.AsPointer(ref value);
-
-            public unsafe ref godot_variant DangerousSelfRef =>
-                ref CustomUnsafe.AsRef((godot_variant*)Unsafe.AsPointer(ref this));
         }
     }
 
@@ -604,14 +609,19 @@ namespace Godot.NativeInterop
         {
             private IntPtr _data;
 
+            // 2dog: the GC can move the object that holds this value while native code runs, so destroy a copy on the stack.
+            public void Dispose()
+            {
+                var value = (godot_string_name)this;
+                this = default;
+                value.Dispose();
+            }
+
             public static unsafe explicit operator movable(in godot_string_name value)
                 => *(movable*)CustomUnsafe.AsPointer(ref CustomUnsafe.AsRef(value));
 
             public static unsafe explicit operator godot_string_name(movable value)
                 => *(godot_string_name*)Unsafe.AsPointer(ref value);
-
-            public unsafe ref godot_string_name DangerousSelfRef =>
-                ref CustomUnsafe.AsRef((godot_string_name*)Unsafe.AsPointer(ref this));
         }
     }
 
@@ -652,14 +662,19 @@ namespace Godot.NativeInterop
         {
             private IntPtr _data;
 
+            // 2dog: the GC can move the object that holds this value while native code runs, so destroy a copy on the stack.
+            public void Dispose()
+            {
+                var value = (godot_node_path)this;
+                this = default;
+                value.Dispose();
+            }
+
             public static unsafe explicit operator movable(in godot_node_path value)
                 => *(movable*)CustomUnsafe.AsPointer(ref CustomUnsafe.AsRef(value));
 
             public static unsafe explicit operator godot_node_path(movable value)
                 => *(godot_node_path*)Unsafe.AsPointer(ref value);
-
-            public unsafe ref godot_node_path DangerousSelfRef =>
-                ref CustomUnsafe.AsRef((godot_node_path*)Unsafe.AsPointer(ref this));
         }
     }
 
@@ -817,14 +832,19 @@ namespace Godot.NativeInterop
         {
             private unsafe ArrayPrivate* _p;
 
+            // 2dog: the GC can move the object that holds this value while native code runs, so destroy a copy on the stack.
+            public void Dispose()
+            {
+                var value = (godot_array)this;
+                this = default;
+                value.Dispose();
+            }
+
             public static unsafe explicit operator movable(in godot_array value)
                 => *(movable*)CustomUnsafe.AsPointer(ref CustomUnsafe.AsRef(value));
 
             public static unsafe explicit operator godot_array(movable value)
                 => *(godot_array*)Unsafe.AsPointer(ref value);
-
-            public unsafe ref godot_array DangerousSelfRef =>
-                ref CustomUnsafe.AsRef((godot_array*)Unsafe.AsPointer(ref this));
         }
     }
 
@@ -886,14 +906,19 @@ namespace Godot.NativeInterop
         {
             private unsafe DictionaryPrivate* _p;
 
+            // 2dog: the GC can move the object that holds this value while native code runs, so destroy a copy on the stack.
+            public void Dispose()
+            {
+                var value = (godot_dictionary)this;
+                this = default;
+                value.Dispose();
+            }
+
             public static unsafe explicit operator movable(in godot_dictionary value)
                 => *(movable*)CustomUnsafe.AsPointer(ref CustomUnsafe.AsRef(value));
 
             public static unsafe explicit operator godot_dictionary(movable value)
                 => *(godot_dictionary*)Unsafe.AsPointer(ref value);
-
-            public unsafe ref godot_dictionary DangerousSelfRef =>
-                ref CustomUnsafe.AsRef((godot_dictionary*)Unsafe.AsPointer(ref this));
         }
     }
 
