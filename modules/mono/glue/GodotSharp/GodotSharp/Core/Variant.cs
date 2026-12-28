@@ -44,7 +44,7 @@ public partial struct Variant : IDisposable
             if (_weakReferenceToSelf != null && !DisposablesTracker.UnregisterDisposable(_weakReferenceToSelf))
                 return;
 
-            _native.DangerousSelfRef.Dispose();
+            _native.Dispose();
         }
     }
 
@@ -128,12 +128,12 @@ public partial struct Variant : IDisposable
     }
 
     // TODO: Consider renaming Variant.Type to VariantType and this property to Type. VariantType would also avoid ambiguity with System.Type.
-    public Type VariantType => NativeVar.DangerousSelfRef.Type;
+    public Type VariantType => ((godot_variant)NativeVar).Type;
 
     public override string ToString() => AsString();
 
     public object? Obj =>
-        _obj ??= NativeVar.DangerousSelfRef.Type switch
+        _obj ??= ((godot_variant)NativeVar).Type switch
         {
             Type.Bool => AsBool(),
             Type.Int => AsInt64(),
@@ -175,7 +175,7 @@ public partial struct Variant : IDisposable
             Type.PackedColorArray => AsColorArray(),
             Type.Nil => null,
             Type.Max or _ =>
-                throw new InvalidOperationException($"Invalid Variant type: {NativeVar.DangerousSelfRef.Type}"),
+                throw new InvalidOperationException($"Invalid Variant type: {((godot_variant)NativeVar).Type}"),
         };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -185,7 +185,7 @@ public partial struct Variant : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T As<[MustBeVariant] T>()
     {
-        T ret = VariantUtils.ConvertTo<T>(NativeVar.DangerousSelfRef);
+        T ret = VariantUtils.ConvertTo<T>((godot_variant)NativeVar);
         KeepAlive();
         return ret;
     }

@@ -69,7 +69,7 @@ namespace Godot
                 return;
 
             // Always dispose `NativeValue` even if disposing is true
-            NativeValue.DangerousSelfRef.Dispose();
+            NativeValue.Dispose();
         }
 
         private NodePath(godot_node_path nativeValueToOwn)
@@ -302,7 +302,7 @@ namespace Godot
         /// Returns <see langword="true"/> if the node path is empty.
         /// </summary>
         /// <returns>If the <see cref="NodePath"/> is empty.</returns>
-        public bool IsEmpty => NativeValue.DangerousSelfRef.IsEmpty;
+        public bool IsEmpty => ((godot_node_path)NativeValue).IsEmpty;
 
         public static bool operator ==(NodePath? left, NodePath? right)
         {

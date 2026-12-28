@@ -205,7 +205,7 @@ namespace Godot.Collections
                 return;
 
             // Always dispose `NativeValue` even if disposing is true
-            NativeValue.DangerousSelfRef.Dispose();
+            NativeValue.Dispose();
         }
 
         /// <summary>
@@ -944,7 +944,7 @@ namespace Godot.Collections
         {
             get
             {
-                int size = NativeValue.DangerousSelfRef.Size;
+                int size = ((godot_array)NativeValue).Size;
                 GC.KeepAlive(this);
                 return size;
             }
@@ -962,7 +962,7 @@ namespace Godot.Collections
         {
             get
             {
-                bool isReadOnly = NativeValue.DangerousSelfRef.IsReadOnly;
+                bool isReadOnly = ((godot_array)NativeValue).IsReadOnly;
                 GC.KeepAlive(this);
                 return isReadOnly;
             }
@@ -1024,7 +1024,7 @@ namespace Godot.Collections
             {
                 for (int i = 0; i < count; i++)
                 {
-                    array[arrayIndex] = Variant.CreateCopyingBorrowed(NativeValue.DangerousSelfRef.Elements[i]);
+                    array[arrayIndex] = Variant.CreateCopyingBorrowed(((godot_array)NativeValue).Elements[i]);
                     arrayIndex++;
                 }
             }
@@ -1054,7 +1054,7 @@ namespace Godot.Collections
             {
                 for (int i = 0; i < count; i++)
                 {
-                    object boxedVariant = Variant.CreateCopyingBorrowed(NativeValue.DangerousSelfRef.Elements[i]);
+                    object boxedVariant = Variant.CreateCopyingBorrowed(((godot_array)NativeValue).Elements[i]);
                     array.SetValue(boxedVariant, index);
                     index++;
                 }
@@ -1111,7 +1111,7 @@ namespace Godot.Collections
         /// </summary>
         internal unsafe void GetVariantBorrowElementAtUnchecked(int index, out godot_variant elem)
         {
-            elem = NativeValue.DangerousSelfRef.Elements[index];
+            elem = ((godot_array)NativeValue).Elements[index];
         }
 
         private void ThrowIfReadOnly()

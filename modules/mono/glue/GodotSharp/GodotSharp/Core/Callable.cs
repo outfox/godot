@@ -129,9 +129,10 @@ namespace Godot
                 (Span<object>)argOwnersBuf :
                 new object[argc];
 
-            fixed (godot_variant* varargs = &MemoryMarshal.GetReference(argsStoreSpan).DangerousSelfRef)
+            fixed (godot_variant.movable* argsStore = &MemoryMarshal.GetReference(argsStoreSpan))
             fixed (IntPtr* argsPtr = &MemoryMarshal.GetReference(argsSpan))
             {
+                var varargs = (godot_variant*)argsStore;
                 for (int i = 0; i < argc; i++)
                 {
                     ref readonly Variant arg = ref args[i];
@@ -178,9 +179,10 @@ namespace Godot
                 (Span<object>)argOwnersBuf :
                 new object[argc];
 
-            fixed (godot_variant* varargs = &MemoryMarshal.GetReference(argsStoreSpan).DangerousSelfRef)
+            fixed (godot_variant.movable* argsStore = &MemoryMarshal.GetReference(argsStoreSpan))
             fixed (IntPtr* argsPtr = &MemoryMarshal.GetReference(argsSpan))
             {
+                var varargs = (godot_variant*)argsStore;
                 for (int i = 0; i < argc; i++)
                 {
                     ref readonly Variant arg = ref args[i];
