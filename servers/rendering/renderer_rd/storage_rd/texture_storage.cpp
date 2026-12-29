@@ -1041,7 +1041,7 @@ void TextureStorage::texture_2d_initialize(RID p_texture, const Ref<Image> &p_im
 	Vector<uint8_t> data = image->get_data(); //use image data
 	Vector<Vector<uint8_t>> data_slices;
 	data_slices.push_back(data);
-	texture.rd_texture = RD::get_singleton()->texture_create(rd_format, rd_view, data_slices);
+	texture.rd_texture = RD::get_singleton()->texture_create(rd_format, rd_view, data_slices, true);
 	ERR_FAIL_COND(texture.rd_texture.is_null());
 	if (texture.rd_format_srgb != RD::DATA_FORMAT_MAX) {
 		rd_view.format_override = texture.rd_format_srgb;

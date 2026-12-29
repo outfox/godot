@@ -1794,6 +1794,7 @@ TypedArray<Array> RenderingServer::mesh_surface_get_blend_shape_arrays(RID p_mes
 }
 
 Array RenderingServer::mesh_create_arrays_from_surface_data(const RenderingServerTypes::SurfaceData &p_data) const {
+	ERR_FAIL_COND_V(p_data.primitive == RSE::PRIMITIVE_MAX, Array());
 	Vector<uint8_t> vertex_data = p_data.vertex_data;
 	Vector<uint8_t> attrib_data = p_data.attribute_data;
 	Vector<uint8_t> skin_data = p_data.skin_data;

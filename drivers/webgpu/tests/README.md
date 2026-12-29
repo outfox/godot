@@ -55,13 +55,16 @@ through the actual shader, layout and uniform-set paths:
 RGB10A2 intermediates cannot be WebGPU storage textures. `readback.gd` reads back one layer of a mipmapped
 texture array and the depth aspect of a cleared depth texture.
 
-`web_readback/` checks asynchronous readback in a browser, where downloads complete only after a map: the
-synchronous getters lag one request behind, callbacks arrive in request order, and a texture freed while its
-download is pending still delivers its data. It exports the project, serves it and drives headless Chrome:
+`web_readback/` checks immediate CPU-backed MultiMesh, mesh and image getters, and asynchronous GPU readback
+in a browser. GPU buffer getters lag one request behind, callbacks arrive in request order, and a texture
+freed while its download is pending still delivers its data. It exports the project, serves it and drives
+headless Chrome:
 
 ```text
 node drivers/webgpu/tests/web_readback/run.mjs --editor <godot editor> --template <unpacked web template>
 ```
+
+Run the same project's resource checks on desktop with `--rendering-driver vulkan` or `webgpu`.
 
 See [the driver notes](../README.md) for build and renderer selection.
 

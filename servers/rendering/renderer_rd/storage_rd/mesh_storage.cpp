@@ -556,6 +556,12 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->skeleton_aabb_version = 0;
 
 	s->material = new_surface.material;
+	if (RD::get_singleton()->get_driver_workarounds().async_texture_readback) {
+		// Keep the packed, unpadded surface data for CPU queries on drivers that cannot wait for readback.
+		s->cpu_data = memnew(RenderingServerTypes::SurfaceData(new_surface));
+		s->cpu_data->material = RID();
+		s->cpu_data->mesh_to_skeleton_xform = s->mesh_to_skeleton_xform;
+	}
 
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
 	mesh->surfaces[mesh->surface_count] = s;
@@ -607,6 +613,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 		RD::get_singleton()->free_rid(s.blend_shape_buffer);
 	}
 
+	s.clear_cpu_data();
 	memdelete(p_mesh->surfaces[p_surface]);
 }
 
@@ -630,6 +637,15 @@ RSE::BlendShapeMode MeshStorage::mesh_get_blend_shape_mode(RID p_mesh) const {
 	return mesh->blend_shape_mode;
 }
 
+static void _mesh_surface_update_region(RID p_buffer, uint32_t p_buffer_size, Vector<uint8_t> *p_cpu_data, int p_offset, const Vector<uint8_t> &p_data) {
+	ERR_FAIL_COND(p_offset < 0 || uint64_t(p_offset) + p_data.size() > p_buffer_size);
+	ERR_FAIL_COND(RD::get_singleton()->buffer_update(p_buffer, p_offset, p_data.size(), p_data.ptr()) != OK);
+	if (p_cpu_data && p_offset < p_cpu_data->size()) {
+		// The GPU vertex buffer can have padding that is absent from the returned surface data.
+		memcpy(p_cpu_data->ptrw() + p_offset, p_data.ptr(), MIN(p_data.size(), p_cpu_data->size() - p_offset));
+	}
+}
+
 void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
 	ERR_FAIL_COND(p_data.is_empty());
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
@@ -637,10 +653,8 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->vertex_buffer.is_null());
 
-	uint64_t data_size = p_data.size();
-	const uint8_t *r = p_data.ptr();
-
-	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	_mesh_surface_update_region(s->vertex_buffer, s->vertex_buffer_size, s->cpu_data ? &s->cpu_data->vertex_data : nullptr, p_offset, p_data);
 }
 
 void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -650,10 +664,8 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->attribute_buffer.is_null());
 
-	uint64_t data_size = p_data.size();
-	const uint8_t *r = p_data.ptr();
-
-	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->attribute_buffer, p_offset, data_size, r);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	_mesh_surface_update_region(s->attribute_buffer, s->attribute_buffer_size, s->cpu_data ? &s->cpu_data->attribute_data : nullptr, p_offset, p_data);
 }
 
 void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -663,10 +675,8 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->skin_buffer.is_null());
 
-	uint64_t data_size = p_data.size();
-	const uint8_t *r = p_data.ptr();
-
-	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->skin_buffer, p_offset, data_size, r);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	_mesh_surface_update_region(s->skin_buffer, s->skin_buffer_size, s->cpu_data ? &s->cpu_data->skin_data : nullptr, p_offset, p_data);
 }
 
 void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -676,38 +686,52 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->index_buffer.is_null());
 
-	uint64_t data_size = p_data.size();
-	const uint8_t *r = p_data.ptr();
-
-	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	_mesh_surface_update_region(s->index_buffer, s->index_buffer_size, s->cpu_data ? &s->cpu_data->index_data : nullptr, p_offset, p_data);
 }
 
 RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	return mesh->surfaces[p_surface]->vertex_buffer;
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	if (s->vertex_buffer.is_valid()) {
+		s->clear_cpu_data(); // shortcut: Raw access releases the CPU copy until external writes can be tracked.
+	}
+	return s->vertex_buffer;
 }
 
 RID MeshStorage::mesh_surface_get_attribute_buffer_rd_rid(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	return mesh->surfaces[p_surface]->attribute_buffer;
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	if (s->attribute_buffer.is_valid()) {
+		s->clear_cpu_data();
+	}
+	return s->attribute_buffer;
 }
 
 RID MeshStorage::mesh_surface_get_skin_buffer_rd_rid(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	return mesh->surfaces[p_surface]->skin_buffer;
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	if (s->skin_buffer.is_valid()) {
+		s->clear_cpu_data();
+	}
+	return s->skin_buffer;
 }
 
 RID MeshStorage::mesh_surface_get_index_buffer_rd_rid(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
-	return mesh->surfaces[p_surface]->index_buffer;
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	if (s->index_buffer.is_valid()) {
+		s->clear_cpu_data();
+	}
+	return s->index_buffer;
 }
 
 void MeshStorage::mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) {
@@ -734,21 +758,28 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RenderingServerTypes::SurfaceData());
 
 	Mesh::Surface &s = *mesh->surfaces[p_surface];
+	if (s.cpu_data) {
+		return *s.cpu_data;
+	}
 
 	RenderingServerTypes::SurfaceData sd;
+	bool readback_complete = true;
 	sd.format = s.format;
 	if (s.vertex_buffer.is_valid()) {
 		sd.vertex_data = RD::get_singleton()->buffer_get_data(s.vertex_buffer);
+		readback_complete &= sd.vertex_data.size() == s.vertex_buffer_size;
 		// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
-		if (!(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
+		if (readback_complete && !(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
 			sd.vertex_data.resize(sd.vertex_data.size() - sizeof(uint16_t) * 2);
 		}
 	}
 	if (s.attribute_buffer.is_valid()) {
 		sd.attribute_data = RD::get_singleton()->buffer_get_data(s.attribute_buffer);
+		readback_complete &= sd.attribute_data.size() == s.attribute_buffer_size;
 	}
 	if (s.skin_buffer.is_valid()) {
 		sd.skin_data = RD::get_singleton()->buffer_get_data(s.skin_buffer);
+		readback_complete &= sd.skin_data.size() == s.skin_buffer_size;
 	}
 	sd.vertex_count = s.vertex_count;
 	sd.index_count = s.index_count;
@@ -756,6 +787,7 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 
 	if (sd.index_count) {
 		sd.index_data = RD::get_singleton()->buffer_get_data(s.index_buffer);
+		readback_complete &= sd.index_data.size() == s.index_buffer_size;
 	}
 	sd.aabb = s.aabb;
 	sd.uv_scale = s.uv_scale;
@@ -763,6 +795,7 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 		RenderingServerTypes::SurfaceData::LOD lod;
 		lod.edge_length = s.lods[i].edge_length;
 		lod.index_data = RD::get_singleton()->buffer_get_data(s.lods[i].index_buffer);
+		readback_complete &= lod.index_data.size() == s.lods[i].index_buffer_size;
 		sd.lods.push_back(lod);
 	}
 
@@ -771,8 +804,10 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 
 	if (s.blend_shape_buffer.is_valid()) {
 		sd.blend_shape_data = RD::get_singleton()->buffer_get_data(s.blend_shape_buffer);
+		readback_complete &= sd.blend_shape_data.size() == s.blend_shape_buffer_size;
 	}
 
+	ERR_FAIL_COND_V_MSG(!readback_complete, RenderingServerTypes::SurfaceData(), "Mesh surface readback is incomplete.");
 	return sd;
 }
 
@@ -1676,6 +1711,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->custom_data_offset_cache = multimesh->color_offset_cache + (p_use_colors ? 4 : 0);
 	multimesh->stride_cache = multimesh->custom_data_offset_cache + (p_use_custom_data ? 4 : 0);
 	multimesh->buffer_set = false;
+	multimesh->buffer_exposed = false;
 
 	multimesh->indirect = p_use_indirect;
 
@@ -1788,14 +1824,19 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 
 	if (multimesh->data_cache.size()) {
 		//we have a data cache, just mark it dirt
-		_multimesh_mark_all_dirty(multimesh, false, true);
+		_multimesh_mark_all_dirty(multimesh, false, p_mesh.is_valid());
 	} else if (multimesh->instances) {
 		//need to re-create AABB unfortunately, calling this has a penalty
-		if (multimesh->buffer_set) {
+		if (multimesh->buffer_set && p_mesh.is_valid() && multimesh->custom_aabb == AABB()) {
 			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
-			const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
-			const float *data = reinterpret_cast<const float *>(r);
-			_multimesh_re_create_aabb(multimesh, data, multimesh->instances);
+			const uint64_t expected_size = uint64_t(multimesh->instances) * multimesh->stride_cache * sizeof(float) * (multimesh->motion_vectors_enabled ? 2 : 1);
+			if (buffer.size() == expected_size) {
+				const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
+				const float *data = reinterpret_cast<const float *>(r);
+				_multimesh_re_create_aabb(multimesh, data, multimesh->instances);
+			} else {
+				ERR_PRINT("MultiMesh buffer readback is incomplete; cannot recreate its AABB.");
+			}
 		}
 	}
 
@@ -1804,9 +1845,11 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 
 #define MULTIMESH_DIRTY_REGION_SIZE 512
 
-void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
+bool MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
+	ERR_FAIL_COND_V_MSG(multimesh->buffer_exposed && RD::get_singleton()->get_driver_workarounds().async_texture_readback, false,
+			"Individual MultiMesh access is unavailable after exposing the GPU buffer on this rendering driver.");
 	if (multimesh->data_cache.size() > 0) {
-		return; //already local
+		return true; //already local
 	}
 
 	// this means that the user wants to load/save individual elements,
@@ -1815,19 +1858,15 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 	if (multimesh->motion_vectors_enabled) {
 		buffer_size *= 2;
 	}
-	multimesh->data_cache.resize(buffer_size);
-	{
-		float *w = multimesh->data_cache.ptrw();
-
-		if (multimesh->buffer_set) {
-			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
-			{
-				const uint8_t *r = buffer.ptr();
-				memcpy(w, r, buffer.size());
-			}
-		} else {
-			memset(w, 0, buffer_size * sizeof(float));
-		}
+	if (multimesh->buffer_set) {
+		ERR_FAIL_COND_V_MSG(RD::get_singleton()->get_driver_workarounds().async_texture_readback, false,
+				"Cannot initialize a MultiMesh CPU cache from an asynchronous GPU readback.");
+		Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
+		ERR_FAIL_COND_V_MSG(buffer.size() != uint64_t(buffer_size) * sizeof(float), false, "MultiMesh buffer readback is incomplete.");
+		ERR_FAIL_COND_V(multimesh->data_cache.resize(buffer_size) != OK, false);
+		memcpy(multimesh->data_cache.ptrw(), buffer.ptr(), buffer.size());
+	} else {
+		ERR_FAIL_COND_V(multimesh->data_cache.resize_initialized(buffer_size) != OK, false);
 	}
 	uint32_t data_cache_dirty_region_count = Math::division_round_up(multimesh->instances, MULTIMESH_DIRTY_REGION_SIZE);
 	multimesh->data_cache_dirty_regions = memnew_arr(bool, data_cache_dirty_region_count);
@@ -1837,6 +1876,7 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 	multimesh->previous_data_cache_dirty_regions = memnew_arr(bool, data_cache_dirty_region_count);
 	memset(multimesh->previous_data_cache_dirty_regions, 0, data_cache_dirty_region_count * sizeof(bool));
 	multimesh->previous_data_cache_dirty_region_count = 0;
+	return true;
 }
 
 void MeshStorage::_multimesh_update_motion_vectors_data_cache(MultiMesh *multimesh) {
@@ -1993,7 +2033,7 @@ void MeshStorage::_multimesh_instance_set_transform(RID p_multimesh, int p_index
 	ERR_FAIL_INDEX(p_index, multimesh->instances);
 	ERR_FAIL_COND(multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_3D);
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND(!_multimesh_make_local(multimesh));
 
 	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
 	if (uses_motion_vectors) {
@@ -2030,7 +2070,7 @@ void MeshStorage::_multimesh_instance_set_transform_2d(RID p_multimesh, int p_in
 	ERR_FAIL_INDEX(p_index, multimesh->instances);
 	ERR_FAIL_COND(multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_2D);
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND(!_multimesh_make_local(multimesh));
 	_multimesh_update_motion_vectors_data_cache(multimesh);
 
 	{
@@ -2057,7 +2097,7 @@ void MeshStorage::_multimesh_instance_set_color(RID p_multimesh, int p_index, co
 	ERR_FAIL_INDEX(p_index, multimesh->instances);
 	ERR_FAIL_COND(!multimesh->uses_colors);
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND(!_multimesh_make_local(multimesh));
 	_multimesh_update_motion_vectors_data_cache(multimesh);
 
 	{
@@ -2080,7 +2120,7 @@ void MeshStorage::_multimesh_instance_set_custom_data(RID p_multimesh, int p_ind
 	ERR_FAIL_INDEX(p_index, multimesh->instances);
 	ERR_FAIL_COND(!multimesh->uses_custom_data);
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND(!_multimesh_make_local(multimesh));
 	_multimesh_update_motion_vectors_data_cache(multimesh);
 
 	{
@@ -2117,7 +2157,7 @@ Transform3D MeshStorage::_multimesh_instance_get_transform(RID p_multimesh, int 
 	ERR_FAIL_INDEX_V(p_index, multimesh->instances, Transform3D());
 	ERR_FAIL_COND_V(multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_3D, Transform3D());
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND_V(!_multimesh_make_local(multimesh), Transform3D());
 
 	Transform3D t;
 	{
@@ -2148,7 +2188,7 @@ Transform2D MeshStorage::_multimesh_instance_get_transform_2d(RID p_multimesh, i
 	ERR_FAIL_INDEX_V(p_index, multimesh->instances, Transform2D());
 	ERR_FAIL_COND_V(multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_2D, Transform2D());
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND_V(!_multimesh_make_local(multimesh), Transform2D());
 
 	Transform2D t;
 	{
@@ -2173,7 +2213,7 @@ Color MeshStorage::_multimesh_instance_get_color(RID p_multimesh, int p_index) c
 	ERR_FAIL_INDEX_V(p_index, multimesh->instances, Color());
 	ERR_FAIL_COND_V(!multimesh->uses_colors, Color());
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND_V(!_multimesh_make_local(multimesh), Color());
 
 	Color c;
 	{
@@ -2196,7 +2236,7 @@ Color MeshStorage::_multimesh_instance_get_custom_data(RID p_multimesh, int p_in
 	ERR_FAIL_INDEX_V(p_index, multimesh->instances, Color());
 	ERR_FAIL_COND_V(!multimesh->uses_custom_data, Color());
 
-	_multimesh_make_local(multimesh);
+	ERR_FAIL_COND_V(!_multimesh_make_local(multimesh), Color());
 
 	Color c;
 	{
@@ -2218,6 +2258,12 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 	ERR_FAIL_NULL(multimesh);
 	ERR_FAIL_COND(p_buffer.size() != (multimesh->instances * (int)multimesh->stride_cache));
 
+	const bool async_readback = RD::get_singleton()->get_driver_workarounds().async_texture_readback;
+	if (multimesh->instances && !multimesh->buffer_exposed && async_readback) {
+		// Keep the CPU data before the first upload: a later readback cannot initialize it synchronously.
+		ERR_FAIL_COND(!_multimesh_make_local(multimesh));
+	}
+
 	bool used_motion_vectors = multimesh->motion_vectors_enabled;
 	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
 	if (uses_motion_vectors) {
@@ -2236,11 +2282,11 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 
 	{
 		const float *r = p_buffer.ptr();
-		RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
+		ERR_FAIL_COND(RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r) != OK);
 		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
 			// Motion vectors were just enabled, and the other half of the buffer will be empty.
 			// Need to ensure that both halves are filled for correct operation.
-			RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
+			ERR_FAIL_COND(RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r) != OK);
 		}
 		multimesh->buffer_set = true;
 	}
@@ -2248,7 +2294,10 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 	if (multimesh->data_cache.size()) {
 		float *cache_data = multimesh->data_cache.ptrw();
 		memcpy(cache_data + (multimesh->motion_vectors_current_offset * multimesh->stride_cache), p_buffer.ptr(), p_buffer.size() * sizeof(float));
-		_multimesh_mark_all_dirty(multimesh, true, true); //update AABB
+		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
+			memcpy(cache_data + (multimesh->motion_vectors_previous_offset * multimesh->stride_cache), p_buffer.ptr(), p_buffer.size() * sizeof(float));
+		}
+		_multimesh_mark_all_dirty(multimesh, !async_readback || multimesh->motion_vectors_enabled, multimesh->mesh.is_valid());
 	} else if (multimesh->mesh.is_valid()) {
 		//if we have a mesh set, we need to re-generate the AABB from the new data
 		const float *data = p_buffer.ptr();
@@ -2269,7 +2318,33 @@ RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
+	if (RD::get_singleton()->get_driver_workarounds().async_texture_readback && !multimesh->buffer_exposed && multimesh->buffer.is_valid()) {
+		ERR_FAIL_COND_V_MSG(multimesh->interpolator.interpolated, RID(), "Disable CPU physics interpolation before exposing the MultiMesh GPU buffer on this rendering driver.");
+		// shortcut: Raw access releases the CPU cache until external GPU writes can be tracked. Finish queued CPU edits first.
+		if (multimesh->data_cache_dirty_region_count || multimesh->previous_data_cache_dirty_region_count) {
+			ERR_FAIL_COND_V(RD::get_singleton()->buffer_update(multimesh->buffer, 0, multimesh->data_cache.size() * sizeof(float), multimesh->data_cache.ptr()) != OK, RID());
+		}
+		if (multimesh->aabb_dirty && multimesh->mesh.is_valid() && multimesh->custom_aabb == AABB()) {
+			const float *data = multimesh->data_cache.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache;
+			const int visible_instances = multimesh->visible_instances >= 0 ? multimesh->visible_instances : multimesh->instances;
+			const_cast<MeshStorage *>(this)->_multimesh_re_create_aabb(multimesh, data, visible_instances);
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+		}
+		multimesh->aabb_dirty = false;
+		multimesh->data_cache.clear();
+		const_cast<MeshStorage *>(this)->_interpolation_data.notify_free_multimesh(p_multimesh);
+		multimesh->interpolator.on_interpolate_update_list = false;
+		multimesh->interpolator.on_transform_update_list = false;
+		multimesh->buffer_exposed = true;
+	}
 	return multimesh->buffer;
+}
+
+void MeshStorage::multimesh_set_physics_interpolated(RID p_multimesh, bool p_interpolated) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_COND_MSG(p_interpolated && multimesh->buffer_exposed, "CPU physics interpolation is unavailable after exposing the MultiMesh GPU buffer on this rendering driver.");
+	RendererMeshStorage::multimesh_set_physics_interpolated(p_multimesh, p_interpolated);
 }
 
 Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
@@ -2278,6 +2353,9 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 	if (multimesh->buffer.is_null()) {
 		return Vector<float>();
 	} else {
+		if (!multimesh->buffer_exposed && RD::get_singleton()->get_driver_workarounds().async_texture_readback) {
+			ERR_FAIL_COND_V(!_multimesh_make_local(multimesh), Vector<float>());
+		}
 		Vector<float> ret;
 		ret.resize(multimesh->instances * multimesh->stride_cache);
 		float *w = ret.ptrw();
@@ -2287,6 +2365,8 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 			memcpy(w, r, ret.size() * sizeof(float));
 		} else {
 			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
+			const uint64_t expected_size = uint64_t(ret.size()) * sizeof(float) * (multimesh->motion_vectors_enabled ? 2 : 1);
+			ERR_FAIL_COND_V_MSG(buffer.size() != expected_size, Vector<float>(), "MultiMesh buffer readback is incomplete.");
 			const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
 			memcpy(w, r, ret.size() * sizeof(float));
 		}
@@ -2405,7 +2485,7 @@ void MeshStorage::_update_dirty_multimeshes() {
 			if (multimesh->aabb_dirty) {
 				//aabb is dirty..
 				multimesh->aabb_dirty = false;
-				if (multimesh->custom_aabb == AABB()) {
+				if (multimesh->mesh.is_valid() && multimesh->custom_aabb == AABB()) {
 					_multimesh_re_create_aabb(multimesh, data, visible_instances);
 					multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 				}
