@@ -68,7 +68,7 @@ namespace Godot.Collections
                 return;
 
             // Always dispose `NativeValue` even if disposing is true
-            NativeValue.DangerousSelfRef.Dispose();
+            NativeValue.Dispose();
         }
 
         /// <summary>
@@ -385,7 +385,7 @@ namespace Godot.Collections
         {
             get
             {
-                bool isReadOnly = NativeValue.DangerousSelfRef.IsReadOnly;
+                bool isReadOnly = ((godot_dictionary)NativeValue).IsReadOnly;
                 GC.KeepAlive(this);
                 return isReadOnly;
             }
