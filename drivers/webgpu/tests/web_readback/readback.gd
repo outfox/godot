@@ -40,6 +40,18 @@ func _texture(color: Color) -> RID:
 	return rd.texture_create(format, RDTextureView.new(), [image.get_data()])
 
 
+func _read_gpu_rows(gpu_buffer: RID) -> PackedFloat32Array:
+	var results: Array[PackedFloat32Array] = []
+	_check(rd.buffer_get_data_async(gpu_buffer, func(bytes: PackedByteArray) -> void:
+		results.append(bytes.to_float32_array())) == OK, "MultiMesh GPU readback request failed")
+	for i in 30:
+		if not results.is_empty():
+			break
+		await _frames(1)
+	_check(not results.is_empty(), "MultiMesh GPU readback never arrived")
+	return results[0] if not results.is_empty() else PackedFloat32Array()
+
+
 func _check_multimesh() -> void:
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -70,16 +82,8 @@ func _check_multimesh() -> void:
 
 	# Check the actual GPU data as well as the CPU getter.
 	var gpu_buffer := RenderingServer.multimesh_get_buffer_rd_rid(multimesh.get_rid())
-	var results: Array[PackedFloat32Array] = []
-	_check(rd.buffer_get_data_async(gpu_buffer, func(bytes: PackedByteArray) -> void:
-		results.append(bytes.to_float32_array())) == OK, "MultiMesh GPU readback request failed")
-	for i in 30:
-		if not results.is_empty():
-			break
-		await _frames(1)
-	_check(not results.is_empty(), "MultiMesh GPU readback never arrived")
-	if not results.is_empty():
-		var gpu_rows := results[0]
+	var gpu_rows := await _read_gpu_rows(gpu_buffer)
+	if not gpu_rows.is_empty():
 		# Motion-vector buffers have two halves; one must contain the updated rows.
 		_check(gpu_rows.slice(0, rows.size()) == rows or gpu_rows.slice(rows.size()) == rows, "MultiMesh GPU buffer differed from the CPU data")
 		if OS.has_feature("web"):
@@ -112,6 +116,64 @@ func _check_multimesh() -> void:
 	multimesh_2d.set_instance_transform_2d(0, Transform2D(0, Vector2(50, 20)))
 	rows_2d[3] = 50
 	_check(multimesh_2d.buffer == rows_2d, "2D MultiMesh update corrupted another instance")
+
+
+func _check_motion_vectors() -> void:
+	for hidden in [true, false]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = BoxMesh.new()
+		mm.instance_count = 1024 if hidden else 200
+		if hidden:
+			mm.visible_instance_count = 1
+		var rows := PackedFloat32Array()
+		for i in mm.instance_count:
+			rows.append_array(PackedFloat32Array([1, 0, 0, i, 0, 1, 0, 0, 0, 0, 1, 0]))
+		mm.buffer = rows
+		await _frames(2)
+		var index := 800 if hidden else 5
+		rows[index * 12 + 3] = 999 if hidden else 555
+		mm.buffer = rows
+		await _frames(2)
+		if not hidden:
+			# A visibility-only flush must preserve the edits needed by the next swap.
+			mm.visible_instance_count = 100
+			await _frames(2)
+		mm.set_instance_transform(0, Transform3D(Basis.IDENTITY, Vector3(20, 0, 0)))
+		_check(mm.get_instance_transform(index).origin.x == rows[index * 12 + 3], "motion vectors restored an old transform at instance %d" % index)
+		await _frames(2)
+		mm.visible_instance_count = -1
+		await _frames(2)
+		var gpu_rows := await _read_gpu_rows(RenderingServer.multimesh_get_buffer_rd_rid(mm.get_rid()))
+		var current := rows.duplicate()
+		current[3] = 20
+		_check(gpu_rows == rows + current or gpu_rows == current + rows, "motion-vector GPU halves lost a pose at instance %d" % index)
+
+
+func _check_interpolation_handoff() -> void:
+	for explicit_buffer in [false, true]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = BoxMesh.new()
+		mm.instance_count = 1
+		var rows := PackedFloat32Array([1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0])
+		mm.buffer = rows
+		await get_tree().physics_frame
+		var current := rows.duplicate()
+		current[3] = 123
+		if explicit_buffer:
+			mm.set_buffer_interpolated(current, rows)
+		else:
+			RenderingServer.multimesh_set_physics_interpolated(mm.get_rid(), true)
+			mm.set_instance_transform(0, Transform3D(Basis.IDENTITY, Vector3(123, 0, 0)))
+			RenderingServer.multimesh_set_physics_interpolated(mm.get_rid(), false)
+		var buffer := RenderingServer.multimesh_get_buffer_rd_rid(mm.get_rid())
+		_check(await _read_gpu_rows(buffer) == current, "raw MultiMesh access lost the pending physics pose")
+		_check(rd.buffer_update(buffer, 12, 4, PackedFloat32Array([400]).to_byte_array()) == OK, "GPU pose update failed")
+		for i in 3:
+			await get_tree().physics_frame
+		current[3] = 400
+		_check(await _read_gpu_rows(buffer) == current, "queued interpolation overwrote a GPU edit")
 
 
 func _check_meshes() -> void:
@@ -201,7 +263,12 @@ func _run() -> void:
 		get_viewport().use_taa = true
 	await _frames(2)
 	await _check_multimesh()
+	if OS.has_feature("web") and get_viewport().use_taa:
+		await _check_motion_vectors()
 	get_viewport().use_taa = false
+	if OS.has_feature("web"):
+		await _frames(2)
+		await _check_interpolation_handoff()
 	await _check_meshes()
 	_check_images()
 	# Native Dawn and Vulkan read back synchronously, so the lag checks below hold only on the web.

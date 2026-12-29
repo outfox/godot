@@ -1697,10 +1697,9 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		multimesh->data_cache_dirty_region_count = 0;
 	}
 
-	if (multimesh->previous_data_cache_dirty_regions) {
-		memdelete_arr(multimesh->previous_data_cache_dirty_regions);
-		multimesh->previous_data_cache_dirty_regions = nullptr;
-		multimesh->previous_data_cache_dirty_region_count = 0;
+	if (multimesh->motion_vectors_dirty_regions) {
+		memdelete_arr(multimesh->motion_vectors_dirty_regions);
+		multimesh->motion_vectors_dirty_regions = nullptr;
 	}
 
 	multimesh->instances = p_instances;
@@ -1739,7 +1738,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
 }
 
-void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
+void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh, bool p_overwrite) {
 	if (multimesh->motion_vectors_enabled) {
 		return;
 	}
@@ -1758,11 +1757,11 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 	uint32_t new_buffer_size = buffer_size * 2;
 	RID new_buffer = RD::get_singleton()->storage_buffer_create(new_buffer_size);
 
-	if (multimesh->buffer_set && multimesh->data_cache.is_empty()) {
+	if (!p_overwrite && multimesh->buffer_set && multimesh->data_cache.is_empty()) {
 		// If the buffer was set but there's no data cached in the CPU, we copy the buffer directly on the GPU.
 		RD::get_singleton()->buffer_copy(multimesh->buffer, new_buffer, 0, 0, buffer_size);
 		RD::get_singleton()->buffer_copy(multimesh->buffer, new_buffer, 0, buffer_size, buffer_size);
-	} else if (!multimesh->data_cache.is_empty()) {
+	} else if (!p_overwrite && !multimesh->data_cache.is_empty()) {
 		// Simply upload the data cached in the CPU, which should already be doubled in size.
 		ERR_FAIL_COND(multimesh->data_cache.size() * sizeof(float) != size_t(new_buffer_size));
 		RD::get_singleton()->buffer_update(new_buffer, 0, new_buffer_size, multimesh->data_cache.ptr());
@@ -1824,7 +1823,7 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 
 	if (multimesh->data_cache.size()) {
 		//we have a data cache, just mark it dirt
-		_multimesh_mark_all_dirty(multimesh, false, p_mesh.is_valid());
+		_multimesh_queue_update(multimesh, p_mesh.is_valid());
 	} else if (multimesh->instances) {
 		//need to re-create AABB unfortunately, calling this has a penalty
 		if (multimesh->buffer_set && p_mesh.is_valid() && multimesh->custom_aabb == AABB()) {
@@ -1873,9 +1872,9 @@ bool MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 	memset(multimesh->data_cache_dirty_regions, 0, data_cache_dirty_region_count * sizeof(bool));
 	multimesh->data_cache_dirty_region_count = 0;
 
-	multimesh->previous_data_cache_dirty_regions = memnew_arr(bool, data_cache_dirty_region_count);
-	memset(multimesh->previous_data_cache_dirty_regions, 0, data_cache_dirty_region_count * sizeof(bool));
-	multimesh->previous_data_cache_dirty_region_count = 0;
+	multimesh->motion_vectors_dirty_regions = memnew_arr(bool, data_cache_dirty_region_count);
+	// A GPU readback can contain different poses in the two halves.
+	memset(multimesh->motion_vectors_dirty_regions, multimesh->motion_vectors_enabled, data_cache_dirty_region_count * sizeof(bool));
 	return true;
 }
 
@@ -1892,18 +1891,19 @@ void MeshStorage::_multimesh_update_motion_vectors_data_cache(MultiMesh *multime
 		multimesh->motion_vectors_current_offset = multimesh->instances - multimesh->motion_vectors_current_offset;
 		multimesh->motion_vectors_last_change = frame;
 
-		if (multimesh->previous_data_cache_dirty_region_count > 0) {
-			uint8_t *data = (uint8_t *)multimesh->data_cache.ptrw();
-			uint32_t current_ofs = multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
-			uint32_t previous_ofs = multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float);
-			uint32_t visible_instances = multimesh->visible_instances >= 0 ? multimesh->visible_instances : multimesh->instances;
-			uint32_t visible_region_count = visible_instances == 0 ? 0 : Math::division_round_up(visible_instances, (uint32_t)MULTIMESH_DIRTY_REGION_SIZE);
-			uint32_t region_size = multimesh->stride_cache * MULTIMESH_DIRTY_REGION_SIZE * sizeof(float);
-			uint32_t size = multimesh->stride_cache * (uint32_t)multimesh->instances * (uint32_t)sizeof(float);
-			for (uint32_t i = 0; i < visible_region_count; i++) {
-				if (multimesh->previous_data_cache_dirty_regions[i]) {
-					uint32_t offset = i * region_size;
-					memcpy(data + current_ofs + offset, data + previous_ofs + offset, MIN(region_size, size - offset));
+		// Hidden instances also need their latest pose when the CPU cache swaps halves.
+		float *data = multimesh->data_cache.ptrw();
+		const uint32_t region_count = Math::division_round_up(multimesh->instances, MULTIMESH_DIRTY_REGION_SIZE);
+		for (uint32_t i = 0; i < region_count; i++) {
+			if (multimesh->motion_vectors_dirty_regions[i]) {
+				const uint32_t start = i * MULTIMESH_DIRTY_REGION_SIZE;
+				const uint32_t count = MIN((uint32_t)MULTIMESH_DIRTY_REGION_SIZE, multimesh->instances - start);
+				memcpy(data + (multimesh->motion_vectors_current_offset + start) * multimesh->stride_cache,
+						data + (multimesh->motion_vectors_previous_offset + start) * multimesh->stride_cache, count * multimesh->stride_cache * sizeof(float));
+				multimesh->motion_vectors_dirty_regions[i] = false;
+				if (!multimesh->data_cache_dirty_regions[i]) {
+					multimesh->data_cache_dirty_regions[i] = true;
+					multimesh->data_cache_dirty_region_count++;
 				}
 			}
 		}
@@ -1925,29 +1925,13 @@ void MeshStorage::_multimesh_mark_dirty(MultiMesh *multimesh, int p_index, bool 
 		multimesh->data_cache_dirty_region_count++;
 	}
 
-	if (p_aabb) {
-		multimesh->aabb_dirty = true;
+	if (multimesh->motion_vectors_enabled) {
+		multimesh->motion_vectors_dirty_regions[region_index] = true;
 	}
-
-	if (!multimesh->dirty) {
-		multimesh->dirty_list = multimesh_dirty_list;
-		multimesh_dirty_list = multimesh;
-		multimesh->dirty = true;
-	}
+	_multimesh_queue_update(multimesh, p_aabb);
 }
 
-void MeshStorage::_multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, bool p_aabb) {
-	if (p_data) {
-		uint32_t data_cache_dirty_region_count = Math::division_round_up(multimesh->instances, MULTIMESH_DIRTY_REGION_SIZE);
-
-		for (uint32_t i = 0; i < data_cache_dirty_region_count; i++) {
-			if (!multimesh->data_cache_dirty_regions[i]) {
-				multimesh->data_cache_dirty_regions[i] = true;
-				multimesh->data_cache_dirty_region_count++;
-			}
-		}
-	}
-
+void MeshStorage::_multimesh_queue_update(MultiMesh *multimesh, bool p_aabb) {
 	if (p_aabb) {
 		multimesh->aabb_dirty = true;
 	}
@@ -2256,18 +2240,22 @@ Color MeshStorage::_multimesh_instance_get_custom_data(RID p_multimesh, int p_in
 void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_buffer) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
-	ERR_FAIL_COND(p_buffer.size() != (multimesh->instances * (int)multimesh->stride_cache));
+	_multimesh_upload_buffer(multimesh, p_buffer);
+}
+
+bool MeshStorage::_multimesh_upload_buffer(MultiMesh *multimesh, const Vector<float> &p_buffer) {
+	ERR_FAIL_COND_V(p_buffer.size() != (multimesh->instances * (int)multimesh->stride_cache), false);
 
 	const bool async_readback = RD::get_singleton()->get_driver_workarounds().async_texture_readback;
 	if (multimesh->instances && !multimesh->buffer_exposed && async_readback) {
 		// Keep the CPU data before the first upload: a later readback cannot initialize it synchronously.
-		ERR_FAIL_COND(!_multimesh_make_local(multimesh));
+		ERR_FAIL_COND_V(!_multimesh_make_local(multimesh), false);
 	}
 
 	bool used_motion_vectors = multimesh->motion_vectors_enabled;
 	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
 	if (uses_motion_vectors) {
-		_multimesh_enable_motion_vectors(multimesh);
+		_multimesh_enable_motion_vectors(multimesh, true);
 	}
 
 	if (multimesh->motion_vectors_enabled) {
@@ -2282,11 +2270,11 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 
 	{
 		const float *r = p_buffer.ptr();
-		ERR_FAIL_COND(RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r) != OK);
+		ERR_FAIL_COND_V(RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r) != OK, false);
 		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
 			// Motion vectors were just enabled, and the other half of the buffer will be empty.
 			// Need to ensure that both halves are filled for correct operation.
-			ERR_FAIL_COND(RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r) != OK);
+			ERR_FAIL_COND_V(RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r) != OK, false);
 		}
 		multimesh->buffer_set = true;
 	}
@@ -2297,7 +2285,16 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
 			memcpy(cache_data + (multimesh->motion_vectors_previous_offset * multimesh->stride_cache), p_buffer.ptr(), p_buffer.size() * sizeof(float));
 		}
-		_multimesh_mark_all_dirty(multimesh, !async_readback || multimesh->motion_vectors_enabled, multimesh->mesh.is_valid());
+		// This upload supersedes queued edits. Only the next motion-vector swap needs the changes.
+		const uint32_t region_count = Math::division_round_up(multimesh->instances, MULTIMESH_DIRTY_REGION_SIZE);
+		if (multimesh->data_cache_dirty_region_count) {
+			memset(multimesh->data_cache_dirty_regions, 0, region_count * sizeof(bool));
+			multimesh->data_cache_dirty_region_count = 0;
+		}
+		if (used_motion_vectors) {
+			memset(multimesh->motion_vectors_dirty_regions, 1, region_count * sizeof(bool));
+		}
+		_multimesh_queue_update(multimesh, multimesh->mesh.is_valid());
 	} else if (multimesh->mesh.is_valid()) {
 		//if we have a mesh set, we need to re-generate the AABB from the new data
 		const float *data = p_buffer.ptr();
@@ -2307,6 +2304,7 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 		}
 	}
+	return true;
 }
 
 RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
@@ -2320,8 +2318,14 @@ RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	ERR_FAIL_NULL_V(multimesh, RID());
 	if (RD::get_singleton()->get_driver_workarounds().async_texture_readback && !multimesh->buffer_exposed && multimesh->buffer.is_valid()) {
 		ERR_FAIL_COND_V_MSG(multimesh->interpolator.interpolated, RID(), "Disable CPU physics interpolation before exposing the MultiMesh GPU buffer on this rendering driver.");
+		// set_buffer_interpolated() can queue a pose without enabling interpolation.
+		if (multimesh->interpolator.on_interpolate_update_list) {
+			const_cast<MeshStorage *>(this)->multimesh_set_physics_interpolated(p_multimesh, false);
+			ERR_FAIL_COND_V(multimesh->interpolator.on_interpolate_update_list, RID());
+		}
 		// shortcut: Raw access releases the CPU cache until external GPU writes can be tracked. Finish queued CPU edits first.
-		if (multimesh->data_cache_dirty_region_count || multimesh->previous_data_cache_dirty_region_count) {
+		const bool has_hidden_instances = multimesh->visible_instances >= 0 && multimesh->visible_instances < multimesh->instances;
+		if (!multimesh->data_cache.is_empty() && (multimesh->data_cache_dirty_region_count || has_hidden_instances)) {
 			ERR_FAIL_COND_V(RD::get_singleton()->buffer_update(multimesh->buffer, 0, multimesh->data_cache.size() * sizeof(float), multimesh->data_cache.ptr()) != OK, RID());
 		}
 		if (multimesh->aabb_dirty && multimesh->mesh.is_valid() && multimesh->custom_aabb == AABB()) {
@@ -2332,9 +2336,6 @@ RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 		}
 		multimesh->aabb_dirty = false;
 		multimesh->data_cache.clear();
-		const_cast<MeshStorage *>(this)->_interpolation_data.notify_free_multimesh(p_multimesh);
-		multimesh->interpolator.on_interpolate_update_list = false;
-		multimesh->interpolator.on_transform_update_list = false;
 		multimesh->buffer_exposed = true;
 	}
 	return multimesh->buffer;
@@ -2344,6 +2345,14 @@ void MeshStorage::multimesh_set_physics_interpolated(RID p_multimesh, bool p_int
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
 	ERR_FAIL_COND_MSG(p_interpolated && multimesh->buffer_exposed, "CPU physics interpolation is unavailable after exposing the MultiMesh GPU buffer on this rendering driver.");
+	MultiMeshInterpolator &mmi = multimesh->interpolator;
+	if (!p_interpolated && mmi.on_interpolate_update_list && RD::get_singleton()->get_driver_workarounds().async_texture_readback) {
+		// Finish the latest physics pose before subsequent edits or raw GPU access can take ownership.
+		ERR_FAIL_COND(!_multimesh_upload_buffer(multimesh, mmi._data_curr));
+		_interpolation_data.notify_free_multimesh(p_multimesh);
+		mmi.on_interpolate_update_list = false;
+		mmi.on_transform_update_list = false;
+	}
 	RendererMeshStorage::multimesh_set_physics_interpolated(p_multimesh, p_interpolated);
 }
 
@@ -2384,9 +2393,10 @@ void MeshStorage::_multimesh_set_visible_instances(RID p_multimesh, int p_visibl
 
 	if (multimesh->data_cache.size()) {
 		// There is a data cache, but we may need to update some sections.
-		_multimesh_mark_all_dirty(multimesh, false, true);
+		_multimesh_queue_update(multimesh, true);
 		int start = multimesh->visible_instances >= 0 ? multimesh->visible_instances : multimesh->instances;
-		for (int i = start; i < p_visible; i++) {
+		const int end = p_visible >= 0 ? p_visible : multimesh->instances;
+		for (int i = start; i < end; i++) {
 			_multimesh_mark_dirty(multimesh, i, true);
 		}
 	}
@@ -2454,7 +2464,7 @@ void MeshStorage::_update_dirty_multimeshes() {
 			uint32_t buffer_offset = multimesh->motion_vectors_current_offset * multimesh->stride_cache;
 			const float *data = multimesh->data_cache.ptr() + buffer_offset;
 
-			uint32_t total_dirty_regions = multimesh->data_cache_dirty_region_count + multimesh->previous_data_cache_dirty_region_count;
+			const uint32_t total_dirty_regions = multimesh->data_cache_dirty_region_count;
 			if (total_dirty_regions != 0) {
 				uint32_t data_cache_dirty_region_count = Math::division_round_up(multimesh->instances, (int)MULTIMESH_DIRTY_REGION_SIZE);
 				uint32_t visible_region_count = visible_instances == 0 ? 0 : Math::division_round_up(visible_instances, (uint32_t)MULTIMESH_DIRTY_REGION_SIZE);
@@ -2466,7 +2476,7 @@ void MeshStorage::_update_dirty_multimeshes() {
 				} else {
 					//not that many regions? update them all
 					for (uint32_t i = 0; i < visible_region_count; i++) {
-						if (multimesh->data_cache_dirty_regions[i] || multimesh->previous_data_cache_dirty_regions[i]) {
+						if (multimesh->data_cache_dirty_regions[i]) {
 							uint32_t offset = i * region_size;
 							uint32_t size = multimesh->stride_cache * (uint32_t)multimesh->instances * (uint32_t)sizeof(float);
 							uint32_t region_start_index = multimesh->stride_cache * MULTIMESH_DIRTY_REGION_SIZE * i;
@@ -2475,10 +2485,7 @@ void MeshStorage::_update_dirty_multimeshes() {
 					}
 				}
 
-				memcpy(multimesh->previous_data_cache_dirty_regions, multimesh->data_cache_dirty_regions, data_cache_dirty_region_count * sizeof(bool));
 				memset(multimesh->data_cache_dirty_regions, 0, data_cache_dirty_region_count * sizeof(bool));
-
-				multimesh->previous_data_cache_dirty_region_count = multimesh->data_cache_dirty_region_count;
 				multimesh->data_cache_dirty_region_count = 0;
 			}
 
