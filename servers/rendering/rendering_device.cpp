@@ -1800,9 +1800,13 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 /**** TEXTURE ****/
 /*****************/
 
-RID RenderingDevice::texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data) {
+RID RenderingDevice::texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data, bool p_keep_cpu_data) {
 	// Some adjustments will happen.
 	TextureFormat format = p_format;
+	if (p_keep_cpu_data) {
+		// Only retain uploads for textures that cannot be changed by GPU rendering, storage writes or copies.
+		ERR_FAIL_COND_V(format.texture_type != TEXTURE_TYPE_2D || p_data.size() != 1 || format.usage_bits != (TEXTURE_USAGE_SAMPLING_BIT | TEXTURE_USAGE_CAN_UPDATE_BIT | TEXTURE_USAGE_CAN_COPY_FROM_BIT), RID());
+	}
 
 	if (format.shareable_formats.size()) {
 		ERR_FAIL_COND_V_MSG(!format.shareable_formats.has(format.format), RID(),
@@ -1976,6 +1980,9 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 	texture.samples = format.samples;
 	texture.allowed_shared_formats = format.shareable_formats;
 	texture.has_initial_data = !data.is_empty();
+	if (p_keep_cpu_data && driver->get_driver_workarounds().async_texture_readback) {
+		texture.cpu_readback_data = data[0];
+	}
 
 	if (driver->api_trait_get(RDD::API_TRAIT_TEXTURE_OUTPUTS_REQUIRE_CLEARS)) {
 		// Check if a clear for this texture must be performed the first time it's used if the driver requires explicit clears after initialization.
@@ -2018,7 +2025,10 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 			}
 		} else {
 			for (uint32_t i = 0; i < format.array_layers; i++) {
-				_texture_initialize(id, i, data[i], dst_layout, immediate_flush);
+				if (_texture_initialize(id, i, data[i], dst_layout, immediate_flush) != OK) {
+					free_rid(id);
+					ERR_FAIL_V_MSG(RID(), "Failed to upload the initial texture data.");
+				}
 			}
 		}
 
@@ -2043,6 +2053,7 @@ RID RenderingDevice::texture_create_shared(const TextureView &p_view, RID p_with
 	// Create view.
 
 	Texture texture = *src_texture;
+	texture.cpu_readback_data.clear(); // Only the owning texture tracks full uploads.
 	texture.slice_trackers = nullptr;
 	texture.shared_fallback = nullptr;
 
@@ -2286,6 +2297,7 @@ RID RenderingDevice::texture_create_shared_from_slice(const TextureView &p_view,
 	}
 
 	Texture texture = *src_texture;
+	texture.cpu_readback_data.clear();
 	texture.slice_trackers = nullptr;
 	texture.shared_fallback = nullptr;
 
@@ -2813,6 +2825,9 @@ Error RenderingDevice::texture_update(RID p_texture, uint32_t p_layer, const Vec
 	}
 
 	draw_graph.add_texture_update(texture->driver_id, texture->draw_tracker, command_buffer_to_texture_copies_vector);
+	if (!texture->cpu_readback_data.is_empty()) {
+		texture->cpu_readback_data = p_data;
+	}
 
 	return OK;
 }
@@ -3112,8 +3127,11 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), Vector<uint8_t>(),
 			"Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 
-	ERR_FAIL_COND_V_MSG(!driver->texture_supports_full_readback(tex->driver_id), Vector<uint8_t>(), "The rendering driver cannot read back all aspects of this texture format.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, Vector<uint8_t>());
+	if (!tex->cpu_readback_data.is_empty()) {
+		return tex->cpu_readback_data;
+	}
+	ERR_FAIL_COND_V_MSG(!driver->texture_supports_full_readback(tex->driver_id), Vector<uint8_t>(), "The rendering driver cannot read back all aspects of this texture format.");
 
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, tex);

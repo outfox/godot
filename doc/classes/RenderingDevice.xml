@@ -1227,6 +1227,7 @@
 				[b]Note:[/b] [param texture] can't be retrieved while a draw list that uses it as part of a framebuffer is being created. Ensure the draw list is finalized (and that the color/depth texture using it is not set to [constant FINAL_ACTION_CONTINUE]) to retrieve this texture. Otherwise, an error is printed and an empty [PackedByteArray] is returned.
 				[b]Note:[/b] [param texture] requires the [constant TEXTURE_USAGE_CAN_COPY_FROM_BIT] to be retrieved. Otherwise, an error is printed and an empty [PackedByteArray] is returned.
 				[b]Note:[/b] This method will block the GPU from working until the data is retrieved. Refer to [method texture_get_data_async] for an alternative that returns the data in more performant way.
+				[b]Note:[/b] With WebGPU on the Web, GPU-produced texture data may be empty until a previously requested download finishes. The completed snapshot is consumed when returned, and a subsequent call starts another download. CPU-uploaded 2D textures from the rendering server can return their uploaded data immediately.
 			</description>
 		</method>
 		<method name="texture_get_data_async">

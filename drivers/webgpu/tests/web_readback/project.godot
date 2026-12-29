@@ -4,6 +4,9 @@ config_version=5
 config/name="Web readback"
 run/main_scene="res://main.tscn"
 
+[physics]
+common/physics_interpolation=true
+
 [rendering]
 renderer/rendering_method.web="mobile"
 rendering_device/driver.web="webgpu"

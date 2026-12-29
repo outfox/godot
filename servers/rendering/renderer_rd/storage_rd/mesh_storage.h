@@ -151,6 +151,14 @@ private:
 			uint64_t particles_render_pass = 0;
 
 			RID uniform_set;
+			RenderingServerTypes::SurfaceData *cpu_data = nullptr;
+
+			void clear_cpu_data() {
+				if (cpu_data) {
+					memdelete(cpu_data);
+					cpu_data = nullptr;
+				}
+			}
 		};
 
 		uint32_t blend_shape_count = 0;
@@ -237,6 +245,7 @@ private:
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
+		bool buffer_exposed = false;
 		bool indirect = false;
 		bool motion_vectors_enabled = false;
 		uint32_t motion_vectors_current_offset = 0;
@@ -249,8 +258,7 @@ private:
 		Vector<float> data_cache; //used if individual setting is used
 		bool *data_cache_dirty_regions = nullptr;
 		uint32_t data_cache_dirty_region_count = 0;
-		bool *previous_data_cache_dirty_regions = nullptr;
-		uint32_t previous_data_cache_dirty_region_count = 0;
+		bool *motion_vectors_dirty_regions = nullptr; // CPU regions to copy on the next buffer swap.
 
 		RID buffer; //storage buffer
 		RID uniform_set_3d;
@@ -269,12 +277,13 @@ private:
 
 	MultiMesh *multimesh_dirty_list = nullptr;
 
-	_FORCE_INLINE_ void _multimesh_make_local(MultiMesh *multimesh) const;
-	_FORCE_INLINE_ void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
+	_FORCE_INLINE_ bool _multimesh_make_local(MultiMesh *multimesh) const;
+	_FORCE_INLINE_ void _multimesh_enable_motion_vectors(MultiMesh *multimesh, bool p_overwrite = false);
 	_FORCE_INLINE_ void _multimesh_update_motion_vectors_data_cache(MultiMesh *multimesh);
 	_FORCE_INLINE_ bool _multimesh_uses_motion_vectors(MultiMesh *multimesh);
 	_FORCE_INLINE_ void _multimesh_mark_dirty(MultiMesh *multimesh, int p_index, bool p_aabb);
-	_FORCE_INLINE_ void _multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, bool p_aabb);
+	_FORCE_INLINE_ void _multimesh_queue_update(MultiMesh *multimesh, bool p_aabb);
+	bool _multimesh_upload_buffer(MultiMesh *multimesh, const Vector<float> &p_buffer);
 	_FORCE_INLINE_ void _multimesh_re_create_aabb(MultiMesh *multimesh, const float *p_data, int p_instances);
 	_FORCE_INLINE_ void _multimesh_create_indirect_command_buffer(MultiMesh *multimesh);
 
@@ -700,6 +709,7 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;
+	virtual void multimesh_set_physics_interpolated(RID p_multimesh, bool p_interpolated) override;
 
 	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) override;
 	virtual int _multimesh_get_visible_instances(RID p_multimesh) const override;
