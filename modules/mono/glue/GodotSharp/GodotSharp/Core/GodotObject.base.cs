@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using Godot.Bridge;
 using Godot.NativeInterop;
 
@@ -128,26 +127,7 @@ namespace Godot
 
             if (nativePtr != IntPtr.Zero && owned)
             {
-                IntPtr gcHandleToFree = NativeFuncs.godotsharp_internal_object_get_associated_gchandle(nativePtr);
-
-                if (gcHandleToFree != IntPtr.Zero)
-                {
-                    object? target = GCHandle.FromIntPtr(gcHandleToFree).Target;
-                    // The GC handle may have been replaced in another thread. Release it only if
-                    // it's associated to this managed instance, or if the target is no longer alive.
-                    if (target != this && target != null)
-                        gcHandleToFree = IntPtr.Zero;
-                }
-
-                if (_memoryOwn)
-                {
-                    NativeFuncs.godotsharp_internal_refcounted_disposed(nativePtr, gcHandleToFree,
-                        (!disposing).ToGodotBool());
-                }
-                else
-                {
-                    NativeFuncs.godotsharp_internal_object_disposed(nativePtr, gcHandleToFree);
-                }
+                InteropUtils.DisposeObject(this, nativePtr, _memoryOwn, !disposing);
             }
 
             NativePtr = IntPtr.Zero;

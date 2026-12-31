@@ -37,22 +37,47 @@
 SelfList<ManagedCallable>::List ManagedCallable::instances;
 RBMap<ManagedCallable *, Array> ManagedCallable::instances_pending_reload;
 Mutex ManagedCallable::instances_mutex;
+
+void ManagedCallable::DelegateLifetime::release(GCHandleIntPtr p_handle) {
+	if (users.unref()) {
+		GDMonoCache::managed_callbacks.GCHandleBridge_FreeGCHandle(p_handle);
+		memdelete(this);
+	}
+}
+
+ManagedCallable::DelegateSnapshot::DelegateSnapshot(const ManagedCallable *p_callable) :
+		handle{ nullptr } {
+	MutexLock lock(instances_mutex);
+	handle = p_callable->delegate_handle;
+	lifetime = p_callable->lifetime;
+	if (lifetime) {
+		lifetime->users.ref();
+	}
+}
+
+ManagedCallable::DelegateSnapshot::~DelegateSnapshot() {
+	if (lifetime) {
+		lifetime->release(handle);
+	}
+}
 #endif
 
 bool ManagedCallable::compare_equal(const CallableCustom *p_a, const CallableCustom *p_b) {
 	const ManagedCallable *a = static_cast<const ManagedCallable *>(p_a);
 	const ManagedCallable *b = static_cast<const ManagedCallable *>(p_b);
 
-	if (!a->delegate_handle.value || !b->delegate_handle.value) {
+	const DelegateSnapshot left(a);
+	const DelegateSnapshot right(b);
+	if (!left.handle.value || !right.handle.value) {
 		return a == b;
 	}
-	if (a->delegate_handle.value == b->delegate_handle.value) {
+	if (left.handle.value == right.handle.value) {
 		return true;
 	}
 
 	// Call Delegate's 'Equals'
 	return GDMonoCache::managed_callbacks.DelegateUtils_DelegateEquals(
-			a->delegate_handle, b->delegate_handle);
+			left.handle, right.handle);
 }
 
 bool ManagedCallable::compare_less(const CallableCustom *p_a, const CallableCustom *p_b) {
@@ -91,25 +116,40 @@ ObjectID ManagedCallable::get_object() const {
 }
 
 int ManagedCallable::get_argument_count(bool &r_is_valid) const {
-	return GDMonoCache::managed_callbacks.DelegateUtils_GetArgumentCount(delegate_handle, &r_is_valid);
+	const DelegateSnapshot snapshot(this);
+	if (!snapshot.handle.value) {
+		r_is_valid = false;
+		return 0;
+	}
+	return GDMonoCache::managed_callbacks.DelegateUtils_GetArgumentCount(snapshot.handle, &r_is_valid);
 }
 
 void ManagedCallable::call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const {
 	r_call_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD; // Can't find anything better
 	r_return_value = Variant();
 
-	ERR_FAIL_NULL(delegate_handle.value);
+	const DelegateSnapshot snapshot(this);
+	if (!snapshot.handle.value) {
+		return;
+	}
 
 	GDMonoCache::managed_callbacks.DelegateUtils_InvokeWithVariantArgs(
-			delegate_handle, trampoline, p_arguments, p_argcount, &r_return_value);
+			snapshot.handle, trampoline, p_arguments, p_argcount, &r_return_value);
 
 	r_call_error.error = Callable::CallError::CALL_OK;
 }
 
 void ManagedCallable::release_delegate_handle() {
 	if (delegate_handle.value) {
-		GDMonoCache::managed_callbacks.GCHandleBridge_FreeGCHandle(delegate_handle);
+		GCHandleIntPtr old = delegate_handle;
 		delegate_handle = { nullptr };
+#ifdef GD_MONO_HOT_RELOAD
+		DelegateLifetime *retired = lifetime;
+		lifetime = nullptr;
+		retired->release(old);
+#else
+		GDMonoCache::managed_callbacks.GCHandleBridge_FreeGCHandle(old);
+#endif
 	}
 }
 
@@ -118,6 +158,7 @@ void ManagedCallable::release_delegate_handle() {
 ManagedCallable::ManagedCallable(GCHandleIntPtr p_delegate_handle, void *p_trampoline, ObjectID p_object_id) :
 		delegate_handle(p_delegate_handle), trampoline(p_trampoline), object_id(p_object_id) {
 #ifdef GD_MONO_HOT_RELOAD
+	lifetime = memnew(DelegateLifetime);
 	delegate_hash = hash_murmur3_one_64(object_id, GDMonoCache::managed_callbacks.DelegateUtils_DelegateHash(delegate_handle));
 	{
 		MutexLock lock(instances_mutex);

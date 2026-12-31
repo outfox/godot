@@ -110,104 +110,32 @@ bool godotsharp_internal_script_debugger_is_active() {
 	return EngineDebugger::is_active();
 }
 
-GCHandleIntPtr godotsharp_internal_object_get_associated_gchandle(Object *p_ptr) {
-#ifdef DEBUG_ENABLED
-	CRASH_COND(p_ptr == nullptr);
-#endif
-
-	if (p_ptr->get_script_instance()) {
-		CSharpInstance *cs_instance = CAST_CSHARP_INSTANCE(p_ptr->get_script_instance());
-		if (cs_instance) {
-			if (!cs_instance->is_destructing_script_instance()) {
-				return cs_instance->get_gchandle_intptr();
-			}
-			return { nullptr };
-		}
-	}
-
-	void *data = CSharpLanguage::get_existing_instance_binding(p_ptr);
-
-	if (data) {
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
-		if (script_binding.inited) {
-			MonoGCHandleData &gchandle = script_binding.gchandle;
-			return !gchandle.is_released() ? gchandle.get_intptr() : GCHandleIntPtr{ nullptr };
-		}
-	}
-
-	return { nullptr };
-}
-
-void godotsharp_internal_object_disposed(Object *p_ptr, GCHandleIntPtr p_gchandle_to_free) {
-#ifdef DEBUG_ENABLED
-	CRASH_COND(p_ptr == nullptr);
-#endif
-
-	if (p_ptr->get_script_instance()) {
-		CSharpInstance *cs_instance = CAST_CSHARP_INSTANCE(p_ptr->get_script_instance());
-		if (cs_instance) {
-			if (!cs_instance->is_destructing_script_instance()) {
-				cs_instance->mono_object_disposed(p_gchandle_to_free);
+void godotsharp_internal_object_disposed(Object *p_ptr, godotsharp::HandleVisitor p_owns, bool p_ref_counted, bool p_is_finalizer) {
+	RefCounted *rc = p_ref_counted ? static_cast<RefCounted *>(p_ptr) : nullptr;
+	if (CSharpInstance *instance = CAST_CSHARP_INSTANCE(p_ptr->get_script_instance())) {
+		if (!instance->is_destructing_script_instance()) {
+			// A concurrent native release must not delete the script or its owner during cleanup.
+			Ref<RefCounted> keep_alive(rc);
+			bool detach = false;
+			bool release_owner = instance->mono_object_disposed(p_owns, p_is_finalizer, detach);
+			if (detach) {
+				MutexLock lock(CSharpLanguage::get_singleton()->get_script_instances_mutex());
 				p_ptr->set_script_instance(nullptr);
 			}
-			return;
-		}
-	}
-
-	void *data = CSharpLanguage::get_existing_instance_binding(p_ptr);
-
-	if (data) {
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
-		if (script_binding.inited) {
-			if (!script_binding.gchandle.is_released()) {
-				CSharpLanguage::release_binding_gchandle_thread_safe(p_gchandle_to_free, script_binding);
+			if (release_owner) {
+				bool died = rc->unreference();
+				CRASH_COND(died); // keep_alive still owns a reference.
 			}
 		}
+		return;
 	}
-}
 
-void godotsharp_internal_refcounted_disposed(Object *p_ptr, GCHandleIntPtr p_gchandle_to_free, bool p_is_finalizer) {
-#ifdef DEBUG_ENABLED
-	CRASH_COND(p_ptr == nullptr);
-	// This is only called with RefCounted derived classes
-	CRASH_COND(!Object::cast_to<RefCounted>(p_ptr));
-#endif
-
-	RefCounted *rc = static_cast<RefCounted *>(p_ptr);
-
-	if (rc->get_script_instance()) {
-		CSharpInstance *cs_instance = CAST_CSHARP_INSTANCE(rc->get_script_instance());
-		if (cs_instance) {
-			if (!cs_instance->is_destructing_script_instance()) {
-				bool delete_owner;
-				bool remove_script_instance;
-
-				cs_instance->mono_object_disposed_baseref(p_gchandle_to_free, p_is_finalizer,
-						delete_owner, remove_script_instance);
-
-				if (delete_owner) {
-					memdelete(rc);
-				} else if (remove_script_instance) {
-					rc->set_script_instance(nullptr);
-				}
-			}
-			return;
+	CSharpLanguage::release_binding(p_ptr, p_owns);
+	if (rc) {
+		CSharpLanguage::get_singleton()->pre_unsafe_unreference(rc);
+		if (rc->unreference()) {
+			memdelete(rc);
 		}
-	}
-
-	// 2dog: detach while the wrapper still owns a reference. After unreference() another thread
-	// can destroy the object and its binding, even when unreference() returned false here.
-	if (p_gchandle_to_free.value) {
-		void *data = CSharpLanguage::get_existing_instance_binding(rc);
-		if (data) {
-			CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
-			CSharpLanguage::release_binding_gchandle_thread_safe(p_gchandle_to_free, script_binding);
-		}
-	}
-
-	CSharpLanguage::get_singleton()->pre_unsafe_unreference(rc);
-	if (rc->unreference()) {
-		memdelete(rc);
 	}
 }
 
@@ -216,88 +144,8 @@ int32_t godotsharp_internal_signal_awaiter_connect(Object *p_source, StringName 
 	return (int32_t)gd_mono_connect_signal_awaiter(p_source, signal, p_target, p_awaiter_handle_ptr);
 }
 
-GCHandleIntPtr godotsharp_internal_unmanaged_get_script_instance_managed(Object *p_unmanaged, bool *r_has_cs_script_instance) {
-#ifdef DEBUG_ENABLED
-	CRASH_COND(!p_unmanaged);
-	CRASH_COND(!r_has_cs_script_instance);
-#endif
-
-	if (p_unmanaged->get_script_instance()) {
-		CSharpInstance *cs_instance = CAST_CSHARP_INSTANCE(p_unmanaged->get_script_instance());
-
-		if (cs_instance) {
-			*r_has_cs_script_instance = true;
-			return cs_instance->get_gchandle_intptr();
-		}
-	}
-
-	*r_has_cs_script_instance = false;
-	return { nullptr };
-}
-
-GCHandleIntPtr godotsharp_internal_unmanaged_get_instance_binding_managed(Object *p_unmanaged) {
-#ifdef DEBUG_ENABLED
-	CRASH_COND(!p_unmanaged);
-#endif
-
-	void *data = CSharpLanguage::get_instance_binding_with_setup(p_unmanaged);
-	ERR_FAIL_NULL_V(data, { nullptr });
-	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->value();
-	ERR_FAIL_COND_V(!script_binding.inited, { nullptr });
-
-	return script_binding.gchandle.get_intptr();
-}
-
-GCHandleIntPtr godotsharp_internal_unmanaged_instance_binding_create_managed(Object *p_unmanaged, GCHandleIntPtr p_old_gchandle) {
-#ifdef DEBUG_ENABLED
-	CRASH_COND(!p_unmanaged);
-#endif
-
-	void *data = CSharpLanguage::get_instance_binding_with_setup(p_unmanaged);
-	ERR_FAIL_NULL_V(data, { nullptr });
-	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->value();
-	ERR_FAIL_COND_V(!script_binding.inited, { nullptr });
-
-	MonoGCHandleData &gchandle = script_binding.gchandle;
-
-	// TODO: Possible data race?
-	CRASH_COND(gchandle.get_intptr().value != p_old_gchandle.value);
-
-	CSharpLanguage::get_singleton()->release_script_gchandle(gchandle);
-	script_binding.inited = false;
-
-	// Create a new one
-
-#ifdef DEBUG_ENABLED
-	CRASH_COND(script_binding.type_name == StringName());
-#endif
-
-	bool parent_is_object_class = p_unmanaged->is_class(script_binding.type_name);
-	ERR_FAIL_COND_V_MSG(!parent_is_object_class, { nullptr },
-			"Type inherits from native type '" + script_binding.type_name + "', so it can't be instantiated in object of type: '" + p_unmanaged->get_class() + "'.");
-
-	GCHandleIntPtr strong_gchandle =
-			GDMonoCache::managed_callbacks.ScriptManagerBridge_CreateManagedForGodotObjectBinding(
-					&script_binding.type_name, p_unmanaged);
-
-	ERR_FAIL_NULL_V(strong_gchandle.value, { nullptr });
-
-	gchandle = MonoGCHandleData(strong_gchandle, gdmono::GCHandleType::STRONG_HANDLE);
-	script_binding.inited = true;
-
-	// Tie managed to unmanaged
-	RefCounted *rc = Object::cast_to<RefCounted>(p_unmanaged);
-
-	if (rc) {
-		// Unsafe refcount increment. The managed instance also counts as a reference.
-		// This way if the unmanaged world has no references to our owner
-		// but the managed instance is alive, the refcount will be 1 instead of 0.
-		// See: godot_icall_RefCounted_Dtor(MonoObject *p_obj, Object *p_ptr)
-		rc->reference();
-		CSharpLanguage::get_singleton()->post_unsafe_reference(rc);
-	}
-
-	return gchandle.get_intptr();
+void godotsharp_internal_capture_managed(Object *p_object, godotsharp::HandleVisitor p_capture) {
+	CSharpLanguage::capture_managed(p_object, p_capture);
 }
 
 void godotsharp_internal_tie_native_managed_to_unmanaged(GCHandleIntPtr p_gchandle_intptr, Object *p_unmanaged, const StringName *p_native_name, bool p_ref_counted) {
@@ -495,28 +343,32 @@ void godotsharp_callable_new_with_delegate(GCHandleIntPtr p_delegate_handle, voi
 }
 
 bool godotsharp_callable_get_data_for_marshalling(const Callable *p_callable,
-		GCHandleIntPtr *r_delegate_handle, void **r_trampoline, Object **r_object, StringName *r_name) {
+		godotsharp::HandleVisitor p_capture, void **r_trampoline, Object **r_object, StringName *r_name) {
 	if (p_callable->is_custom()) {
 		CallableCustom *custom = p_callable->get_custom();
 		CallableCustom::CompareEqualFunc compare_equal_func = custom->get_compare_equal_func();
 
 		if (compare_equal_func == ManagedCallable::compare_equal_func_ptr) {
 			ManagedCallable *managed_callable = static_cast<ManagedCallable *>(custom);
-			*r_delegate_handle = managed_callable->get_delegate();
+			const ManagedCallable::DelegateSnapshot snapshot(managed_callable);
+			if (!snapshot.handle.value || !p_capture(snapshot.handle)) {
+				*r_trampoline = nullptr;
+				*r_object = nullptr;
+				memnew_placement(r_name, StringName());
+				return false;
+			}
 			*r_trampoline = managed_callable->get_trampoline();
 			*r_object = nullptr;
 			memnew_placement(r_name, StringName());
 			return true;
 		} else if (compare_equal_func == SignalAwaiterCallable::compare_equal_func_ptr) {
 			SignalAwaiterCallable *signal_awaiter_callable = static_cast<SignalAwaiterCallable *>(custom);
-			*r_delegate_handle = { nullptr };
 			*r_trampoline = nullptr;
 			*r_object = ObjectDB::get_instance(signal_awaiter_callable->get_object());
 			memnew_placement(r_name, StringName(signal_awaiter_callable->get_signal()));
 			return true;
 		} else if (compare_equal_func == EventSignalCallable::compare_equal_func_ptr) {
 			EventSignalCallable *event_signal_callable = static_cast<EventSignalCallable *>(custom);
-			*r_delegate_handle = { nullptr };
 			*r_trampoline = nullptr;
 			*r_object = ObjectDB::get_instance(event_signal_callable->get_object());
 			memnew_placement(r_name, StringName(event_signal_callable->get_signal()));
@@ -524,13 +376,11 @@ bool godotsharp_callable_get_data_for_marshalling(const Callable *p_callable,
 		}
 
 		// Some other CallableCustom. We only support ManagedCallable.
-		*r_delegate_handle = { nullptr };
 		*r_trampoline = nullptr;
 		*r_object = nullptr;
 		memnew_placement(r_name, StringName());
 		return false;
 	} else {
-		*r_delegate_handle = { nullptr };
 		*r_trampoline = nullptr;
 		*r_object = ObjectDB::get_instance(p_callable->get_object_id());
 		memnew_placement(r_name, StringName(p_callable->get_method()));
@@ -1582,16 +1432,12 @@ static const void *unmanaged_callbacks[]{
 	(void *)godotsharp_internal_editor_file_system_update_files,
 	(void *)godotsharp_internal_script_debugger_send_error,
 	(void *)godotsharp_internal_script_debugger_is_active,
-	(void *)godotsharp_internal_object_get_associated_gchandle,
 	(void *)godotsharp_internal_object_disposed,
-	(void *)godotsharp_internal_refcounted_disposed,
 	(void *)godotsharp_internal_signal_awaiter_connect,
 	(void *)godotsharp_internal_tie_native_managed_to_unmanaged,
 	(void *)godotsharp_internal_tie_user_managed_to_unmanaged,
 	(void *)godotsharp_internal_tie_managed_to_unmanaged_with_pre_setup,
-	(void *)godotsharp_internal_unmanaged_get_script_instance_managed,
-	(void *)godotsharp_internal_unmanaged_get_instance_binding_managed,
-	(void *)godotsharp_internal_unmanaged_instance_binding_create_managed,
+	(void *)godotsharp_internal_capture_managed,
 	(void *)godotsharp_internal_new_csharp_script,
 	(void *)godotsharp_internal_script_load,
 	(void *)godotsharp_internal_reload_registered_script,

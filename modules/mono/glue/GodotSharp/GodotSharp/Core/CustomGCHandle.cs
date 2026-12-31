@@ -31,14 +31,33 @@ public static class CustomGCHandle
         ConcurrentDictionary<GCHandle, object>
     > _strongReferencesByAlc = new();
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static readonly System.Threading.Lock _registration = new();
+
+    private static ConcurrentDictionary<GCHandle, object>? ReferencesFor(AssemblyLoadContext alc)
+    {
+        if (_strongReferencesByAlc.TryGetValue(alc, out var references))
+            return references;
+
+        lock (_registration)
+        {
+            if (IsAlcBeingUnloaded(alc))
+                return null;
+            if (!_strongReferencesByAlc.TryGetValue(alc, out references))
+            {
+                alc.Unloading += OnAlcUnloading;
+                _strongReferencesByAlc[alc] = references = new();
+            }
+            return references;
+        }
+    }
+
     private static void OnAlcUnloading(AssemblyLoadContext alc)
     {
-        _alcsBeingUnloaded.Add(alc, null);
-
-        if (_strongReferencesByAlc.TryRemove(alc, out var strongReferences))
+        lock (_registration)
         {
-            strongReferences.Clear();
+            _alcsBeingUnloaded.TryAdd(alc, null);
+            if (_strongReferencesByAlc.TryRemove(alc, out var references))
+                references.Clear();
         }
     }
 
@@ -56,17 +75,7 @@ public static class CustomGCHandle
             {
                 var weakHandle = GCHandle.Alloc(value, GCHandleType.Weak);
 
-                if (!IsAlcBeingUnloaded(alc))
-                {
-                    var strongReferences = _strongReferencesByAlc.GetOrAdd(alc,
-                        static alc =>
-                        {
-                            alc.Unloading += OnAlcUnloading;
-                            return new();
-                        });
-                    strongReferences.TryAdd(weakHandle, value);
-                }
-
+                ReferencesFor(alc)?.TryAdd(weakHandle, value);
                 return weakHandle;
             }
         }

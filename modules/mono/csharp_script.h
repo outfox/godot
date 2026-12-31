@@ -44,6 +44,7 @@
 #endif
 
 namespace godotsharp {
+using HandleVisitor = bool(GD_CLR_STDCALL *)(GCHandleIntPtr);
 struct MethodTrampoline {
 	void *function_pointer;
 };
@@ -425,13 +426,8 @@ public:
 
 	void raise_event_signal(const StringName &p_event_signal_name, const Variant **p_args, int p_argcount, Callable::CallError &r_error) const;
 
-	void mono_object_disposed(GCHandleIntPtr p_gchandle_to_free);
-
-	/*
-	 * If 'r_delete_owner' is set to true, the caller must memdelete the script instance's owner. Otherwise, if
-	 * 'r_remove_script_instance' is set to true, the caller must destroy the script instance by removing it from its owner.
-	 */
-	void mono_object_disposed_baseref(GCHandleIntPtr p_gchandle_to_free, bool p_is_finalizer, bool &r_delete_owner, bool &r_remove_script_instance);
+	// Transfers the managed reference to the caller until after script detachment.
+	bool mono_object_disposed(godotsharp::HandleVisitor p_owns, bool p_is_finalizer, bool &r_detach);
 
 	void connect_event_signals();
 	void disconnect_event_signals();
@@ -517,7 +513,9 @@ class CSharpLanguage : public ScriptLanguage {
 public:
 	static void *get_instance_binding(Object *p_object);
 	static void *get_existing_instance_binding(Object *p_object);
-	static void *get_instance_binding_with_setup(Object *p_object);
+	static void *get_instance_binding_with_setup(Object *p_object, godotsharp::HandleVisitor p_capture = nullptr);
+	static void capture_managed(Object *p_object, godotsharp::HandleVisitor p_capture);
+	static void release_binding(Object *p_object, godotsharp::HandleVisitor p_owns);
 	static bool has_instance_binding(Object *p_object);
 
 	const Mutex &get_language_bind_mutex() {
@@ -541,10 +539,6 @@ public:
 		return godotsharp_editor;
 	}
 #endif
-
-	static void release_script_gchandle(MonoGCHandleData &p_gchandle);
-	static void release_script_gchandle_thread_safe(GCHandleIntPtr p_gchandle_to_free, MonoGCHandleData &r_gchandle);
-	static void release_binding_gchandle_thread_safe(GCHandleIntPtr p_gchandle_to_free, CSharpScriptBinding &r_script_binding);
 
 	bool debug_break(const String &p_error, bool p_allow_continue = true);
 	bool debug_break_parse(const String &p_file, int p_line, const String &p_error);

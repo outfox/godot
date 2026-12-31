@@ -11,13 +11,22 @@ namespace Godot;
 public partial struct Variant : IDisposable
 #pragma warning restore CA1001
 {
-    internal godot_variant.movable NativeVar;
+    private godot_variant.movable _nativeVar;
+    internal readonly godot_variant.movable NativeVar
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposer is { IsDisposed: true }, typeof(Variant));
+            return _nativeVar;
+        }
+    }
     private object? _obj;
     private Disposer? _disposer;
 
     private sealed class Disposer : IDisposable
     {
         private godot_variant.movable _native;
+        internal volatile bool IsDisposed;
 
         private WeakReference<IDisposable>? _weakReferenceToSelf;
 
@@ -44,13 +53,14 @@ public partial struct Variant : IDisposable
             if (_weakReferenceToSelf != null && !DisposablesTracker.UnregisterDisposable(_weakReferenceToSelf))
                 return;
 
+            IsDisposed = true;
             _native.DangerousSelfRef.Dispose();
         }
     }
 
     private Variant(in godot_variant nativeVar)
     {
-        NativeVar = (godot_variant.movable)nativeVar;
+        _nativeVar = (godot_variant.movable)nativeVar;
         _obj = null;
 
         switch (nativeVar.Type)
@@ -75,7 +85,7 @@ public partial struct Variant : IDisposable
                 break;
             default:
             {
-                _disposer = new Disposer(NativeVar);
+                _disposer = new Disposer(_nativeVar);
                 break;
             }
         }
@@ -123,8 +133,7 @@ public partial struct Variant : IDisposable
     public void Dispose()
     {
         _disposer?.Dispose();
-        NativeVar = default;
-        _obj = null;
+        this = default;
     }
 
     // TODO: Consider renaming Variant.Type to VariantType and this property to Type. VariantType would also avoid ambiguity with System.Type.
@@ -132,8 +141,16 @@ public partial struct Variant : IDisposable
 
     public override string ToString() => AsString();
 
-    public object? Obj =>
-        _obj ??= NativeVar.DangerousSelfRef.Type switch
+    public object? Obj
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposer is { IsDisposed: true }, typeof(Variant));
+            return _obj ??= GetObject();
+        }
+    }
+
+    private object? GetObject() => NativeVar.DangerousSelfRef.Type switch
         {
             Type.Bool => AsBool(),
             Type.Int => AsInt64(),

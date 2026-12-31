@@ -289,17 +289,24 @@ namespace Godot.NativeInterop
                 object delegateTarget = p_managed_callable.TrampolineDelegate is { } managedTrampoline
                     ? new Callable.ManagedTrampolineState(p_managed_callable.Delegate, managedTrampoline)
                     : p_managed_callable.Delegate;
-                var gcHandle = CustomGCHandle.AllocStrong(delegateTarget, p_managed_callable.Delegate.GetType());
-
                 IntPtr objectPtr = p_managed_callable.Target != null ?
                     GodotObject.GetPtr(p_managed_callable.Target) :
                     IntPtr.Zero;
 
                 unsafe
                 {
-                    NativeFuncs.godotsharp_callable_new_with_delegate(
-                        GCHandle.ToIntPtr(gcHandle), (IntPtr)p_managed_callable.Trampoline,
-                        objectPtr, out godot_callable callable);
+                    var gcHandle = CustomGCHandle.AllocStrong(delegateTarget, p_managed_callable.Delegate.GetType());
+                    godot_callable callable;
+                    try
+                    {
+                        NativeFuncs.godotsharp_callable_new_with_delegate(
+                            GCHandle.ToIntPtr(gcHandle), (IntPtr)p_managed_callable.Trampoline, objectPtr, out callable);
+                    }
+                    catch
+                    {
+                        CustomGCHandle.Free(gcHandle);
+                        throw;
+                    }
                     GC.KeepAlive(p_managed_callable.Target);
 
                     return callable;
@@ -328,14 +335,13 @@ namespace Godot.NativeInterop
         public static Callable ConvertCallableToManaged(in godot_callable p_callable)
         {
             if (NativeFuncs.godotsharp_callable_get_data_for_marshalling(p_callable,
-                    out IntPtr delegateGCHandle, out IntPtr trampoline,
+                    InteropUtils.CaptureCallback, out IntPtr trampoline,
                     out IntPtr godotObject, out godot_string_name name).ToBool())
             {
-                if (delegateGCHandle != IntPtr.Zero)
+                if (InteropUtils.TakeCaptured() is { } target)
                 {
                     unsafe
                     {
-                        var target = GCHandle.FromIntPtr(delegateGCHandle).Target;
                         if (target is Callable.ManagedTrampolineState state)
                         {
                             return Callable.CreateWithManagedTrampoline(state.Delegate,

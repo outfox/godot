@@ -67,12 +67,8 @@ namespace Godot.NativeInterop
 
         internal static partial godot_bool godotsharp_internal_script_debugger_is_active();
 
-        internal static partial IntPtr godotsharp_internal_object_get_associated_gchandle(IntPtr ptr);
-
-        internal static partial void godotsharp_internal_object_disposed(IntPtr ptr, IntPtr gcHandleToFree);
-
-        internal static partial void godotsharp_internal_refcounted_disposed(IntPtr ptr, IntPtr gcHandleToFree,
-            godot_bool isFinalizer);
+        internal static partial void godotsharp_internal_object_disposed(IntPtr ptr, IntPtr owns,
+            godot_bool refCounted, godot_bool isFinalizer);
 
         internal static partial int godotsharp_internal_signal_awaiter_connect(IntPtr source,
             in godot_string_name signal,
@@ -87,13 +83,7 @@ namespace Godot.NativeInterop
         internal static partial void godotsharp_internal_tie_managed_to_unmanaged_with_pre_setup(
             IntPtr gcHandleIntPtr, IntPtr unmanaged);
 
-        internal static partial IntPtr godotsharp_internal_unmanaged_get_script_instance_managed(IntPtr p_unmanaged,
-            out godot_bool r_has_cs_script_instance);
-
-        internal static partial IntPtr godotsharp_internal_unmanaged_get_instance_binding_managed(IntPtr p_unmanaged);
-
-        internal static partial IntPtr godotsharp_internal_unmanaged_instance_binding_create_managed(IntPtr p_unmanaged,
-            IntPtr oldGCHandlePtr);
+        internal static partial void godotsharp_internal_capture_managed(IntPtr unmanaged, IntPtr capture);
 
         internal static partial void godotsharp_internal_new_csharp_script(godot_ref* r_dest);
 
@@ -157,7 +147,7 @@ namespace Godot.NativeInterop
             IntPtr p_object, out godot_callable r_callable);
 
         internal static partial godot_bool godotsharp_callable_get_data_for_marshalling(scoped in godot_callable p_callable,
-            out IntPtr r_delegate_handle, out IntPtr r_trampoline, out IntPtr r_object, out godot_string_name r_name);
+            IntPtr capture, out IntPtr r_trampoline, out IntPtr r_object, out godot_string_name r_name);
 
         internal static partial godot_variant godotsharp_callable_call(scoped in godot_callable p_callable,
             godot_variant** p_args, int p_arg_count, out godot_variant_call_error p_call_error);

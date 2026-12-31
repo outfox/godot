@@ -114,16 +114,17 @@ bool RefCounted::unreference() {
 	// a (partially) destroyed Object for get_script_instance, _get_extension,
 	// or _instance_binding_reference.
 	if (die) {
-		// It is unlikely that we will spin here for very long.
-		// Only threads that see die == true will spin, which should only
-		// ever be one. Only threads seeing rc_val == 1 and rc_val == 0
-		// will do anything at all in the critical section.
-		while (dereference_count.get()) {
-			// Spin
-		}
+		wait_for_pending_unreferences();
 	}
 
 	return die;
+}
+
+void RefCounted::wait_for_pending_unreferences() const {
+	// The caller either owns destruction or holds two references to prevent new callbacks.
+	while (dereference_count.get()) {
+		// Spin
+	}
 }
 
 RefCounted::RefCounted() :
