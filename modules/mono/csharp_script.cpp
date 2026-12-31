@@ -1147,13 +1147,11 @@ void CSharpLanguage::release_script_gchandle_thread_safe(GCHandleIntPtr p_gchand
 }
 
 void CSharpLanguage::release_binding_gchandle_thread_safe(GCHandleIntPtr p_gchandle_to_free, CSharpScriptBinding &r_script_binding) {
+	MutexLock lock(get_singleton()->script_gchandle_release_mutex);
 	MonoGCHandleData &gchandle = r_script_binding.gchandle;
-	if (!gchandle.is_released() && gchandle.get_intptr() == p_gchandle_to_free) { // Do not lock unnecessarily
-		MutexLock lock(get_singleton()->script_gchandle_release_mutex);
-		if (!gchandle.is_released() && gchandle.get_intptr() == p_gchandle_to_free) {
-			gchandle.release();
-			r_script_binding.inited = false; // Here too, to be thread safe
-		}
+	if (!gchandle.is_released() && gchandle.get_intptr() == p_gchandle_to_free) {
+		gchandle.release();
+		r_script_binding.inited = false;
 	}
 }
 
@@ -1300,6 +1298,8 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
 	CRASH_COND(!rc_owner);
 #endif // DEBUG_ENABLED
 
+	// 2dog: a reference callback can swap the handle concurrently with wrapper disposal.
+	MutexLock lock(get_singleton()->script_gchandle_release_mutex);
 	MonoGCHandleData &gchandle = script_binding.gchandle;
 
 	int refcount = rc_owner->get_reference_count();
