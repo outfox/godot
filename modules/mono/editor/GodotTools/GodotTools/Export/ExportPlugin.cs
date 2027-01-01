@@ -180,9 +180,19 @@ namespace GodotTools.Export
             public override void _LogError(string function, string file, int line, string code, string rationale,
                 bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces)
             {
-                if (errorType != (int)ErrorType.Warning)
-                    System.Threading.Interlocked.CompareExchange(ref Failure,
-                        string.IsNullOrEmpty(rationale) ? code : rationale, null);
+                // Native bake workers and shader containers (including WGSL translation) use ordinary errors.
+                // Identify those by source, since this logger also sees unrelated export plugins.
+                if (errorType != (int)ErrorType.Shader)
+                {
+                    if (errorType != (int)ErrorType.Error)
+                        return;
+                    string source = Path.GetFileName(file.Replace('\\', '/'));
+                    if (source is not ("shader_baker_export_plugin.cpp" or "shader_rd.cpp" or "rendering_shader_container.cpp")
+                        && !source.StartsWith("rendering_shader_container_", StringComparison.Ordinal))
+                        return;
+                }
+                System.Threading.Interlocked.CompareExchange(ref Failure,
+                    string.IsNullOrEmpty(rationale) ? code : rationale, null);
             }
         }
 
@@ -206,6 +216,10 @@ namespace GodotTools.Export
             string? method = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_METHOD");
             if (method != null)
             {
+                // A retry can reuse the archive name, including after a skipped or interrupted attempt.
+                System.IO.File.Delete(path + ".baked");
+                System.IO.File.Delete(path + ".failed");
+                System.IO.File.Delete(path + ".skip");
                 const string driverSetting = "rendering/rendering_device/driver";
                 string platform = GetExportPlatform().GetOsName();
                 string? requestedDriver = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DRIVER");
