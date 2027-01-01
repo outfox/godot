@@ -174,12 +174,24 @@ namespace GodotTools.Export
         public override ulong _GetCustomizationConfigurationHash() => _shaderBakeTarget?.Hash() ?? 0;
         public override Resource _CustomizeResource(Resource resource, string path) => null!;
 
+        private static void OverrideBakeSetting(string setting, string value)
+        {
+            foreach (var property in ProjectSettings.Singleton.GetPropertyList())
+            {
+                string key = property["name"].AsString();
+                if (key == setting || key.StartsWith(setting + ".", StringComparison.Ordinal))
+                    ProjectSettings.SetSetting(key, value);
+            }
+        }
+
         private void PackShaderBakes(string[] features, string path, string directory)
         {
             string? method = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_METHOD");
             if (method != null)
             {
-                var driver = GetExportPreset().GetProjectSetting("rendering/rendering_device/driver").AsString();
+                const string driverSetting = "rendering/rendering_device/driver";
+                string? requestedDriver = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DRIVER");
+                var driver = requestedDriver ?? GetExportPreset().GetProjectSetting(driverSetting).AsString();
                 if (!features.Contains("shader_baker") || (driver == "metal" && !OperatingSystem.IsMacOS()) ||
                     (driver == "d3d12" && !OperatingSystem.IsWindows()))
                 {
@@ -187,17 +199,12 @@ namespace GodotTools.Export
                     System.IO.File.WriteAllText(path + ".skip", $"Skipping shader baking for {GetExportPreset().GetPresetName()}: {reason}.");
                     return;
                 }
-                _shaderBakeTarget = $"{GetExportPlatform().GetOsName()}/{driver}/{method}/{GetExportPreset().GetPresetName()}";
+                _shaderBakeTarget = $"{GetExportPlatform().GetOsName()}/{driver}/{method}/{RenderingServer.GetCurrentRenderingDriverName()}/{GetExportPreset().GetPresetName()}";
                 // Only this disposable shader archive sees the override. The final pack keeps the project's defaults.
-                if (GetExportPlatform().GetOsName() == "Web")
-                {
-                    foreach (var property in ProjectSettings.Singleton.GetPropertyList())
-                    {
-                        string key = property["name"].AsString();
-                        if (key == "rendering/renderer/rendering_method" || key.StartsWith("rendering/renderer/rendering_method.", StringComparison.Ordinal))
-                            ProjectSettings.SetSetting(key, method);
-                    }
-                }
+                if (requestedDriver != null)
+                    OverrideBakeSetting(driverSetting, driver);
+                if (driver == "webgpu")
+                    OverrideBakeSetting("rendering/renderer/rendering_method", method);
                 return;
             }
 
