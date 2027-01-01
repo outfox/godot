@@ -64,6 +64,12 @@ headless Chrome:
 node drivers/webgpu/tests/web_readback/run.mjs --editor <godot editor> --template <unpacked web template>
 ```
 
+Add `--ssr` with a single-threaded WebGPU template to test Forward+ without
+`float32-filterable` or either optional texture format tier. The test samples a red
+box and its reflection with SSR off, at half resolution and at full resolution.
+After warmup it switches resolution 32 more times and checks that live GPU
+texture and buffer counts stay bounded.
+
 Run the same project's resource checks on desktop with `--rendering-driver vulkan` or `webgpu`.
 
 See [the driver notes](../README.md) for build and renderer selection.

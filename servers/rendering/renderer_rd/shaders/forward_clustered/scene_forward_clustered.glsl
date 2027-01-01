@@ -1173,8 +1173,16 @@ vec3 encode24(vec3 v) {
 	vTexCoord /= maxNAbs;
 	vTexCoord = vTexCoord.x < vTexCoord.y ? vTexCoord.yx : vTexCoord.xy;
 	// Stretch:
+#ifdef RENDER_DRIVER_WEBGPU
+	// R8 storage may be promoted to unfilterable R32Float.
+	vTexCoord.y = vTexCoord.x > 0.0 ? vTexCoord.y / vTexCoord.x : 0.0;
+	ivec2 fit_size = textureSize(sampler2D(best_fit_normal_texture, SAMPLER_NEAREST_CLAMP), 0);
+	ivec2 fit_pos = min(ivec2(vTexCoord * fit_size), fit_size - 1);
+	float fFittingScale = texelFetch(sampler2D(best_fit_normal_texture, SAMPLER_NEAREST_CLAMP), fit_pos, 0).r;
+#else
 	vTexCoord.y /= vTexCoord.x;
 	float fFittingScale = texture(sampler2D(best_fit_normal_texture, SAMPLER_NEAREST_CLAMP), vTexCoord).r;
+#endif
 	// Make vector touch unit cube
 	vec3 result = v / maxNAbs;
 	// scale the normal to get the best fit
@@ -2311,6 +2319,10 @@ void fragment_shader(in SceneData scene_data) {
 			if (resolve_ssr) {
 #ifdef USE_MULTIVIEW
 				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(screen_uv, ViewIndex), 0.0).x;
+#elif defined(RENDER_DRIVER_WEBGPU)
+				ivec2 mip_size = textureSize(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), 0);
+				ivec2 mip_pos = clamp(ivec2(screen_uv * mip_size), ivec2(0), mip_size - 1);
+				ssr_mip_level = texelFetch(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), mip_pos, 0).x;
 #else
 				ssr_mip_level = textureLod(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), screen_uv, 0.0).x;
 #endif // USE_MULTIVIEW

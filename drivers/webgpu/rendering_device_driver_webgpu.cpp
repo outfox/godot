@@ -80,6 +80,21 @@ static constexpr WGPUCallbackMode WEBGPU_CALLBACK_MODE = WGPUCallbackMode_AllowS
 static constexpr WGPUCallbackMode WEBGPU_CALLBACK_MODE = WGPUCallbackMode_AllowProcessEvents;
 #endif
 
+// Reclaim GPU storage without waiting for browser GC. Never destroy borrowed canvas textures.
+static void _free_owned_buffer(WGPUBuffer p_buffer) {
+#ifdef WEB_ENABLED
+	wgpuBufferDestroy(p_buffer);
+#endif
+	wgpuBufferRelease(p_buffer);
+}
+
+static void _free_owned_texture(WGPUTexture p_texture) {
+#ifdef WEB_ENABLED
+	wgpuTextureDestroy(p_texture);
+#endif
+	wgpuTextureRelease(p_texture);
+}
+
 // Fence work-done callback: fires when wgpuQueueSubmit work completes on GPU.
 // Newer emdawnwebgpu packages add a WGPUStringView message parameter to
 // WGPUQueueWorkDoneCallback (4 params); earlier ones have 3. Macro presence
@@ -232,11 +247,8 @@ RenderingDeviceDriverWebGPU::RenderingDeviceDriverWebGPU(RenderingContextDriverW
 		pending_async_prewarms = 0;
 		const bool is_firefox = EM_ASM_INT({ return typeof navigator !== "undefined" && /firefox/i.test(navigator.userAgent || "") ? 1 : 0; }) != 0;
 		max_inflight_prewarms = is_firefox ? MAX_INFLIGHT_PREWARMS_FIREFOX : MAX_INFLIGHT_PREWARMS;
-		// Firefox can delay completion callbacks by 100 ms when submissions pause.
-		if (!is_firefox) {
-			presentation_refs = memnew(SafeRefCount);
-			presentation_refs->init();
-		}
+		presentation_refs = memnew(SafeRefCount);
+		presentation_refs->init();
 	}
 #endif
 }
@@ -253,7 +265,7 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 		}
 		pending_async_prewarms = 0;
 	}
-	if (presentation_refs && presentation_refs->unref()) {
+	if (presentation_refs->unref()) {
 		memdelete(presentation_refs);
 	}
 #endif
@@ -282,11 +294,11 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 		push_constant_bind_group_layout = nullptr;
 	}
 	if (push_constant_ring_buffer) {
-		wgpuBufferRelease(push_constant_ring_buffer);
+		_free_owned_buffer(push_constant_ring_buffer);
 		push_constant_ring_buffer = nullptr;
 	}
 	for (WGPUBuffer page : push_constant_pages) {
-		wgpuBufferRelease(page);
+		_free_owned_buffer(page);
 	}
 	push_constant_pages.clear();
 	if (empty_bind_group) {
@@ -304,7 +316,7 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 		fallback_float_texture_view = nullptr;
 	}
 	if (fallback_float_texture) {
-		wgpuTextureRelease(fallback_float_texture);
+		_free_owned_texture(fallback_float_texture);
 		fallback_float_texture = nullptr;
 	}
 	if (fallback_cube_texture_view) {
@@ -312,7 +324,7 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 		fallback_cube_texture_view = nullptr;
 	}
 	if (fallback_cube_texture) {
-		wgpuTextureRelease(fallback_cube_texture);
+		_free_owned_texture(fallback_cube_texture);
 		fallback_cube_texture = nullptr;
 	}
 	if (fallback_ms_texture_view) {
@@ -320,7 +332,7 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 		fallback_ms_texture_view = nullptr;
 	}
 	if (fallback_ms_texture) {
-		wgpuTextureRelease(fallback_ms_texture);
+		_free_owned_texture(fallback_ms_texture);
 		fallback_ms_texture = nullptr;
 	}
 
@@ -335,7 +347,7 @@ RenderingDeviceDriverWebGPU::~RenderingDeviceDriverWebGPU() {
 	}
 	for (const KeyValue<uint64_t, Pair<WGPUTexture, WGPUTextureView>> &kv : unused_binding_views) {
 		wgpuTextureViewRelease(kv.value.second);
-		wgpuTextureRelease(kv.value.first);
+		_free_owned_texture(kv.value.first);
 	}
 	unused_binding_views.clear();
 
@@ -375,7 +387,7 @@ Error RenderingDeviceDriverWebGPU::initialize(uint32_t p_device_index, uint32_t 
 #ifdef WEB_ENABLED
 	if (is_print_verbose_enabled()) {
 		MutexLock lock(prewarm_mutex);
-		print_line(vformat("WebGPU: max_inflight_prewarms=%d max_inflight_gpu_frames=%d", max_inflight_prewarms, presentation_refs ? frame_count : 0));
+		print_line(vformat("WebGPU: max_inflight_prewarms=%d max_inflight_gpu_frames=%d", max_inflight_prewarms, frame_count));
 	}
 #endif
 
@@ -906,7 +918,7 @@ void RenderingDeviceDriverWebGPU::buffer_free(BufferID p_buffer) {
 	}
 
 	if (buf->handle) {
-		wgpuBufferRelease(buf->handle);
+		_free_owned_buffer(buf->handle);
 	}
 	if (buf->shadow_map) {
 		memfree(buf->shadow_map);
@@ -936,7 +948,7 @@ static void _buffer_deferred_map_cb(WGPUMapAsyncStatus p_status, WGPUStringView 
 			if (p_status == WGPUMapAsyncStatus_Success) {
 				wgpuBufferUnmap(buf->handle);
 			}
-			wgpuBufferRelease(buf->handle);
+			_free_owned_buffer(buf->handle);
 		}
 		if (buf->shadow_map) {
 			memfree(buf->shadow_map);
@@ -1281,7 +1293,7 @@ void RenderingDeviceDriverWebGPU::_readback_map_cb(WGPUMapAsyncStatus p_status, 
 			if (p_status == WGPUMapAsyncStatus_Success && !entry->map_complete) {
 				wgpuBufferUnmap(entry->staging);
 			}
-			wgpuBufferRelease(entry->staging);
+			_free_owned_buffer(entry->staging);
 		}
 		if (entry->shadow) {
 			memfree(entry->shadow);
@@ -1312,7 +1324,7 @@ void RenderingDeviceDriverWebGPU::_readback_release(ReadbackEntry *p_entry) {
 		return;
 	}
 	if (p_entry->staging) {
-		wgpuBufferRelease(p_entry->staging);
+		_free_owned_buffer(p_entry->staging);
 	}
 	if (p_entry->shadow) {
 		memfree(p_entry->shadow);
@@ -1518,7 +1530,7 @@ RDD::TextureID RenderingDeviceDriverWebGPU::texture_create(const TextureFormat &
 
 	tex->default_view = wgpuTextureCreateView(tex->handle, &view_desc);
 	if (tex->default_view == nullptr) {
-		wgpuTextureRelease(tex->handle);
+		_free_owned_texture(tex->handle);
 		memdelete(tex);
 		ERR_FAIL_V_MSG(TextureID(), "WebGPU: wgpuTextureCreateView failed for default view.");
 	}
@@ -1683,7 +1695,7 @@ void RenderingDeviceDriverWebGPU::texture_free(TextureID p_texture) {
 		wgpuTextureViewRelease(tex->default_view);
 	}
 	if (tex->handle) {
-		wgpuTextureRelease(tex->handle);
+		_free_owned_texture(tex->handle);
 	}
 	memdelete(tex);
 }
@@ -2557,6 +2569,22 @@ RDD::CommandQueueID RenderingDeviceDriverWebGPU::command_queue_create(CommandQue
 	return CommandQueueID(cq);
 }
 
+// A clear or resolve can still reference its temporary storage until submission or discard.
+void WGCommandBuffer::release_recording() {
+	if (finished_buffer) {
+		wgpuCommandBufferRelease(finished_buffer);
+		finished_buffer = nullptr;
+	}
+	for (WGPUBuffer buffer : clear_buffers) {
+		_free_owned_buffer(buffer);
+	}
+	clear_buffers.clear();
+	for (WGPUTexture texture : resolve_textures) {
+		_free_owned_texture(texture);
+	}
+	resolve_textures.clear();
+}
+
 Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
 	// Submit all command buffers; submission consumes them (released below).
 	LocalVector<WGPUCommandBuffer> wgpu_cmd_buffers;
@@ -2564,7 +2592,6 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 		WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffers[i].id);
 		if (cmd && cmd->finished_buffer) {
 			wgpu_cmd_buffers.push_back(cmd->finished_buffer);
-			cmd->finished_buffer = nullptr;
 		}
 	}
 
@@ -2573,8 +2600,11 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 		_flush_push_constant_shadow();
 
 		wgpuQueueSubmit(queue, wgpu_cmd_buffers.size(), wgpu_cmd_buffers.ptr());
-		for (WGPUCommandBuffer finished : wgpu_cmd_buffers) {
-			wgpuCommandBufferRelease(finished);
+		for (uint32_t i = 0; i < p_cmd_buffers.size(); i++) {
+			WGCommandBuffer *cmd = (WGCommandBuffer *)p_cmd_buffers[i].id;
+			if (cmd && cmd->finished_buffer) {
+				cmd->release_recording();
+			}
 		}
 		// Diagnostic: log submit count for the first few frames.
 #if defined(WEBGPU_VERBOSE) && defined(WEB_ENABLED)
@@ -2645,7 +2675,7 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 			cb.callback = _fence_work_done_callback;
 			cb.userdata1 = fence;
 #ifdef WEB_ENABLED
-			if (presentation_refs && p_swap_chains.size() > 0) {
+			if (p_swap_chains.size() > 0) {
 				presentation_refs->ref();
 				cb.userdata2 = presentation_refs;
 			}
@@ -2686,9 +2716,7 @@ void RenderingDeviceDriverWebGPU::command_pool_free(CommandPoolID p_cmd_pool) {
 		if (cmd->encoder) {
 			wgpuCommandEncoderRelease(cmd->encoder);
 		}
-		if (cmd->finished_buffer) {
-			wgpuCommandBufferRelease(cmd->finished_buffer);
-		}
+		cmd->release_recording();
 		memdelete(cmd);
 	}
 	memdelete(pool);
@@ -2707,10 +2735,7 @@ bool RenderingDeviceDriverWebGPU::command_buffer_begin(CommandBufferID p_cmd_buf
 	ERR_FAIL_NULL_V(cmd, false);
 
 	// A buffer recorded but never submitted still owns its finished WGPUCommandBuffer.
-	if (cmd->finished_buffer) {
-		wgpuCommandBufferRelease(cmd->finished_buffer);
-		cmd->finished_buffer = nullptr;
-	}
+	cmd->release_recording();
 
 	WGPUCommandEncoderDescriptor desc = {};
 	cmd->encoder = wgpuDeviceCreateCommandEncoder(device, &desc);
@@ -2808,7 +2833,7 @@ Error RenderingDeviceDriverWebGPU::swap_chain_resize(CommandQueueID p_cmd_queue,
 	if (pthread_self() != emwgpuGetDeviceThread() || emwgpuGetDeviceThread() == emscripten_main_runtime_thread_id()) {
 		config.usage |= WGPUTextureUsage_CopyDst;
 		if (sc->back_buffer) {
-			wgpuTextureRelease(sc->back_buffer);
+			_free_owned_texture(sc->back_buffer);
 		}
 		WGPUTextureDescriptor back_buffer = {};
 		back_buffer.dimension = WGPUTextureDimension_2D;
@@ -2960,7 +2985,7 @@ void RenderingDeviceDriverWebGPU::swap_chain_free(SwapChainID p_swap_chain) {
 	ERR_FAIL_NULL(sc);
 #if defined(WEB_ENABLED) && defined(THREADS_ENABLED)
 	if (sc->back_buffer) {
-		wgpuTextureRelease(sc->back_buffer);
+		_free_owned_texture(sc->back_buffer);
 	}
 #endif
 	if (sc->current_framebuffer) {
@@ -4342,10 +4367,11 @@ RDD::UniformSetID RenderingDeviceDriverWebGPU::uniform_set_create(VectorView<Bou
 							} else {
 								te.textureView = fallback_float_texture_view;
 							}
-						} else if (!float32_filterable_supported &&
+						} else if (swt_expected_sample == WGPUTextureSampleType_Float &&
+								!float32_filterable_supported &&
 								_is_float32_format(tex->format) &&
 								fallback_float_texture_view != nullptr) {
-							// R32Float/RG32Float/RGBA32Float unfilterable without feature.
+							// Load-only bindings (e.g. SSR's R32Float depth pyramid) never need filtering.
 							if (swt_expected_dim == WGPUTextureViewDimension_Cube && fallback_cube_texture_view != nullptr) {
 								te.textureView = fallback_cube_texture_view;
 							} else {
@@ -4764,7 +4790,8 @@ WGPUBindGroup RenderingDeviceDriverWebGPU::_get_compatible_bind_group(WGUniformS
 						// 3D textures have only 3D views; another dimension means an unused binding, see uniform_set_create().
 						entry.textureView = target_dim == WGPUTextureViewDimension_3D || fallback_float_texture_view == nullptr ? tex->default_view : fallback_float_texture_view;
 					} else if (tex && tex->view_dimension == target_dim && // A previous variant may have replaced the default view.
-							((target_tex_sample == WGPUTextureSampleType_Depth && is_depth_format_wgpu(tex->format)) ||
+							((target_tex_sample == WGPUTextureSampleType_UnfilterableFloat && _is_float32_format(tex->format)) ||
+									(target_tex_sample == WGPUTextureSampleType_Depth && is_depth_format_wgpu(tex->format)) ||
 									(entry.textureView != fallback_float_texture_view && entry.textureView != fallback_cube_texture_view && entry.textureView != fallback_ms_texture_view))) {
 						entry.textureView = tex->default_view;
 					}
@@ -5067,7 +5094,7 @@ void RenderingDeviceDriverWebGPU::command_resolve_texture(CommandBufferID p_cmd_
 		to.aspect = WGPUTextureAspect_All;
 		WGPUExtent3D size = { MAX(1u, dst->width >> p_dst_mipmap), MAX(1u, dst->height >> p_dst_mipmap), 1 };
 		wgpuCommandEncoderCopyTextureToTexture(cmd->encoder, &from, &to, &size);
-		wgpuTextureRelease(intermediate);
+		cmd->resolve_textures.push_back(intermediate);
 	}
 	wgpuTextureViewRelease(target_view);
 	wgpuTextureViewRelease(source_view);
@@ -5190,7 +5217,7 @@ void RenderingDeviceDriverWebGPU::command_clear_color_texture(CommandBufferID p_
 
 		WGPUExtent3D extent = { w, h, images };
 		wgpuCommandEncoderCopyBufferToTexture(cmd->encoder, &src, &dst, &extent);
-		wgpuBufferRelease(fill); // The recorded copy keeps it alive.
+		cmd->clear_buffers.push_back(fill);
 	}
 }
 
@@ -5479,9 +5506,6 @@ bool RenderingDeviceDriverWebGPU::has_pending_pipelines() {
 
 bool RenderingDeviceDriverWebGPU::is_gpu_queue_full() {
 #ifdef WEB_ENABLED
-	if (!presentation_refs) {
-		return false;
-	}
 	WGPUInstance inst = context_driver ? context_driver->get_instance() : nullptr;
 	if (inst) {
 		wgpuInstanceProcessEvents(inst);
