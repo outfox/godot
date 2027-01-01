@@ -190,16 +190,27 @@ namespace GodotTools.Export
             if (method != null)
             {
                 const string driverSetting = "rendering/rendering_device/driver";
+                string platform = GetExportPlatform().GetOsName();
                 string? requestedDriver = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DRIVER");
+                // Web has only one baking format, even if a project feature overrides the default driver.
+                if (platform == "Web")
+                    requestedDriver ??= "webgpu";
                 var driver = requestedDriver ?? GetExportPreset().GetProjectSetting(driverSetting).AsString();
-                if (!features.Contains("shader_baker") || (driver == "metal" && !OperatingSystem.IsMacOS()) ||
-                    (driver == "d3d12" && !OperatingSystem.IsWindows()))
+                string? reason = driver switch
                 {
-                    string reason = !features.Contains("shader_baker") ? "the preset disables baking" : $"this host cannot bake {driver}";
+                    not ("vulkan" or "d3d12" or "metal" or "webgpu") => $"invalid shader bake driver '{driver}'",
+                    not "webgpu" when platform == "Web" => "Web requires the webgpu shader driver",
+                    _ when !features.Contains("shader_baker") => "the preset disables baking",
+                    "metal" when !OperatingSystem.IsMacOS() => "this host cannot bake metal",
+                    "d3d12" when !OperatingSystem.IsWindows() => "this host cannot bake d3d12",
+                    _ => null
+                };
+                if (reason != null)
+                {
                     System.IO.File.WriteAllText(path + ".skip", $"Skipping shader baking for {GetExportPreset().GetPresetName()}: {reason}.");
                     return;
                 }
-                _shaderBakeTarget = $"{GetExportPlatform().GetOsName()}/{driver}/{method}/{RenderingServer.GetCurrentRenderingDriverName()}/{GetExportPreset().GetPresetName()}";
+                _shaderBakeTarget = $"{platform}/{driver}/{method}/{RenderingServer.GetCurrentRenderingDriverName()}/{GetExportPreset().GetPresetName()}";
                 // Only this disposable shader archive sees the override. The final pack keeps the project's defaults.
                 if (requestedDriver != null)
                     OverrideBakeSetting(driverSetting, driver);
