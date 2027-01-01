@@ -32,6 +32,11 @@
 
 #include "core/object/class_db.h"
 
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+// 2dog: hook bytecode generation into the MIR JIT.
+#include "jit/gdscript_jit.h"
+#endif
+
 uint32_t GDScriptByteCodeGenerator::add_parameter(const StringName &p_name, bool p_is_optional, const GDScriptDataType &p_type) {
 	function->_argument_count++;
 	function->argument_types.push_back(p_type);
@@ -398,6 +403,10 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 	if (GDScriptLanguage::get_singleton()->should_track_locals()) {
 		function->stack_debug = stack_debug;
 	}
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: expose the compiler temporary region start to the MIR lifter.
+	function->_temp_base = GDScriptFunction::FIXED_ADDRESSES_MAX + max_locals;
+#endif
 	function->_stack_size = GDScriptFunction::FIXED_ADDRESSES_MAX + max_locals + temporaries.size();
 	function->_instruction_args_size = instr_args_max;
 

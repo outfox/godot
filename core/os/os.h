@@ -98,6 +98,7 @@ private:
 	bool _embedded_in_editor = false;
 	bool _hidden_window = false; // 2dog: --hidden-window, the host composites the viewport itself.
 	bool _no_taskbar = false; // 2dog: --no-taskbar omits windows from the OS taskbar / Dock.
+	bool _gdscript_jit = false; // 2dog: --jit enables the experimental GDScript MIR JIT.
 
 	CompositeLogger *_logger = nullptr;
 
@@ -254,6 +255,8 @@ public:
 	bool is_hidpi_allowed() const { return _allow_hidpi; }
 	bool is_hidden_window() const { return _hidden_window; } // 2dog:
 	bool is_no_taskbar() const { return _no_taskbar; } // 2dog: true when --no-taskbar was passed.
+	bool is_gdscript_jit_enabled() const { return _gdscript_jit; } // 2dog: true when --jit was passed.
+	void set_gdscript_jit_enabled(bool p_enabled) { _gdscript_jit = p_enabled; } // 2dog:
 
 	Vector<String> get_debug_build_id(const String &p_path) const;
 

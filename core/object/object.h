@@ -768,6 +768,10 @@ public:
 
 	void set_script_instance(ScriptInstance *p_instance);
 	_FORCE_INLINE_ ScriptInstance *get_script_instance() const { return script_instance; }
+#ifdef GDSCRIPT_MIR_JIT_ENABLED
+	// 2dog: read-only access for MIR JIT helper fastpaths.
+	_FORCE_INLINE_ GDExtensionClassInstancePtr gdjit_get_extension_instance() const { return _extension_instance; }
+#endif
 
 	void add_user_signal(const MethodInfo &p_signal);
 
