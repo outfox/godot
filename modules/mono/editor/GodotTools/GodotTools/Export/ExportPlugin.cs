@@ -168,6 +168,23 @@ namespace GodotTools.Export
         }
 
         private string? _shaderBakeTarget;
+        private BakeLogger? _bakeLogger;
+
+        // The shader compiler can report errors on worker threads and still finish the ZIP.
+        private sealed partial class BakeLogger : Logger
+        {
+            public string Archive = "";
+            public string Driver = "";
+            public string? Failure;
+
+            public override void _LogError(string function, string file, int line, string code, string rationale,
+                bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces)
+            {
+                if (errorType != (int)ErrorType.Warning)
+                    System.Threading.Interlocked.CompareExchange(ref Failure,
+                        string.IsNullOrEmpty(rationale) ? code : rationale, null);
+            }
+        }
 
         // Cached scene conversions skip material discovery. Each target needs its own traversal.
         public override bool _BeginCustomizeResources(EditorExportPlatform platform, string[] features) => _shaderBakeTarget != null;
@@ -210,6 +227,8 @@ namespace GodotTools.Export
                     System.IO.File.WriteAllText(path + ".skip", $"Skipping shader baking for {GetExportPreset().GetPresetName()}: {reason}.");
                     return;
                 }
+                _bakeLogger = new BakeLogger { Archive = path, Driver = driver };
+                Godot.OS.AddLogger(_bakeLogger);
                 _shaderBakeTarget = $"{platform}/{driver}/{method}/{RenderingServer.GetCurrentRenderingDriverName()}/{GetExportPreset().GetPresetName()}";
                 // Only this disposable shader archive sees the override. The final pack keeps the project's defaults.
                 if (requestedDriver != null)
@@ -617,6 +636,15 @@ namespace GodotTools.Export
         public override void _ExportEnd()
         {
             _shaderBakeTarget = null;
+            if (_bakeLogger is { } logger)
+            {
+                _bakeLogger = null;
+                Godot.OS.RemoveLogger(logger);
+                if (logger.Failure is { } failure)
+                    System.IO.File.WriteAllText(logger.Archive + ".failed", failure);
+                else
+                    System.IO.File.WriteAllText(logger.Archive + ".baked", logger.Driver);
+            }
             base._ExportEnd();
 
             string aotTempDir = Path.Combine(Path.GetTempPath(), $"godot-aot-{System.Environment.ProcessId}");
