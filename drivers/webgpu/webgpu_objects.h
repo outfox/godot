@@ -376,6 +376,10 @@ struct WGCommandPool {
 struct WGCommandBuffer {
 	WGPUCommandEncoder encoder = nullptr;
 	WGPUCommandBuffer finished_buffer = nullptr;
+	LocalVector<WGPUBuffer> clear_buffers;
+	LocalVector<WGPUTexture> resolve_textures;
+
+	void release_recording();
 
 	// Current active encoder states.
 	WGPURenderPassEncoder render_encoder = nullptr;

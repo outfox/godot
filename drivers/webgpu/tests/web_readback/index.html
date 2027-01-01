@@ -4,11 +4,41 @@
 <script src="godot.js"></script>
 <script>
 window.godotLog = [];
+const ssr = new URLSearchParams(location.search).has('ssr');
+if (ssr) {
+	// Count owners without keeping the JS wrappers alive. Replacing the SSR pyramids
+	// must retire their GPU storage even if the browser hasn't collected any wrappers.
+	for (const [type, create] of [[GPUTexture, 'createTexture'], [GPUBuffer, 'createBuffer']]) {
+		const allocate = GPUDevice.prototype[create];
+		const destroy = type.prototype.destroy;
+		const owned = new WeakSet();
+		let live = 0;
+		GPUDevice.prototype[create] = function (desc) {
+			const resource = allocate.call(this, desc);
+			owned.add(resource);
+			live++;
+			return resource;
+		};
+		type.prototype.destroy = function () {
+			if (owned.delete(this)) live--;
+			return destroy.call(this);
+		};
+		window['count' + type.name] = () => live;
+	}
+	const request = GPUAdapter.prototype.requestDevice;
+	GPUAdapter.prototype.requestDevice = async function (desc) {
+		const requiredFeatures = desc.requiredFeatures.filter((name) =>
+			!['texture-formats-tier1', 'texture-formats-tier2', 'float32-filterable'].includes(name));
+		const device = await request.call(this, { ...desc, requiredFeatures });
+		device.addEventListener('uncapturederror', (event) => window.godotLog.push('READBACK_TEST_FAILED: ' + event.error.message));
+		return device;
+	};
+}
 const engine = new Engine({
 	executable: 'godot',
 	mainPack: 'readback.pck',
 	renderingDriver: 'webgpu',
-	args: ['--audio-driver', 'Dummy'],
+	args: ['--audio-driver', 'Dummy', ...(ssr ? ['--rendering-method', 'forward_plus'] : [])],
 	onPrint: (...a) => window.godotLog.push(a.join(' ')),
 	onPrintError: (...a) => window.godotLog.push(a.join(' ')),
 });

@@ -9,9 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const { values: args } = parseArgs({ options: { editor: { type: 'string' }, template: { type: 'string' } } });
+const { values: args } = parseArgs({ options: { editor: { type: 'string' }, template: { type: 'string' }, ssr: { type: 'boolean' } } });
 if (!args.editor || !args.template) {
-	console.error('Usage: node run.mjs --editor <Godot editor> --template <unpacked web template>');
+	console.error('Usage: node run.mjs --editor <Godot editor> --template <unpacked web template> [--ssr]');
 	process.exit(2);
 }
 const here = import.meta.dirname;
@@ -29,10 +29,11 @@ const project = join(work, 'project');
 const site = join(work, 'site');
 mkdirSync(project);
 mkdirSync(site);
-for (const name of ['project.godot', 'main.tscn', 'readback.gd', 'export_presets.cfg']) {
+for (const name of ['project.godot', 'main.tscn', 'export_presets.cfg']) {
 	copyFileSync(join(here, name), join(project, name));
 }
-const exported = spawnSync(args.editor, ['--headless', '--path', project, '--export-pack', 'Web', join(site, 'readback.pck')], { stdio: 'inherit' });
+copyFileSync(join(here, args.ssr ? 'ssr.gd' : 'readback.gd'), join(project, 'readback.gd'));
+const exported = spawnSync(args.editor, ['--headless', '--audio-driver', 'Dummy', '--path', project, '--export-pack', 'Web', join(site, 'readback.pck')], { stdio: 'inherit' });
 if (exported.status !== 0) {
 	console.error(`Export failed with status ${exported.status}${exported.error ? `: ${exported.error.message}` : ''}`);
 	rmSync(work, { recursive: true, force: true, maxRetries: 5 });
@@ -116,7 +117,7 @@ const send = (method, params) => new Promise((resolve, reject) => {
 });
 let log = [];
 try {
-	await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+	await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/${args.ssr ? '?ssr' : ''}` });
 	for (const start = Date.now(); Date.now() - start < 120000 && !log.some((l) => /READBACK_TEST_|START_FAILED/.test(l));) {
 		await sleep(500);
 		log = (await send('Runtime.evaluate', { expression: 'window.godotLog || []', returnByValue: true })).result?.value ?? [];
@@ -128,4 +129,4 @@ try {
 	await cleanUp();
 }
 console.log(log.join('\n'));
-process.exit(log.includes('READBACK_TEST_PASSED') ? 0 : 1);
+process.exit(log.includes('READBACK_TEST_PASSED') && !log.some((l) => l.startsWith('READBACK_TEST_FAILED')) ? 0 : 1);
