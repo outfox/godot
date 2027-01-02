@@ -57,11 +57,11 @@ def build_shared_objects():
         (driver / "tint_wrapper.cpp", obj_dir / "tint_wrapper.o"),
         (root / "thirdparty/tint/src/tint/lang/wgsl/inspector/inspector.cc", obj_dir / "inspector.o"),
     ]
-    compile_flags = [f for f in common if not f.startswith("-s")]
+    # Keep -std=... and compiler flags; strip only Emscripten -s<SETTING> linker flags.
+    compile_flags = [f for f in common if not (f.startswith("-s") and not f.startswith("-std="))]
 
     def compile_one(src, obj):
-        if obj.is_file() and obj.stat().st_mtime >= src.stat().st_mtime:
-            return str(obj)
+        # Always compile fresh once per run so header, flag, or toolchain edits never link stale objects.
         run_checked([sys.executable, str(compiler), "-c", str(src), *compile_flags, "-o", str(obj)])
         return str(obj)
 
