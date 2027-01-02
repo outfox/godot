@@ -45,9 +45,10 @@ case "$(uname -s)" in
 esac
 uv run --no-project python drivers/webgpu/sources.py tint $TINT_PLATFORM | tr -d '\r' > "$BUILD_DIR/tint.sources"
 
-# Common flags.
+# Common flags. Default to -O1 for fast cold compilation of thirdparty C++ test tools.
 WARNINGS="-w"  # Suppress warnings from thirdparty code.
-COMMON_FLAGS="-O2 $WARNINGS"
+OPT_FLAGS="${OPT_FLAGS:--O1}"
+COMMON_FLAGS="$OPT_FLAGS $WARNINGS"
 
 # Include paths for SPIRV-Tools.
 SPIRV_TOOLS_INCLUDES=(
@@ -108,12 +109,26 @@ compile_one() {
 }
 
 COMPILERS=()
+HAS_WAIT_N=false
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+    HAS_WAIT_N=true
+fi
+
 compile_async() {
     compile_one "$@" &
     COMPILERS+=("$!")
     if (( ${#COMPILERS[@]} >= JOBS )); then
-        wait "${COMPILERS[0]}"
-        COMPILERS=("${COMPILERS[@]:1}")
+        if [[ "$HAS_WAIT_N" == true ]]; then
+            wait -n
+            local alive=()
+            for pid in "${COMPILERS[@]}"; do
+                kill -0 "$pid" 2>/dev/null && alive+=("$pid")
+            done
+            COMPILERS=("${alive[@]}")
+        else
+            wait "${COMPILERS[0]}"
+            COMPILERS=("${COMPILERS[@]:1}")
+        fi
     fi
 }
 
@@ -206,7 +221,7 @@ echo "  Linking $((3 + ${#SPIRV_TOOLS_OBJS[@]} + ${#TINT_OBJS[@]})) objects..."
 
 mkdir -p bin
 $CXX -o bin/tint_convert_cli "$BUILD_DIR/cli/main.o" "$BUILD_DIR/cli/spirv_preprocess.o" "$BUILD_DIR/cli/tint_wrapper.o" \
-    @"$BUILD_DIR/tint.rsp" @"$BUILD_DIR/spirv_tools.rsp" -O2 $LINK_FLAGS
+    @"$BUILD_DIR/tint.rsp" @"$BUILD_DIR/spirv_tools.rsp" $OPT_FLAGS $LINK_FLAGS
 
 echo ""
 echo "Built: bin/tint_convert_cli ($(du -h bin/tint_convert_cli | cut -f1))"
