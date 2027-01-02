@@ -184,6 +184,8 @@ def process_folder(folders, sought_exceptions=[], includes_per_scu=0, extension=
 
     main_folder = folders[0]
     abs_main_folder = base_folder_path + main_folder
+    if not os.path.isdir(abs_main_folder):
+        return
 
     # Keep a record of all folders that have been processed for SCU,
     # this enables deciding what to do when we call "add_source_files()"

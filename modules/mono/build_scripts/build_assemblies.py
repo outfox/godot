@@ -199,12 +199,15 @@ def build_godot_api(msbuild_tool, module_dir, output_dir, push_nupkgs_local, pre
         "GodotPlugins.runtimeconfig.json",
     ]
 
-    for build_config in ["Debug", "Release"]:
+    for index, build_config in enumerate(["Debug", "Release"]):
         editor_api_dir = os.path.join(output_dir, "GodotSharp", "Api", build_config)
 
         targets = [os.path.join(editor_api_dir, filename) for filename in target_filenames]
 
-        args = ["/restore", "/t:Build", "/p:Configuration=" + build_config, "/p:NoWarn=1591"]
+        # Restore once on Debug; Release shares the same solution restore graph.
+        args = ["/m", "/t:Build", "/p:Configuration=" + build_config, "/p:NoWarn=1591"]
+        if index == 0:
+            args.insert(0, "/restore")
         if push_nupkgs_local:
             args += ["/p:ClearNuGetLocalCache=true", "/p:PushNuGetToLocalSource=" + push_nupkgs_local]
         if precision == "double":
@@ -376,9 +379,9 @@ def build_all(
     if exit_code != 0:
         return exit_code
 
-    # GodotTools
+    # GodotTools (also builds Godot.SourceGenerators in Release)
     sln = os.path.join(module_dir, "editor/GodotTools/GodotTools.sln")
-    args = ["/restore", "/t:Build", "/p:Configuration=" + ("Debug" if dev_debug else "Release")] + (
+    args = ["/restore", "/m", "/t:Build", "/p:Configuration=" + ("Debug" if dev_debug else "Release")] + (
         ["/p:GodotPlatform=" + godot_platform] if godot_platform else []
     )
     if push_nupkgs_local:
@@ -389,16 +392,17 @@ def build_all(
     if exit_code != 0:
         return exit_code
 
-    # Godot.NET.Sdk
-    args = ["/restore", "/t:Build", "/p:Configuration=Release"]
+    # Godot.NET.Sdk: build the SDK project directly (GodotSharp and SourceGenerators are already built above;
+    # avoid rebuilding Sample and Tests on every assembly build).
+    args = ["/restore", "/m", "/t:Build", "/p:Configuration=Release"]
     if push_nupkgs_local:
         args += ["/p:ClearNuGetLocalCache=true", "/p:PushNuGetToLocalSource=" + push_nupkgs_local]
     if precision == "double":
         args += ["/p:GodotFloat64=true"]
     if no_deprecated:
         args += ["/p:GodotNoDeprecated=true"]
-    sln = os.path.join(module_dir, "editor/Godot.NET.Sdk/Godot.NET.Sdk.sln")
-    exit_code = run_msbuild(msbuild_tool, sln=sln, chdir_to=module_dir, msbuild_args=args)
+    sdk_proj = os.path.join(module_dir, "editor/Godot.NET.Sdk/Godot.NET.Sdk/Godot.NET.Sdk.csproj")
+    exit_code = run_msbuild(msbuild_tool, sln=sdk_proj, chdir_to=module_dir, msbuild_args=args)
     if exit_code != 0:
         return exit_code
 

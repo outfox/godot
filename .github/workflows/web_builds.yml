@@ -7,36 +7,16 @@ on:
 env:
   SCONS_FLAGS: >-
     dev_mode=yes
+    scu_build=yes
     debug_symbols=no
-    use_closure_compiler=yes
+    use_closure_compiler=no
   EM_VERSION: 6.0.12
 
 jobs:
   web-template:
     runs-on: ubuntu-26.04
-    name: ${{ matrix.name }}
+    name: Template w/ WebGPU, wasm32 (target=template_release, threads=no, webgpu=yes)
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Template w/ threads (target=template_release, threads=yes)
-            cache-name: web-template
-            target: template_release
-            scons-flags: threads=yes
-            artifact: true
-
-          - name: Template w/o threads (target=template_release, threads=no)
-            cache-name: web-nothreads-template
-            target: template_release
-            scons-flags: threads=no
-            artifact: true
-
-          - name: Template w/ WebGPU, w/o threads, 32-bit (target=template_release, threads=no, webgpu=yes)
-            cache-name: web-webgpu-template
-            target: template_release
-            scons-flags: threads=no arch=wasm32 webgpu=yes
-            artifact: false
 
     steps:
       - name: Checkout
@@ -57,7 +37,7 @@ jobs:
       - name: Restore Godot build cache
         uses: ./.github/actions/godot-cache-restore
         with:
-          cache-name: ${{ matrix.cache-name }}
+          cache-name: web-webgpu-template
         continue-on-error: true
 
       - name: Setup Python and SCons
@@ -66,18 +46,12 @@ jobs:
       - name: Compilation
         uses: ./.github/actions/godot-build
         with:
-          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }}
+          scons-flags: ${{ env.SCONS_FLAGS }} threads=no arch=wasm32 webgpu=yes
           platform: web
-          target: ${{ matrix.target }}
+          target: template_release
 
       - name: Save Godot build cache
         uses: ./.github/actions/godot-cache-save
         with:
-          cache-name: ${{ matrix.cache-name }}
+          cache-name: web-webgpu-template
         continue-on-error: true
-
-      - name: Upload artifact
-        uses: ./.github/actions/upload-artifact
-        if: matrix.artifact
-        with:
-          name: ${{ matrix.cache-name }}

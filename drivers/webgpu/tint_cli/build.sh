@@ -45,9 +45,19 @@ case "$(uname -s)" in
 esac
 uv run --no-project python drivers/webgpu/sources.py tint $TINT_PLATFORM | tr -d '\r' > "$BUILD_DIR/tint.sources"
 
-# Common flags.
+# Common flags. Default to -O1 for fast cold compilation of thirdparty C++ test tools.
 WARNINGS="-w"  # Suppress warnings from thirdparty code.
-COMMON_FLAGS="-O2 $WARNINGS"
+OPT_FLAGS="${OPT_FLAGS:--O1}"
+COMMON_FLAGS="$OPT_FLAGS $WARNINGS"
+
+# Invalidate cached objects whenever the compiler or effective build flags change.
+BUILD_STAMP_FILE="$BUILD_DIR/.build-flags"
+BUILD_STAMP="$CXX|$COMMON_FLAGS|$LINK_FLAGS|$TINT_PLATFORM"
+if [[ ! -f "$BUILD_STAMP_FILE" ]] || [[ "$(cat "$BUILD_STAMP_FILE")" != "$BUILD_STAMP" ]]; then
+    rm -rf "$BUILD_DIR/spirv_tools" "$BUILD_DIR/tint" "$BUILD_DIR/cli"
+    mkdir -p "$BUILD_DIR/spirv_tools" "$BUILD_DIR/tint" "$BUILD_DIR/cli"
+    printf '%s\n' "$BUILD_STAMP" > "$BUILD_STAMP_FILE"
+fi
 
 # Include paths for SPIRV-Tools.
 SPIRV_TOOLS_INCLUDES=(
@@ -89,6 +99,16 @@ TINT_DEFINES=(
 # Compile function: thirdparty objects are reused while newer than their source and the dependency
 # preparation. The CLI sources include driver headers and shims, so they always rebuild.
 # ─────────────────────────────────────────────────────────────────────────────
+is_cached() {
+    local src="$1"
+    local obj="$2"
+    [[ "$src" == thirdparty/* && -f "$obj" && "$obj" -nt "$src" &&
+       "$obj" -nt "$BUILD_STAMP_FILE" &&
+       "$obj" -nt "$TINT_DIR/.webgpu-source.json" &&
+       "$obj" -nt "$SPIRV_TOOLS_DIR/.webgpu-source.json" &&
+       "$obj" -nt "$SPIRV_HEADERS_DIR/.webgpu-source.json" ]]
+}
+
 compile_one() {
     local src="$1"
     local obj="$2"
@@ -96,32 +116,50 @@ compile_one() {
     shift 3
     local flags=("$@")
 
-    if [[ "$src" == thirdparty/* && -f "$obj" && "$obj" -nt "$src" &&
-          "$obj" -nt "$TINT_DIR/.webgpu-source.json" &&
-          "$obj" -nt "$SPIRV_TOOLS_DIR/.webgpu-source.json" &&
-          "$obj" -nt "$SPIRV_HEADERS_DIR/.webgpu-source.json" ]]; then
-        return 0
-    fi
-
     mkdir -p "$(dirname "$obj")"
     $CXX -c "$src" -o "$obj" -std="$std" $COMMON_FLAGS "${flags[@]}"
 }
 
 COMPILERS=()
+ACTIVE_JOBS=0
+HAS_WAIT_N=false
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+    HAS_WAIT_N=true
+fi
+
 compile_async() {
+    if is_cached "$1" "$2"; then
+        return 0
+    fi
+
     compile_one "$@" &
-    COMPILERS+=("$!")
-    if (( ${#COMPILERS[@]} >= JOBS )); then
-        wait "${COMPILERS[0]}"
-        COMPILERS=("${COMPILERS[@]:1}")
+    if [[ "$HAS_WAIT_N" == true ]]; then
+        ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+        if (( ACTIVE_JOBS >= JOBS )); then
+            wait -n
+            ACTIVE_JOBS=$((ACTIVE_JOBS - 1))
+        fi
+    else
+        COMPILERS+=("$!")
+        if (( ${#COMPILERS[@]} >= JOBS )); then
+            wait "${COMPILERS[0]}"
+            COMPILERS=("${COMPILERS[@]:1}")
+        fi
     fi
 }
 
 wait_compilers() {
-    for compiler in "${COMPILERS[@]}"; do
-        wait "$compiler"
-    done
-    COMPILERS=()
+    if [[ "$HAS_WAIT_N" == true ]]; then
+        while (( ACTIVE_JOBS > 0 )); do
+            wait -n
+            ACTIVE_JOBS=$((ACTIVE_JOBS - 1))
+        done
+    else
+        for compiler in "${COMPILERS[@]}"; do
+            wait "$compiler"
+        done
+        COMPILERS=()
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -206,7 +244,7 @@ echo "  Linking $((3 + ${#SPIRV_TOOLS_OBJS[@]} + ${#TINT_OBJS[@]})) objects..."
 
 mkdir -p bin
 $CXX -o bin/tint_convert_cli "$BUILD_DIR/cli/main.o" "$BUILD_DIR/cli/spirv_preprocess.o" "$BUILD_DIR/cli/tint_wrapper.o" \
-    @"$BUILD_DIR/tint.rsp" @"$BUILD_DIR/spirv_tools.rsp" -O2 $LINK_FLAGS
+    @"$BUILD_DIR/tint.rsp" @"$BUILD_DIR/spirv_tools.rsp" $OPT_FLAGS $LINK_FLAGS
 
 echo ""
 echo "Built: bin/tint_convert_cli ($(du -h bin/tint_convert_cli | cut -f1))"

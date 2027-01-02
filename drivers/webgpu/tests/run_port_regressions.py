@@ -3,6 +3,7 @@
 Works on a clean checkout: generated engine headers are written into the output directory."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ output = args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
 compiler = args.emscripten.resolve() / "em++.py"
 driver = root / "drivers/webgpu"
+env = os.environ.copy()
 common = [
     f"-I{driver / 'tint_cli'}",
     f"-I{driver}",
@@ -40,40 +42,32 @@ archive_tests = (
     "tint_legacy_parse",
     "shader_edge_cases",
 )
-if not args.archive:
-    print(f"Skipping the archive regressions without --archive: {', '.join(archive_tests)}")
-for name in archive_tests if args.archive else ():
-    sources = [str(root / f"drivers/webgpu/tests/{name}_test.cpp")]
-    if name != "tint_legacy_parse":
-        sources.append(str(driver / "spirv_preprocess.cpp"))
-        sources.append(str(driver / "tint_wrapper.cpp"))
-        sources.append(str(root / "thirdparty/tint/src/tint/lang/wgsl/inspector/inspector.cc"))
-    target = output / f"{name}.js"
-    subprocess.run(
-        [sys.executable, str(compiler), *sources, str(args.archive.resolve()), *common, "-o", str(target)],
-        check=True,
-        env=os.environ.copy(),
-    )
-    subprocess.run(["node", str(target)], check=True)
 
-# The portability checks include only their own header and need no web archive.
-target = output / "shader_portability.js"
-subprocess.run(
-    [
-        sys.executable,
-        str(compiler),
-        str(root / "drivers/webgpu/tests/shader_portability_test.cpp"),
-        f"-I{root}",
-        "-std=c++17",
-        "-sENVIRONMENT=node",
-        "-sASSERTIONS=1",
-        "-o",
-        str(target),
-    ],
-    check=True,
-    env=os.environ.copy(),
-)
-subprocess.run(["node", str(target)], check=True)
+
+def run_checked(cmd):
+    subprocess.run(cmd, check=True, env=env)
+
+
+def build_shared_objects():
+    """Compile the 3 C++ units shared by archive tests once instead of once per test binary."""
+    obj_dir = output / "obj"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    units = [
+        (driver / "spirv_preprocess.cpp", obj_dir / "spirv_preprocess.o"),
+        (driver / "tint_wrapper.cpp", obj_dir / "tint_wrapper.o"),
+        (root / "thirdparty/tint/src/tint/lang/wgsl/inspector/inspector.cc", obj_dir / "inspector.o"),
+    ]
+    # Keep -std=... and compiler flags; strip only Emscripten -s<SETTING> linker flags.
+    compile_flags = [f for f in common if not (f.startswith("-s") and not f.startswith("-std="))]
+
+    def compile_one(src, obj):
+        # Always compile fresh once per run so header, flag, or toolchain edits never link stale objects.
+        run_checked([sys.executable, str(compiler), "-c", str(src), *compile_flags, "-o", str(obj)])
+        return str(obj)
+
+    with ThreadPoolExecutor(max_workers=len(units)) as pool:
+        return list(pool.map(lambda pair: compile_one(*pair), units))
+
 
 # Header-only driver helpers build against the real engine headers instead of the converter shims. The engine
 # headers include gdextension_interface.gen.h, which only an engine build generates. Regenerate it on every run, so a
@@ -88,9 +82,46 @@ make_interface_header.run(
     [str(root / "core/extension/gdextension_interface.json")],
     None,
 )
-target = output / "texel_convert.js"
+
+shared_objs = []
+if not args.archive:
+    print(f"Skipping the archive regressions without --archive: {', '.join(archive_tests)}")
+else:
+    shared_objs = build_shared_objects()
+
+archive_path = str(args.archive.resolve()) if args.archive else ""
 port = root / "thirdparty/emdawnwebgpu/emdawnwebgpu.port.py"
-subprocess.run(
+
+jobs = []
+for name in archive_tests if args.archive else ():
+    sources = [str(root / f"drivers/webgpu/tests/{name}_test.cpp")]
+    if name != "tint_legacy_parse":
+        sources.extend(shared_objs)
+    target = output / f"{name}.js"
+    jobs.append((
+        name,
+        [sys.executable, str(compiler), *sources, archive_path, *common, "-o", str(target)],
+        target,
+    ))
+
+jobs.append((
+    "shader_portability",
+    [
+        sys.executable,
+        str(compiler),
+        str(root / "drivers/webgpu/tests/shader_portability_test.cpp"),
+        f"-I{root}",
+        "-std=c++17",
+        "-sENVIRONMENT=node",
+        "-sASSERTIONS=1",
+        "-o",
+        str(output / "shader_portability.js"),
+    ],
+    output / "shader_portability.js",
+))
+
+jobs.append((
+    "texel_convert",
     [
         sys.executable,
         str(compiler),
@@ -105,9 +136,20 @@ subprocess.run(
         "-sENVIRONMENT=node",
         "-sASSERTIONS=1",
         "-o",
-        str(target),
+        str(output / "texel_convert.js"),
     ],
-    check=True,
-    env=os.environ.copy(),
-)
-subprocess.run(["node", str(target)], check=True)
+    output / "texel_convert.js",
+))
+
+
+def build_and_run(name, cmd, target):
+    run_checked(cmd)
+    run_checked(["node", str(target)])
+    return name
+
+
+workers = min(len(jobs), os.cpu_count() or 4)
+with ThreadPoolExecutor(max_workers=workers) as pool:
+    futures = {pool.submit(build_and_run, name, cmd, target): name for name, cmd, target in jobs}
+    for future in as_completed(futures):
+        future.result()
