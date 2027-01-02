@@ -59,6 +59,8 @@ private:
 
 	enum {
 		MAX_LIGHTMAPS = 8,
+		// WebGPU's minimum is 16 textures per stage; 9 scene textures and 2 lightmap pairs leave 3 for the material.
+		MAX_LIGHTMAPS_COMPACT = 2,
 		MAX_RDL_CULL = 8, // maximum number of reflection probes, decals or lights we can cull per geometry instance
 		INSTANCE_DATA_BUFFER_MIN_SIZE = 4096
 	};
@@ -160,6 +162,11 @@ private:
 			use_material_feedback = p_use_material_feedback;
 		}
 	};
+
+	// Cached RD::DriverWorkarounds.
+	bool batch_instance_draws = false;
+	bool merge_shadow_passes = false;
+	bool no_input_attachments = false;
 
 	/* Render shadows */
 

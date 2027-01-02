@@ -23,6 +23,10 @@ namespace Godot.Bridge
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void OnAlcUnloading(AssemblyLoadContext alc)
         {
+            // 2dog: never keep an unloading context alive for engine restarts.
+            lock (_scriptAssemblies)
+                _scriptAssemblies.RemoveWhere(assembly => AssemblyLoadContext.GetLoadContext(assembly) == alc);
+
             if (_alcData.TryRemove(alc, out var typesInAlc))
             {
                 foreach (var type in typesInAlc.Keys)
@@ -73,6 +77,29 @@ namespace Godot.Bridge
 
         private static ConcurrentDictionary<IntPtr, (string? assemblyName, string classFullName)>
             _scriptDataForReload = new();
+
+        /// <summary>
+        /// Drops all cached script bridge state. Must be called when the engine
+        /// is reinitialized in the same process (libgodot restart): the cached
+        /// entries reference native script objects owned by the previous engine
+        /// instance and are no longer valid. Call after refreshing NativeFuncs;
+        /// script registrations are replayed using the new engine callbacks.
+        /// </summary>
+        public static void ResetForEngineReinitialization()
+        {
+            _scriptTypeBiMap = new();
+            _pathTypeBiMap = new();
+            _scriptDataForReload = new();
+            // 2dog: managed assemblies survive native lifetimes; replay their script registrations.
+            Assembly[] assemblies;
+            lock (_scriptAssemblies)
+                assemblies = _scriptAssemblies.ToArray();
+            foreach (var assembly in assemblies)
+                LookupScriptsInAssembly(assembly);
+        }
+
+        // 2dog: every assembly whose scripts were registered, for ResetForEngineReinitialization().
+        private static readonly HashSet<Assembly> _scriptAssemblies = new();
 
         [UnmanagedCallersOnly]
         internal static void FrameCallback()
@@ -299,8 +326,17 @@ namespace Godot.Bridge
 
         // Called from GodotPlugins
         // ReSharper disable once UnusedMember.Local
+        [UnconditionalSuppressMessage("Trimming", "IL2026",
+            Justification = "Assembly.GetTypes() only runs for assemblies carrying AssemblyHasScriptsAttribute. " + TrimJustifications.ScriptTypesAreRooted)]
         public static void LookupScriptsInAssembly(Assembly assembly)
         {
+            lock (_scriptAssemblies)
+                _scriptAssemblies.Add(assembly);
+            if (assembly.IsCollectible && AssemblyLoadContext.GetLoadContext(assembly) is { } assemblyAlc)
+                TrackAlcForUnloading(assemblyAlc);
+
+            [UnconditionalSuppressMessage("Trimming", "IL2067",
+                Justification = "Types reaching this boundary come from AssemblyHasScriptsAttribute or Assembly.GetTypes(). " + TrimJustifications.ScriptTypesAreRooted)]
             static void LookupScriptForClass(Type type)
             {
                 var scriptPathAttr = type.GetCustomAttributes(inherit: false)
@@ -514,12 +550,8 @@ namespace Godot.Bridge
             _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
             try
             {
-                if (_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
-                {
-                    // Use existing
-                    NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
+                if (_scriptTypeBiMap.TryGetScriptRef(scriptType, outScript))
                     return;
-                }
 
                 // This path is slower, but it's only executed for the first instantiation of the type
                 CreateScriptBridgeForType(scriptType, outScript);
@@ -532,6 +564,8 @@ namespace Godot.Bridge
             NativeFuncs.godotsharp_internal_reload_registered_script(outScript->Reference);
         }
 
+        [UnconditionalSuppressMessage("Trimming", "IL2067",
+            Justification = "The received type is the runtime type of a live script instance or a registered script class. " + TrimJustifications.ScriptTypesAreRooted)]
         internal static unsafe void GetOrLoadOrCreateScriptForType(Type scriptType, godot_ref* outScript)
         {
             static bool GetPathOtherwiseGetOrCreateScript(Type scriptType, godot_ref* outScript,
@@ -540,10 +574,8 @@ namespace Godot.Bridge
                 _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
                 try
                 {
-                    if (_scriptTypeBiMap.TryGetScriptPtr(scriptType, out IntPtr scriptPtr))
+                    if (_scriptTypeBiMap.TryGetScriptRef(scriptType, outScript))
                     {
-                        // Use existing
-                        NativeFuncs.godotsharp_ref_new_from_ref_counted_ptr(out *outScript, scriptPtr);
                         scriptPath = null;
                         return false;
                     }
@@ -640,6 +672,8 @@ namespace Godot.Bridge
         /// <summary>
         /// WARNING: We need to make sure that after unlocking the bimap, we call godotsharp_internal_reload_registered_script
         /// </summary>
+        [UnconditionalSuppressMessage("Trimming", "IL2067",
+            Justification = "The received type is the runtime type of a live script instance or a registered script class. " + TrimJustifications.ScriptTypesAreRooted)]
         private static unsafe void CreateScriptBridgeForType(Type scriptType, godot_ref* outScript)
         {
             Debug.Assert(!scriptType.IsGenericTypeDefinition,
@@ -662,7 +696,6 @@ namespace Godot.Bridge
         [UnmanagedCallersOnly]
         internal static void RemoveScriptBridge(IntPtr scriptPtr)
         {
-            _scriptTypeBiMap.ReadWriteLock.EnterWriteLock();
             try
             {
                 _scriptTypeBiMap.Remove(scriptPtr);
@@ -671,13 +704,11 @@ namespace Godot.Bridge
             {
                 ExceptionUtils.LogException(e);
             }
-            finally
-            {
-                _scriptTypeBiMap.ReadWriteLock.ExitWriteLock();
-            }
         }
 
         [UnmanagedCallersOnly]
+        [UnconditionalSuppressMessage("Trimming", "IL2072",
+            Justification = "Reload looks up a script type that was registered before the reload. " + TrimJustifications.ScriptTypesAreRooted)]
         internal static godot_bool TryReloadRegisteredScriptWithClass(IntPtr scriptPtr)
         {
             _scriptTypeBiMap.ReadWriteLock.EnterUpgradeableReadLock();
@@ -788,6 +819,7 @@ namespace Godot.Bridge
             outTypeInfo->IsAbstract = scriptType.IsAbstract.ToGodotBool();
             outTypeInfo->IsGenericTypeDefinition = scriptType.IsGenericTypeDefinition.ToGodotBool();
             outTypeInfo->IsConstructedGenericType = scriptType.IsConstructedGenericType.ToGodotBool();
+            outTypeInfo->IsCollectible = scriptType.IsCollectible.ToGodotBool();
         }
 
         [ThreadStatic] private static TrampolineCollectorPool? _cachedTrampolineCollectorPool;
@@ -834,6 +866,8 @@ namespace Godot.Bridge
                 // as these always accompany "InvokeGodotClassMethod" and "RaiseGodotClassSignalCallbacks".
                 *outShouldFallbackToLegacyTrampolines =
                     (DoesUserScriptContainMethod("InvokeGodotClassMethod")
+                     // 2dog: classes built without the source generators may override only this, like 2dog.repl's logger.
+                     || DoesUserScriptContainMethod("HasGodotClassMethod")
                      || DoesUserScriptContainMethod("SetGodotClassPropertyValue")
                      || DoesUserScriptContainMethod("GetGodotClassPropertyValue")
                      || DoesUserScriptContainMethod("RaiseGodotClassSignalCallbacks")).ToGodotBool();
@@ -864,6 +898,8 @@ namespace Godot.Bridge
         }
 
         [UnmanagedCallersOnly]
+        [UnconditionalSuppressMessage("Trimming", "IL2075",
+            Justification = "The walked base chain of a script type consists of script and native Godot types. " + TrimJustifications.ScriptTypesAreRooted)]
         internal static unsafe void UpdateScriptClassInfo(IntPtr scriptPtr, godot_csharp_type_info* outTypeInfo,
             godot_array* outMethodsDest, godot_dictionary* outRpcFunctionsDest, godot_dictionary* outEventSignalsDest,
             godot_ref* outBaseScript)
@@ -933,6 +969,8 @@ namespace Godot.Bridge
                             methodInfo.Add("params", methodParams);
 
                             methodInfo.Add("flags", (int)method.Flags);
+                            if (method.DefaultArguments is { Count: > 0 } defaults)
+                                methodInfo.Add("default_args", new Collections.Array(defaults.ToArray()));
 
                             methods.Add(methodInfo);
                         }
@@ -944,7 +982,7 @@ namespace Godot.Bridge
 
                 // RPC functions
 
-                Collections.Dictionary rpcFunctions = new();
+                using Collections.Dictionary rpcFunctions = new();
 
                 Type? top = scriptType;
 
@@ -1053,7 +1091,8 @@ namespace Godot.Bridge
             }
         }
 
-        private static List<MethodInfo>? GetSignalListForType(Type type)
+        private static List<MethodInfo>? GetSignalListForType(
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type type)
         {
             var getGodotSignalListMethod = type.GetMethod(
                 "GetGodotSignalList",
@@ -1066,7 +1105,8 @@ namespace Godot.Bridge
             return (List<MethodInfo>?)getGodotSignalListMethod.Invoke(null, null);
         }
 
-        private static List<MethodInfo>? GetMethodListForType(Type type)
+        private static List<MethodInfo>? GetMethodListForType(
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type type)
         {
             var getGodotMethodListMethod = type.GetMethod(
                 "GetGodotMethodList",
@@ -1093,7 +1133,10 @@ namespace Godot.Bridge
             public TrampolineCollectionOptions CollectionOptions { get; } = collectionOptions;
         }
 
-        private static void GetGodotClassTrampolinesForType(Type type, TrampolineCollectorPool collectorPool)
+        [UnconditionalSuppressMessage("Trimming", "IL2075",
+            Justification = "GodotInternal is a nested type of the script type, kept by its annotation. " + TrimJustifications.ScriptTypesAreRooted)]
+        private static void GetGodotClassTrampolinesForType(
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type type, TrampolineCollectorPool collectorPool)
         {
             Type? godotInternalType;
 
@@ -1168,7 +1211,8 @@ namespace Godot.Bridge
             }
         }
 
-        private static unsafe void GetPropertyInfoListForType(Type type, IntPtr scriptPtr,
+        private static unsafe void GetPropertyInfoListForType(
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type type, IntPtr scriptPtr,
             delegate* unmanaged<IntPtr, godot_string*, void*, int, void> addPropInfoFunc)
         {
             try
@@ -1271,6 +1315,8 @@ namespace Godot.Bridge
             NativeVariantPtrArgs args, out godot_variant ret);
 
         [UnmanagedCallersOnly]
+        [UnconditionalSuppressMessage("Trimming", "IL2075",
+            Justification = "The walked base chain of a script type consists of script and native Godot types. " + TrimJustifications.ScriptTypesAreRooted)]
         internal static unsafe godot_bool CallStatic(IntPtr scriptPtr, godot_string_name* method,
             godot_variant** args, int argCount, godot_variant_call_error* refCallError, godot_variant* outRet)
         {
@@ -1334,6 +1380,8 @@ namespace Godot.Bridge
         }
 
         [UnmanagedCallersOnly]
+        [UnconditionalSuppressMessage("Trimming", "IL2072",
+            Justification = "The walked base chain of a script type consists of script and native Godot types. " + TrimJustifications.ScriptTypesAreRooted)]
         internal static unsafe void GetPropertyDefaultValues(IntPtr scriptPtr,
             delegate* unmanaged<IntPtr, void*, int, void> addDefValFunc)
         {
@@ -1356,7 +1404,8 @@ namespace Godot.Bridge
         }
 
         [SkipLocalsInit]
-        private static unsafe void GetPropertyDefaultValuesForType(Type type, IntPtr scriptPtr,
+        private static unsafe void GetPropertyDefaultValuesForType(
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type type, IntPtr scriptPtr,
             delegate* unmanaged<IntPtr, void*, int, void> addDefValFunc)
         {
             try
@@ -1468,6 +1517,13 @@ namespace Godot.Bridge
 
                 if (target == null)
                 {
+                    // The finalizer may already be reading the weak handle. Leave it with the owner
+                    // when promotion fails, so normal teardown can free it after that read.
+                    if (!createWeak.ToBool() && AlcReloadCfg.IsAlcReloadingEnabled)
+                    {
+                        *outNewGCHandlePtr = oldGCHandlePtr;
+                        return godot_bool.False;
+                    }
                     CustomGCHandle.Free(oldGCHandle);
                     *outNewGCHandlePtr = IntPtr.Zero;
                     return godot_bool.False; // Called after the managed side was collected, so nothing to do here

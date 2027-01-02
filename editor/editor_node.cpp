@@ -193,6 +193,10 @@
 #ifdef RD_ENABLED
 #include "editor/export/shader_baker/shader_baker_export_plugin.h"
 
+#ifdef WEBGPU_SHADER_BAKER_ENABLED
+#include "editor/shader/shader_baker/shader_baker_export_plugin_platform_webgpu.h"
+#endif
+
 #ifdef VULKAN_ENABLED
 #include "editor/shader/shader_baker/shader_baker_export_plugin_platform_vulkan.h"
 #endif
@@ -1461,6 +1465,9 @@ void EditorNode::_fs_changed() {
 						ERR_PRINT(vformat("Export path \"%s\" doesn't end with a supported extension.", export_path));
 						err = FAILED;
 					}
+				} else if (EditorExport::is_full_export_blocked()) {
+					ERR_PRINT(EditorExport::get_full_export_blocked_message());
+					err = ERR_UNAVAILABLE;
 				} else { // Normal project export.
 					String config_error;
 					bool missing_templates;
@@ -1504,7 +1511,6 @@ void EditorNode::_resources_reimporting(const Vector<String> &p_resources) {
 	scenes_modification_table.clear();
 	scenes_reimported.clear();
 	resources_reimported.clear();
-	uninstanced_scenes_reimported.clear();
 	EditorFileSystem *editor_file_system = EditorFileSystem::get_singleton();
 	for (const String &res_path : p_resources) {
 		// It's faster to use EditorFileSystem::get_file_type than fetching the resource type from disk.
@@ -1560,7 +1566,6 @@ void EditorNode::_resources_reimported(const Vector<String> &p_resources) {
 	}
 
 	reload_instances_with_path_in_edited_scenes();
-	reload_uninstanced_scenes();
 
 	scenes_modification_table.clear();
 	scenes_reimported.clear();
@@ -6816,6 +6821,9 @@ bool EditorNode::is_cmdline_mode() {
 
 void EditorNode::cleanup() {
 	_init_callbacks.clear();
+	// 2dog: reset add-only plugin counters before an engine restart.
+	build_callback_count = 0;
+	plugin_init_callback_count = 0;
 }
 
 void EditorNode::_update_layouts_menu() {
@@ -7435,8 +7443,6 @@ void EditorNode::preload_reimporting_with_path_in_edited_scenes(const List<Strin
 
 					// Search the scene to find nodes that references the nodes will be recreated.
 					get_preload_modifications_reference_to_nodes(edited_scene_root, edited_scene_root, instances_to_reimport, instance_list_with_children, scene_modifications.other_instances_modifications);
-				} else {
-					uninstanced_scenes_reimported.push_back(instance_path);
 				}
 			}
 
@@ -7821,20 +7827,6 @@ void EditorNode::reload_instances_with_path_in_edited_scenes() {
 	editor_data.restore_edited_scene_state(editor_selection, &editor_history);
 
 	progress.step(TTR("Reloading done."), editor_data.get_edited_scene_count());
-}
-
-void EditorNode::reload_uninstanced_scenes() {
-	if (uninstanced_scenes_reimported.is_empty()) {
-		return;
-	}
-	// Reloads resources stored in memory (cached in undo history for example).
-	for (String &scene_path : uninstanced_scenes_reimported) {
-		Error err;
-		Ref<PackedScene> instance_scene_packed_scene = ResourceLoader::load(scene_path, "", ResourceFormatLoader::CACHE_MODE_REPLACE, &err);
-
-		ERR_FAIL_COND(err != OK);
-		ERR_FAIL_COND(instance_scene_packed_scene.is_null());
-	}
 }
 
 void EditorNode::_remove_all_not_owned_children(Node *p_node, Node *p_owner) {
@@ -9738,6 +9730,12 @@ EditorNode::EditorNode() {
 #ifdef RD_ENABLED
 	Ref<ShaderBakerExportPlugin> shader_baker_export_plugin;
 	shader_baker_export_plugin.instantiate();
+
+#ifdef WEBGPU_SHADER_BAKER_ENABLED
+	Ref<ShaderBakerExportPluginPlatformWebGPU> shader_baker_export_plugin_platform_webgpu;
+	shader_baker_export_plugin_platform_webgpu.instantiate();
+	shader_baker_export_plugin->add_platform(shader_baker_export_plugin_platform_webgpu);
+#endif
 
 #ifdef VULKAN_ENABLED
 	Ref<ShaderBakerExportPluginPlatformVulkan> shader_baker_export_plugin_platform_vulkan;

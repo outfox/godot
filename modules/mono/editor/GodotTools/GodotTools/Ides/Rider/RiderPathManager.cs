@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Godot;
@@ -114,7 +115,52 @@ namespace GodotTools.Ides.Rider
                 return;
             }
 
+            if (editorId == ExternalEditorId.Rider && System.Environment.GetEnvironmentVariable("DOTNET_WATCH") == "1")
+            {
+                // Rider can outlive this editor and pass its environment to unrelated projects.
+                using var process = Process.Start(RiderStartInfo(path, slnPath, scriptPath, line, column));
+                RiderFileOpener.AllowSetForegroundWindow(process?.Id);
+                return;
+            }
+
             RiderFileOpener.OpenFile(path, slnPath, scriptPath, line, column);
+        }
+
+        internal static ProcessStartInfo RiderStartInfo(string path, string solution, string script, int line, int column)
+        {
+            var start = new ProcessStartInfo(path) { UseShellExecute = false };
+            if (OperatingSystem.IsMacOS())
+            {
+                start.FileName = "open";
+                foreach (string arg in new[] { "-n", "-a", path, "--args" })
+                    start.ArgumentList.Add(arg);
+            }
+            start.ArgumentList.Add(solution);
+            if (script.Length > 0)
+            {
+                foreach (string arg in new[] { "--line", line.ToString(), "--column", column.ToString(), script })
+                    start.ArgumentList.Add(arg);
+            }
+
+            var env = start.Environment;
+            foreach (string key in env.Keys.Where(k => k == "DOTNET_WATCH" || k.StartsWith("DOTNET_WATCH_", StringComparison.Ordinal)).ToArray())
+                env.Remove(key);
+            env.Remove("DOTNET_MODIFIABLE_ASSEMBLIES");
+            env.Remove("TWODOG_WATCH_STARTUP");
+            env.Remove("TWODOG_WATCH_PROJECT");
+            env.Remove("TWODOG_PLAY_HOT_RELOAD");
+            env.Remove("TWODOG_PLAY_SESSION");
+            if (env.TryGetValue("DOTNET_STARTUP_HOOKS", out string? hooks) && hooks != null)
+            {
+                var keep = hooks.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(h => Path.GetFileNameWithoutExtension(h) is not ("Microsoft.Extensions.DotNetDeltaApplier" or "Microsoft.AspNetCore.Watch.BrowserRefresh"));
+                string remaining = string.Join(Path.PathSeparator, keep);
+                if (remaining.Length == 0)
+                    env.Remove("DOTNET_STARTUP_HOOKS");
+                else
+                    env["DOTNET_STARTUP_HOOKS"] = remaining;
+            }
+            return start;
         }
     }
 }

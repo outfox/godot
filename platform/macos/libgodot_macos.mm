@@ -34,40 +34,50 @@
 #include "core/extension/libgodot.h"
 #include "main/main.h"
 
-static OS_MacOS *os = nullptr;
+// 2dog: avoid AppKit when the embedded host requests a headless display driver.
+static OS *create_os(int p_argc, char *p_argv[]) {
+	bool is_headless = false;
+	for (int i = 1; i < p_argc && !is_headless; i++) {
+		for (size_t j = 0; j < std::size(OS_MacOS::headless_args); j++) {
+			if (strcmp(OS_MacOS::headless_args[j], p_argv[i]) == 0) {
+				is_headless = true;
+				break;
+			}
+		}
+		if (i < p_argc - 1 && strcmp("--display-driver", p_argv[i]) == 0 && strcmp("headless", p_argv[i + 1]) == 0) {
+			is_headless = true;
+		}
+	}
 
-static GodotInstance *instance = nullptr;
+	int remaining_args = p_argc - 1;
+	char **remaining_argv = remaining_args > 0 ? &p_argv[1] : nullptr;
+	if (is_headless) {
+		return new OS_MacOS_Headless(p_argv[0], remaining_args, remaining_argv);
+	}
+	return new OS_MacOS_NSApp(p_argv[0], remaining_args, remaining_argv);
+}
+
+// 2dog: through the AppKit-free headless OS, whose run() owns setup and cleanup.
+static int run_task(int p_argc, char *p_argv[]) {
+	OS_MacOS_Headless task_os("libgodot", p_argc, p_argv);
+	task_os.run();
+	return task_os.get_exit_code();
+}
 
 GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func) {
-	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created.");
-
-	uint32_t remaining_args = p_argc - 1;
-	os = new OS_MacOS_NSApp(p_argv[0], remaining_args, remaining_args > 0 ? &p_argv[1] : nullptr);
-
 	@autoreleasepool {
-		Error err = Main::setup(p_argv[0], remaining_args, remaining_args > 0 ? &p_argv[1] : nullptr, false);
-		if (err != OK) {
-			return nullptr;
-		}
-
-		instance = memnew(GodotInstance);
-		if (!instance->initialize(p_init_func)) {
-			memdelete(instance);
-			instance = nullptr;
-			return nullptr;
-		}
-
-		return (GDExtensionObjectPtr)instance;
+		return libgodot_desktop_create(p_argc, p_argv, p_init_func, create_os);
 	}
 }
 
 void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
-	GodotInstance *godot_instance = (GodotInstance *)p_godot_instance;
-	if (instance == godot_instance) {
-		godot_instance->stop();
-		memdelete(godot_instance);
-		// Note: When Godot Engine supports reinitialization, clear the instance pointer here.
-		//instance = nullptr;
-		Main::cleanup();
-	}
+	libgodot_desktop_destroy(p_godot_instance);
+}
+
+int libgodot_import_project(const char *p_project_path, int p_extra_argc, const char *p_extra_argv[]) {
+	return libgodot_desktop_import_project(p_project_path, p_extra_argc, p_extra_argv, run_task);
+}
+
+int libgodot_export_pack(const char *p_project_path, const char *p_preset, const char *p_output_path, int p_extra_argc, const char *p_extra_argv[]) {
+	return libgodot_desktop_export_pack(p_project_path, p_preset, p_output_path, p_extra_argc, p_extra_argv, run_task);
 }

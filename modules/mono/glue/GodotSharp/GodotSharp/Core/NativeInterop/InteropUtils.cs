@@ -8,43 +8,56 @@ namespace Godot.NativeInterop
 {
     internal static class InteropUtils
     {
+        // Native code visits a handle synchronously under its lock. Only the managed reference escapes.
+        [ThreadStatic] private static object _captured;
+        [ThreadStatic] private static GodotObject _disposing;
+
+        [UnmanagedCallersOnly]
+        private static godot_bool Capture(IntPtr handle)
+        {
+            _captured = GCHandle.FromIntPtr(handle).Target;
+            return (_captured != null).ToGodotBool();
+        }
+
+        [UnmanagedCallersOnly]
+        private static godot_bool Owns(IntPtr handle)
+        {
+            object target = GCHandle.FromIntPtr(handle).Target;
+            return (target == null || ReferenceEquals(target, _disposing)).ToGodotBool();
+        }
+
+        internal static unsafe IntPtr CaptureCallback => (IntPtr)(delegate* unmanaged<IntPtr, godot_bool>)&Capture;
+
+        internal static object TakeCaptured()
+        {
+            var result = _captured;
+            _captured = null;
+            return result;
+        }
+
         public static GodotObject UnmanagedGetManaged(IntPtr unmanaged)
         {
-            // The native pointer may be null
             if (unmanaged == IntPtr.Zero)
                 return null;
 
-            IntPtr gcHandlePtr;
-            godot_bool hasCsScriptInstance;
+            NativeFuncs.godotsharp_internal_capture_managed(unmanaged, CaptureCallback);
+            return (GodotObject)TakeCaptured();
+        }
 
-            // First try to get the tied managed instance from a CSharpInstance script instance
-
-            gcHandlePtr = NativeFuncs.godotsharp_internal_unmanaged_get_script_instance_managed(
-                unmanaged, out hasCsScriptInstance);
-
-            if (gcHandlePtr != IntPtr.Zero)
-                return (GodotObject)GCHandle.FromIntPtr(gcHandlePtr).Target;
-
-            // Otherwise, if the object has a CSharpInstance script instance, return null
-
-            if (hasCsScriptInstance.ToBool())
-                return null;
-
-            // If it doesn't have a CSharpInstance script instance, try with native instance bindings
-
-            gcHandlePtr = NativeFuncs.godotsharp_internal_unmanaged_get_instance_binding_managed(unmanaged);
-
-            object target = gcHandlePtr != IntPtr.Zero ? GCHandle.FromIntPtr(gcHandlePtr).Target : null;
-
-            if (target != null)
-                return (GodotObject)target;
-
-            // If the native instance binding GC handle target was collected, create a new one
-
-            gcHandlePtr = NativeFuncs.godotsharp_internal_unmanaged_instance_binding_create_managed(
-                unmanaged, gcHandlePtr);
-
-            return gcHandlePtr != IntPtr.Zero ? (GodotObject)GCHandle.FromIntPtr(gcHandlePtr).Target : null;
+        internal static unsafe void DisposeObject(GodotObject owner, IntPtr ptr, bool refCounted, bool isFinalizer)
+        {
+            var previous = _disposing;
+            _disposing = owner;
+            try
+            {
+                NativeFuncs.godotsharp_internal_object_disposed(ptr,
+                    (IntPtr)(delegate* unmanaged<IntPtr, godot_bool>)&Owns,
+                    refCounted.ToGodotBool(), isFinalizer.ToGodotBool());
+            }
+            finally
+            {
+                _disposing = previous;
+            }
         }
 
         public static void TieManagedToUnmanaged(GodotObject managed, IntPtr unmanaged,
@@ -59,6 +72,7 @@ namespace Godot.NativeInterop
                 var nativeNameSelf = (godot_string_name)nativeName.NativeValue;
                 NativeFuncs.godotsharp_internal_tie_native_managed_to_unmanaged(
                     GCHandle.ToIntPtr(gcHandle), unmanaged, nativeNameSelf, refCounted.ToGodotBool());
+                GC.KeepAlive(nativeName);
             }
             else
             {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Godot;
 using GodotTools.Internals;
@@ -12,6 +13,7 @@ namespace GodotTools.Build
     public static class BuildManager
     {
         private static BuildInfo? _buildInProgress;
+        public static bool IsBuilding => _buildInProgress != null;
 
         public const string MsBuildIssuesFileName = "msbuild_issues.csv";
         private const string MsBuildLogFileName = "msbuild_log.txt";
@@ -31,11 +33,29 @@ namespace GodotTools.Build
             UpdateLastValidBuildDateTime();
         }
 
-        public static void UpdateLastValidBuildDateTime()
+        public static void UpdateLastValidBuildDateTime() => LastValidBuildDateTime = ProjectWriteTime();
+
+        private static DateTime ProjectWriteTime()
         {
             var dllName = $"{GodotSharpDirs.ProjectAssemblyName}.dll";
             var path = Path.Combine(GodotSharpDirs.ProjectBaseOutputPath, "Debug", dllName);
-            LastValidBuildDateTime = File.GetLastWriteTime(path);
+            return File.GetLastWriteTime(path);
+        }
+
+        private static DateTime? _failedOutput;
+
+        internal static bool CanReload => !IsBuilding && (!_failedOutput.HasValue || ProjectWriteTime() != _failedOutput);
+
+        private static bool FinishBuild(BuildInfo buildInfo, int exitCode)
+        {
+            if (exitCode != 0)
+                PrintVerbose($"MSBuild exited with code: {exitCode}. Log file: {GetLogFilePath(buildInfo)}");
+
+            // A failed post-build target may have already written the DLL.
+            if (buildInfo.Configuration == "Debug" && !buildInfo.OnlyClean)
+                _failedOutput = exitCode == 0 ? null : ProjectWriteTime();
+            BuildFinished?.Invoke(exitCode == 0 ? BuildResult.Success : BuildResult.Error);
+            return exitCode == 0;
         }
 
         private static void RemoveOldIssuesFile(BuildInfo buildInfo)
@@ -71,11 +91,17 @@ namespace GodotTools.Build
                 GD.Print(text);
         }
 
+        private static bool CanStartBuild()
+        {
+            if (!IsBuilding)
+                return true;
+
+            GodotSharpEditor.Instance.ShowErrorDialog("Wait for the current .NET build to finish.", "Build in progress");
+            return false;
+        }
+
         private static bool Build(BuildInfo buildInfo)
         {
-            if (_buildInProgress != null)
-                throw new InvalidOperationException("A build is already in progress.");
-
             _buildInProgress = buildInfo;
 
             try
@@ -98,13 +124,7 @@ namespace GodotTools.Build
                 try
                 {
                     int exitCode = BuildSystem.Build(buildInfo, StdOutputReceived, StdErrorReceived);
-
-                    if (exitCode != 0)
-                        PrintVerbose($"MSBuild exited with code: {exitCode}. Log file: {GetLogFilePath(buildInfo)}");
-
-                    BuildFinished?.Invoke(exitCode == 0 ? BuildResult.Success : BuildResult.Error);
-
-                    return exitCode == 0;
+                    return FinishBuild(buildInfo, exitCode);
                 }
                 catch (Exception e)
                 {
@@ -120,10 +140,13 @@ namespace GodotTools.Build
             }
         }
 
-        public static async Task<bool> BuildAsync(BuildInfo buildInfo)
+        internal static Task<bool> BuildProjectAsync(CancellationToken cancellationToken)
+            => BuildAsync(CreateBuildInfo("Debug"), cancellationToken);
+
+        public static async Task<bool> BuildAsync(BuildInfo buildInfo, CancellationToken cancellationToken = default)
         {
-            if (_buildInProgress != null)
-                throw new InvalidOperationException("A build is already in progress.");
+            if (IsBuilding)
+                return false;
 
             _buildInProgress = buildInfo;
 
@@ -143,14 +166,8 @@ namespace GodotTools.Build
 
                 try
                 {
-                    int exitCode = await BuildSystem.BuildAsync(buildInfo, StdOutputReceived, StdErrorReceived);
-
-                    if (exitCode != 0)
-                        PrintVerbose($"MSBuild exited with code: {exitCode}. Log file: {GetLogFilePath(buildInfo)}");
-
-                    BuildFinished?.Invoke(exitCode == 0 ? BuildResult.Success : BuildResult.Error);
-
-                    return exitCode == 0;
+                    int exitCode = await BuildSystem.BuildAsync(buildInfo, StdOutputReceived, StdErrorReceived, cancellationToken);
+                    return !cancellationToken.IsCancellationRequested && FinishBuild(buildInfo, exitCode);
                 }
                 catch (Exception e)
                 {
@@ -168,9 +185,6 @@ namespace GodotTools.Build
 
         private static bool Publish(BuildInfo buildInfo)
         {
-            if (_buildInProgress != null)
-                throw new InvalidOperationException("A build is already in progress.");
-
             _buildInProgress = buildInfo;
 
             try
@@ -220,6 +234,8 @@ namespace GodotTools.Build
         {
             if (!File.Exists(buildInfo.Project))
                 return true; // No project to build.
+            if (!CanStartBuild())
+                return false;
 
             bool success;
             using (var pr = new EditorProgress("dotnet_build_project", "Building .NET project...", 1))
@@ -240,6 +256,8 @@ namespace GodotTools.Build
         {
             if (!File.Exists(buildInfo.Project))
                 return true; // No project to clean.
+            if (!CanStartBuild())
+                return false;
 
             bool success;
             using (var pr = new EditorProgress("dotnet_clean_project", "Cleaning .NET project...", 1))
@@ -258,6 +276,9 @@ namespace GodotTools.Build
 
         private static bool PublishProjectBlocking(BuildInfo buildInfo)
         {
+            if (!CanStartBuild())
+                return false;
+
             bool success;
             using (var pr = new EditorProgress("dotnet_publish_project", "Publishing .NET project...", 1))
             {

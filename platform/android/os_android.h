@@ -32,8 +32,14 @@
 
 #include "audio_driver_opensl.h"
 
+#include "core/extension/libgodot.h"
 #include "core/os/main_loop.h"
 #include "drivers/unix/os_unix.h"
+
+extern "C" {
+// 2dog: only stores the init function; the Android engine is created by the activity, and re-init is unsupported.
+LIBGODOT_API void libgodot_register_function(GDExtensionInitializationFunction p_init_func);
+}
 
 class GodotJavaWrapper;
 class GodotIOJavaWrapper;

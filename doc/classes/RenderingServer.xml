@@ -2548,6 +2548,7 @@
 			<param index="1" name="surface" type="int" />
 			<description>
 				Returns a mesh's surface as a dictionary following the same structure as described in [method mesh_add_surface].
+				[b]Note:[/b] With WebGPU on the Web, CPU-uploaded mesh surfaces have a CPU copy. Accessing a surface's raw buffer RID through methods such as [method mesh_surface_get_vertex_buffer_rd_rid] releases that copy. Subsequent queries may return incomplete or older data while a GPU readback is pending. Use [method RenderingDevice.buffer_get_data_async] for GPU-driven meshes.
 			</description>
 		</method>
 		<method name="mesh_get_surface_count" qualifiers="const">
@@ -2799,6 +2800,7 @@
 			<param index="0" name="multimesh" type="RID" />
 			<description>
 				Returns the [RenderingDevice] [RID] handle of the [MultiMesh], which can be used as any other buffer on the Rendering Device.
+				[b]Note:[/b] With WebGPU on the Web, retrieving the RID releases the MultiMesh's CPU copy so external GPU writes cannot be overwritten by stale CPU data. Disable physics interpolation before retrieving the RID. Individual instance getters and setters are unavailable until [method multimesh_allocate_data] reallocates the buffer. Use [method RenderingDevice.buffer_get_data_async] for readback, and [method multimesh_set_custom_aabb] to set the bounds of GPU-driven instances.
 			</description>
 		</method>
 		<method name="multimesh_get_command_buffer_rd_rid" qualifiers="const">

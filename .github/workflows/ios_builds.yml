@@ -3,54 +3,51 @@ on:
   workflow_call:
   workflow_dispatch:
 
-# Global Settings
-env:
-  SCONS_FLAGS: >-
-    dev_mode=yes
-    module_text_server_fb_enabled=yes
-    debug_symbols=no
-
 jobs:
-  ios-template:
-    # From https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners
+  ios-host:
     runs-on: macos-26
-    name: Template (target=template_release)
+    name: libgodot iOS simulator lifecycle
     timeout-minutes: 60
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Restore Godot build cache
         uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ios-libgodot-host
         continue-on-error: true
 
-      - name: Setup Python and SCons
-        uses: ./.github/actions/godot-deps
+      - uses: ./.github/actions/godot-deps
 
-      - name: Download pre-built AccessKit
-        shell: sh
-        id: accesskit-sdk
-        run: |
-          if python ./misc/scripts/install_accesskit.py; then
-            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
-            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Compilation (arm64)
-        uses: ./.github/actions/godot-build
+      - uses: ./.github/actions/godot-build
         with:
-          scons-flags: ${{ env.SCONS_FLAGS }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }}
           platform: ios
-          target: template_release
+          target: template_debug
+          scons-flags: >-
+            arch=arm64 simulator=yes scu_build=yes library_type=static_library disable_path_overrides=no
+            debug_symbols=no modules_enabled_by_default=no module_text_server_fb_enabled=yes
+            accesskit=no vulkan=no metal=no sdl=no
 
       - name: Save Godot build cache
         uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ios-libgodot-host
         continue-on-error: true
 
-      - name: Upload artifact
-        uses: ./.github/actions/upload-artifact
+      - name: Run simulator host
+        run: |
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          target=arm64-apple-ios15.0-simulator
+          xcrun clang++ -isysroot "$sdk" -target "$target" -std=c++17 -fobjc-arc -I. -c misc/libgodot_host/ios_host.mm -o bin/ios_host.o
+          xcrun swiftc -sdk "$sdk" -target "$target" bin/ios_host.o bin/libgodot.ios.template_debug.arm64.simulator.a -Xlinker -ObjC -lc++ -lz \
+            -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework Metal -framework AVFoundation \
+            -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreMotion -framework CoreVideo -framework CoreHaptics \
+            -framework GameController -framework MediaPlayer -framework Security -framework SystemConfiguration -framework OpenGLES -o bin/ios_host
+          simulator=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$simulator" -b
+          mkdir -p "$RUNNER_TEMP/ios-project"
+          printf 'config_version=5\n[application]\nrun/main_scene="res://main.tscn"\n' > "$RUNNER_TEMP/ios-project/project.godot"
+          printf '[gd_scene format=3]\n[node name="Main" type="Node"]\n' > "$RUNNER_TEMP/ios-project/main.tscn"
+          xcrun simctl spawn "$simulator" "$PWD/bin/ios_host" "$RUNNER_TEMP/ios-project"

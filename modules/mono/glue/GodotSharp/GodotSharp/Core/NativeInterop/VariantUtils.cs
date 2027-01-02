@@ -4,6 +4,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Godot.Collections;
 
 
@@ -247,32 +248,30 @@ namespace Godot.NativeInterop
             return CreateFromPackedColorArray(nativePackedArray);
         }
 
+        // 2dog: distinguish a default span converted from null from a genuinely empty array.
+        private static bool IsSpanFromNullArray<T>(scoped Span<T> span) =>
+            span.IsEmpty && Unsafe.IsNullRef(ref MemoryMarshal.GetReference(span));
+
         public static godot_variant CreateFromSystemArrayOfStringName(scoped Span<StringName> from)
         {
-#pragma warning disable CA2265 // Comparing a span to 'null' might be redundant.
-            if (from == null)
+            if (IsSpanFromNullArray(from))
                 return default;
-#pragma warning restore CA2265
             using var fromGodot = new Collections.Array(from);
             return CreateFromArray((godot_array)fromGodot.NativeValue);
         }
 
         public static godot_variant CreateFromSystemArrayOfNodePath(scoped Span<NodePath> from)
         {
-#pragma warning disable CA2265 // Comparing a span to 'null' might be redundant.
-            if (from == null)
+            if (IsSpanFromNullArray(from))
                 return default;
-#pragma warning restore CA2265
             using var fromGodot = new Collections.Array(from);
             return CreateFromArray((godot_array)fromGodot.NativeValue);
         }
 
         public static godot_variant CreateFromSystemArrayOfRid(scoped Span<Rid> from)
         {
-#pragma warning disable CA2265 // Comparing a span to 'null' might be redundant.
-            if (from == null)
+            if (IsSpanFromNullArray(from))
                 return default;
-#pragma warning restore CA2265
             using var fromGodot = new Collections.Array(from);
             return CreateFromArray((godot_array)fromGodot.NativeValue);
         }
@@ -293,11 +292,23 @@ namespace Godot.NativeInterop
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromArray(Collections.Array? from)
-            => from != null ? CreateFromArray((godot_array)from.NativeValue) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromArray((godot_array)from.NativeValue);
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromArray<[MustBeVariant] T>(Array<T>? from)
-            => from != null ? CreateFromArray((godot_array)((Collections.Array)from).NativeValue) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromArray((godot_array)((Collections.Array)from).NativeValue);
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         public static godot_variant CreateFromDictionary(scoped in godot_dictionary from)
         {
@@ -307,11 +318,23 @@ namespace Godot.NativeInterop
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromDictionary(Dictionary? from)
-            => from != null ? CreateFromDictionary((godot_dictionary)from.NativeValue) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromDictionary((godot_dictionary)from.NativeValue);
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromDictionary<[MustBeVariant] TKey, [MustBeVariant] TValue>(Dictionary<TKey, TValue>? from)
-            => from != null ? CreateFromDictionary((godot_dictionary)((Dictionary)from).NativeValue) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromDictionary((godot_dictionary)((Dictionary)from).NativeValue);
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         public static godot_variant CreateFromStringName(scoped in godot_string_name from)
         {
@@ -321,7 +344,13 @@ namespace Godot.NativeInterop
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromStringName(StringName? from)
-            => from != null ? CreateFromStringName((godot_string_name)from.NativeValue) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromStringName((godot_string_name)from.NativeValue);
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         public static godot_variant CreateFromNodePath(scoped in godot_node_path from)
         {
@@ -331,7 +360,13 @@ namespace Godot.NativeInterop
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromNodePath(NodePath? from)
-            => from != null ? CreateFromNodePath((godot_node_path)from.NativeValue) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromNodePath((godot_node_path)from.NativeValue);
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         public static godot_variant CreateFromGodotObjectPtr(IntPtr from)
         {
@@ -343,7 +378,13 @@ namespace Godot.NativeInterop
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static godot_variant CreateFromGodotObject(GodotObject? from)
-            => from != null ? CreateFromGodotObjectPtr(GodotObject.GetPtr(from)) : default;
+        {
+            if (from is null)
+                return default;
+            godot_variant ret = CreateFromGodotObjectPtr(GodotObject.GetPtr(from));
+            GC.KeepAlive(from);
+            return ret;
+        }
 
         // We avoid the internal call if the stored type is the same we want.
 

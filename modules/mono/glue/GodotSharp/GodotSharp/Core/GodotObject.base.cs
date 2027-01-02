@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using Godot.Bridge;
 using Godot.NativeInterop;
 
@@ -119,36 +119,18 @@ namespace Godot
 
             _disposed = true;
 
-            if (NativePtr != IntPtr.Zero)
-            {
-                IntPtr gcHandleToFree = NativeFuncs.godotsharp_internal_object_get_associated_gchandle(NativePtr);
-
-                if (gcHandleToFree != IntPtr.Zero)
-                {
-                    object? target = GCHandle.FromIntPtr(gcHandleToFree).Target;
-                    // The GC handle may have been replaced in another thread. Release it only if
-                    // it's associated to this managed instance, or if the target is no longer alive.
-                    if (target != this && target != null)
-                        gcHandleToFree = IntPtr.Zero;
-                }
-
-                if (_memoryOwn)
-                {
-                    NativeFuncs.godotsharp_internal_refcounted_disposed(NativePtr, gcHandleToFree,
-                        (!disposing).ToGodotBool());
-                }
-                else
-                {
-                    NativeFuncs.godotsharp_internal_object_disposed(NativePtr, gcHandleToFree);
-                }
-
-                NativePtr = IntPtr.Zero;
-            }
-
-            if (_weakReferenceToSelf != null)
-            {
+            // 2dog: only the unregister winner releases native memory; stale wrappers skip release.
+            // 2dog: read the pointer before claiming to survive a concurrent finalizer's reset.
+            IntPtr nativePtr = NativePtr;
+            bool owned = _weakReferenceToSelf == null ||
                 DisposablesTracker.UnregisterGodotObject(this, _weakReferenceToSelf);
+
+            if (nativePtr != IntPtr.Zero && owned)
+            {
+                InteropUtils.DisposeObject(this, nativePtr, _memoryOwn, !disposing);
             }
+
+            NativePtr = IntPtr.Zero;
         }
 
         /// <summary>
@@ -158,6 +140,7 @@ namespace Godot
         public override string ToString()
         {
             NativeFuncs.godotsharp_object_to_string(GetPtr(this), out godot_string str);
+            GC.KeepAlive(this);
             using (str)
                 return Marshaling.ConvertStringToManaged(str);
         }
@@ -221,6 +204,8 @@ namespace Godot
             return t;
         }
 
+        [UnconditionalSuppressMessage("Trimming", "IL2075",
+            Justification = "The NativeName field is looked up on the nearest native base class. " + TrimJustifications.NativeClassesAreRooted)]
         internal static StringName? InternalGetClassNativeBaseName(Type t)
         {
             if (_nativeNames.TryGetValue(t, out var name))
@@ -296,6 +281,8 @@ namespace Godot
             var typeSelf = (godot_string_name)type.NativeValue;
             var methodSelf = (godot_string_name)method.NativeValue;
             IntPtr methodBind = NativeFuncs.godotsharp_method_bind_get_method(typeSelf, methodSelf);
+            GC.KeepAlive(type);
+            GC.KeepAlive(method);
 
             if (methodBind == IntPtr.Zero)
                 throw new NativeMethodBindNotFoundException(type + "." + method);
@@ -307,11 +294,11 @@ namespace Godot
         {
             var typeSelf = (godot_string_name)type.NativeValue;
             var methodSelf = (godot_string_name)method.NativeValue;
+            // 2dog: one glue serves every build; binds a build compiles out (RenderingServer's RD methods on the web)
+            // resolve to null here so the class still loads, and the native call fails when they are used.
             IntPtr methodBind = NativeFuncs.godotsharp_method_bind_get_method_with_compatibility(typeSelf, methodSelf, hash);
-
-            if (methodBind == IntPtr.Zero)
-                throw new NativeMethodBindNotFoundException(type + "." + method);
-
+            GC.KeepAlive(type);
+            GC.KeepAlive(method);
             return methodBind;
         }
 
@@ -320,6 +307,7 @@ namespace Godot
             // for some reason the '??' operator doesn't support 'delegate*'
             var typeSelf = (godot_string_name)type.NativeValue;
             var nativeConstructor = NativeFuncs.godotsharp_get_class_constructor(typeSelf);
+            GC.KeepAlive(type);
 
             if (nativeConstructor == null)
                 throw new NativeConstructorNotFoundException(type);

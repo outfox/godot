@@ -138,6 +138,33 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 		 */
 		gdextensionLibs: [],
 		/**
+		 * The rendering driver to use. Set by Godot export based on project settings.
+		 *
+		 * ``'webgpu'`` will automatically request a WebGPU device before engine init.
+		 * If the browser cannot provide a device, startup falls back to WebGL 2.0
+		 * with the Compatibility renderer. Builds without WebGPU support still reject it.
+		 *
+		 * ``'opengl3'`` (or empty) uses WebGL 2.0.
+		 *
+		 * @export
+		 * @memberof EngineConfig
+		 * @default
+		 * @type {string}
+		 */
+		renderingDriver: '',
+		/**
+		 * A pre-initialized WebGPU device to pass to the Emscripten module.
+		 * Required for WebGPU rendering. Must be set before engine init.
+		 * If not provided and ``renderingDriver`` is ``'webgpu'``, one will be
+		 * requested automatically.
+		 *
+		 * @export
+		 * @memberof EngineConfig
+		 * @default
+		 * @type {?GPUDevice}
+		 */
+		preinitializedWebGPUDevice: null,
+		/**
 		 * @ignore
 		 * @export
 		 * @type {!Object<string, number>}
@@ -171,6 +198,31 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 		 * @type {number}
 		 */
 		pid: 0,
+		/**
+		 * Pass imports to dotnet.setModuleImports(key, value).
+		 *
+		 * @export
+		 * @memberof EngineConfig
+		 * @type {?Object}
+		 * @default
+		 */
+		dotnetModuleImports: null,
+		// 2dog: try precompressed siblings such as .gz and inflate them in-page; fall back to plain files.
+		/**
+		 * @export
+		 * @memberof EngineConfig
+		 * @type {string}
+		 * @default
+		 */
+		precompressedSuffix: '',
+		// 2dog: report cumulative .NET _framework download bytes separately from onProgress.
+		/**
+		 * @export
+		 * @memberof EngineConfig
+		 * @type {?function(number)}
+		 * @default
+		 */
+		onDotnetProgress: null,
 		/**
 		 * A callback function for handling Godot's ``OS.execute`` calls.
 		 *
@@ -306,8 +358,27 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 	 * @return {!Object}
 	 */
 	Config.prototype.getModuleConfig = function (loadPath, response) {
+		const dirPath = loadPath.slice(0, loadPath.lastIndexOf('/') + 1);
+
 		let r = response;
 		const gdext = this.gdextensionLibs;
+		// 2dog: .NET binaries load like the engine's own files (precompressed siblings, HTML fallback, progress).
+		let loadDotnetResource = null;
+		if (this.precompressedSuffix || this.onDotnetProgress) {
+			const preloader = new Preloader();
+			const suffix = this.precompressedSuffix;
+			const onProgress = this.onDotnetProgress;
+			let loaded = 0;
+			const onBytes = onProgress
+				? function (count) {
+					loaded += count;
+					onProgress(loaded);
+				}
+				: null;
+			loadDotnetResource = function (url) {
+				return preloader.loadPromise(url, 0, true, suffix, onBytes);
+			};
+		}
 		return {
 			'print': this.onPrint,
 			'printErr': this.onPrintError,
@@ -315,6 +386,8 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 			'noExitRuntime': false,
 			'dynamicLibraries': [`${loadPath}.side.wasm`].concat(this.gdextensionLibs),
 			'emscriptenPoolSize': this.emscriptenPoolSize,
+			// WebGPU: pass pre-initialized device if provided (for emscripten_webgpu_get_device()).
+			...(this.preinitializedWebGPUDevice ? { 'preinitializedWebGPUDevice': this.preinitializedWebGPUDevice } : {}),
 			'instantiateWasm': function (imports, onSuccess) {
 				function done(result) {
 					onSuccess(result['instance'], result['module']);
@@ -330,23 +403,36 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 				return {};
 			},
 			'locateFile': function (path) {
-				if (!path.startsWith('godot.')) {
-					return path;
-				} else if (path.endsWith('.audio.worklet.js')) {
-					return `${loadPath}.audio.worklet.js`;
-				} else if (path.endsWith('.audio.position.worklet.js')) {
-					return `${loadPath}.audio.position.worklet.js`;
-				} else if (path.endsWith('.js')) {
-					return `${loadPath}.js`;
-				} else if (path in gdext) {
-					return path;
-				} else if (path.endsWith('.side.wasm')) {
-					return `${loadPath}.side.wasm`;
-				} else if (path.endsWith('.wasm')) {
-					return `${loadPath}.wasm`;
+				if (path.startsWith('godot.')) {
+					if (path.endsWith('.audio.worklet.js')) {
+						return `${loadPath}.audio.worklet.js`;
+					} else if (path.endsWith('.audio.position.worklet.js')) {
+						return `${loadPath}.audio.position.worklet.js`;
+					} else if (path.endsWith('.js')) {
+						return `${loadPath}.js`;
+					} else if (path in gdext) {
+						return path;
+					} else if (path.endsWith('.side.wasm')) {
+						return `${loadPath}.side.wasm`;
+					} else if (path.endsWith('.wasm')) {
+						return `${loadPath}.wasm`;
+					}
+				}
+				if (path.startsWith('dotnet.')) {
+					if (path === 'dotnet.native.wasm') {
+						return `${loadPath}.wasm`;
+					}
+					return `${dirPath}_framework/${path}`;
 				}
 				return path;
 			},
+			'getPreloadedWasm': function () {
+				const tempResponse = r;
+				r = null;
+				return tempResponse;
+			},
+			'godotSharpImports': this.dotnetModuleImports,
+			'godotLoadResource': loadDotnetResource,
 		};
 	};
 

@@ -290,16 +290,17 @@ void RendererMeshStorage::multimesh_set_physics_interpolated(RID p_multimesh, bo
 			return;
 		}
 
-		mmi->interpolated = p_interpolated;
-
 		// If we are turning on physics interpolation, as a convenience,
 		// we want to get the current buffer data from the backend,
 		// and reset all the instances.
 		if (p_interpolated) {
-			mmi->_data_curr = _multimesh_get_buffer(p_multimesh);
+			Vector<float> buffer = _multimesh_get_buffer(p_multimesh);
+			ERR_FAIL_COND_MSG(buffer.size() != mmi->_num_instances * mmi->_stride, "MultiMesh buffer readback is incomplete; cannot enable physics interpolation.");
+			mmi->_data_curr = buffer;
 			mmi->_data_prev = mmi->_data_curr;
 			mmi->_data_interpolated = mmi->_data_curr;
 		}
+		mmi->interpolated = p_interpolated;
 	}
 }
 

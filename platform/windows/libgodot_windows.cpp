@@ -34,37 +34,37 @@
 #include "core/extension/libgodot.h"
 #include "main/main.h"
 
-static OS_Windows *os = nullptr;
+static int run_task(int p_argc, char *p_argv[]) {
+	OS_Windows task_os(GetModuleHandle(nullptr));
 
-static GodotInstance *instance = nullptr;
+	// 2dog: run the editor lifecycle in-process.
+	Error err = Main::setup("libgodot", p_argc, p_argv);
+	if (err != OK) {
+		return (err == ERR_HELP) ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
+
+	if (Main::start() == EXIT_SUCCESS) {
+		task_os.run();
+	} else {
+		task_os.set_exit_code(EXIT_FAILURE);
+	}
+	Main::cleanup();
+
+	return task_os.get_exit_code();
+}
 
 GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func) {
-	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot Instance may be created at a time.");
-
-	os = new OS_Windows(GetModuleHandle(nullptr));
-
-	Error err = Main::setup(p_argv[0], p_argc - 1, &p_argv[1], false);
-	if (err != OK) {
-		return nullptr;
-	}
-
-	instance = memnew(GodotInstance);
-	if (!instance->initialize(p_init_func)) {
-		memdelete(instance);
-		instance = nullptr;
-		return nullptr;
-	}
-
-	return (GDExtensionObjectPtr)instance;
+	return libgodot_desktop_create(p_argc, p_argv, p_init_func, [](int, char *[]) -> OS * { return new OS_Windows(GetModuleHandle(nullptr)); });
 }
 
 void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
-	GodotInstance *godot_instance = (GodotInstance *)p_godot_instance;
-	if (instance == godot_instance) {
-		godot_instance->stop();
-		memdelete(godot_instance);
-		// Note: When Godot Engine supports reinitialization, clear the instance pointer here.
-		//instance = nullptr;
-		Main::cleanup();
-	}
+	libgodot_desktop_destroy(p_godot_instance);
+}
+
+int libgodot_import_project(const char *p_project_path, int p_extra_argc, const char *p_extra_argv[]) {
+	return libgodot_desktop_import_project(p_project_path, p_extra_argc, p_extra_argv, run_task);
+}
+
+int libgodot_export_pack(const char *p_project_path, const char *p_preset, const char *p_output_path, int p_extra_argc, const char *p_extra_argv[]) {
+	return libgodot_desktop_export_pack(p_project_path, p_preset, p_output_path, p_extra_argc, p_extra_argv, run_task);
 }

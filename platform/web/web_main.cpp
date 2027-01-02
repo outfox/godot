@@ -30,6 +30,7 @@
 
 #include "display_server_web.h"
 #include "godot_js.h"
+#include "gpu_frame_pacing.h"
 #include "os_web.h"
 
 #include "core/config/engine.h"
@@ -56,6 +57,7 @@ static OS_Web *os = nullptr;
 static uint64_t target_ticks = 0;
 #endif
 
+static GpuFramePacing pacing;
 static bool main_started = false;
 static bool shutdown_complete = false;
 
@@ -104,7 +106,13 @@ void main_loop_callback() {
 	}
 #endif
 
-	if (os->main_loop_iterate()) {
+	if (!pacing.begin_frame(true)) {
+		return; // Skip frame: pipelines are compiling or the GPU queue is full.
+	}
+
+	const bool quit = os->main_loop_iterate();
+	pacing.end_frame();
+	if (quit) {
 		emscripten_cancel_main_loop(); // Cancel current loop and set the cleanup one.
 		emscripten_set_main_loop(exit_callback, -1, false);
 		godot_js_os_finish_async(cleanup_after_sync);

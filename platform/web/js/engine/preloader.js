@@ -1,5 +1,5 @@
 const Preloader = /** @constructor */ function () { // eslint-disable-line no-unused-vars
-	function getTrackedResponse(response, load_status) {
+	function getTrackedResponse(response, load_status, onBytes) {
 		function onloadprogress(reader, controller) {
 			return reader.read().then(function (result) {
 				if (load_status.done) {
@@ -8,6 +8,9 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 				if (result.value) {
 					controller.enqueue(result.value);
 					load_status.loaded += result.value.length;
+					if (onBytes) {
+						onBytes(result.value.length);
+					}
 				}
 				if (!result.done) {
 					return onloadprogress(reader, controller);
@@ -21,27 +24,58 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 			start: function (controller) {
 				onloadprogress(reader, controller).then(function () {
 					controller.close();
+				}, function (err) {
+					controller.error(err);
 				});
 			},
 		}), { headers: response.headers });
 	}
 
-	function loadFetch(file, tracker, fileSize, raw) {
+	function loadFetch(file, tracker, fileSize, raw, compressedSuffix, onBytes) {
 		tracker[file] = {
 			total: fileSize || 0,
 			loaded: 0,
 			done: false,
 		};
-		return fetch(file).then(function (response) {
-			if (!response.ok) {
-				return Promise.reject(new Error(`Failed loading file '${file}'`));
-			}
-			const tr = getTrackedResponse(response, tracker[file]);
+		function consume(response) {
+			const tr = getTrackedResponse(response, tracker[file], onBytes);
 			if (raw) {
 				return Promise.resolve(tr);
 			}
 			return tr.arrayBuffer();
-		});
+		}
+		function plain() {
+			return fetch(file).then(function (response) {
+				if (!response.ok) {
+					return Promise.reject(new Error(`Failed loading file '${file}'`));
+				}
+				return consume(response);
+			});
+		}
+		// 2dog: try precompressed siblings for hosts without HTTP compression; fall back to plain files.
+		// 2dog: count inflated bytes to match fileSizes.
+		if (compressedSuffix && typeof DecompressionStream !== 'undefined') {
+			return fetch(file + compressedSuffix).then(function (response) {
+				// 2dog: SPA hosts answer a missing sibling with index.html.
+				if (!response.ok || !response.body || (response.headers.get('Content-Type') || '').toLowerCase().startsWith('text/html')) {
+					return plain();
+				}
+				// 2dog: a host that sends Content-Encoding has the browser inflate the body already.
+				if (response.headers.get('Content-Encoding')) {
+					return consume(response);
+				}
+				const inflated = consume(new Response(response.body.pipeThrough(new DecompressionStream('gzip'))));
+				// 2dog: buffered loads retry the plain file when the body does not inflate; streamed ones report the error.
+				if (raw) {
+					return inflated;
+				}
+				return inflated.catch(function () {
+					tracker[file].loaded = 0;
+					return plain();
+				});
+			}, plain);
+		}
+		return plain();
 	}
 
 	function retry(func, attempts = 1) {
@@ -100,16 +134,17 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 		progressFunc = callback;
 	};
 
-	this.loadPromise = function (file, fileSize, raw = false) {
-		return retry(loadFetch.bind(null, file, loadingFiles, fileSize, raw), DOWNLOAD_ATTEMPTS_MAX);
+	// 2dog: onBytes receives the size of each (inflated) chunk as it arrives.
+	this.loadPromise = function (file, fileSize, raw = false, compressedSuffix = '', onBytes = null) {
+		return retry(loadFetch.bind(null, file, loadingFiles, fileSize, raw, compressedSuffix, onBytes), DOWNLOAD_ATTEMPTS_MAX);
 	};
 
 	this.preloadedFiles = [];
-	this.preload = function (pathOrBuffer, destPath, fileSize) {
+	this.preload = function (pathOrBuffer, destPath, fileSize, compressedSuffix = '') {
 		let buffer = null;
 		if (typeof pathOrBuffer === 'string') {
 			const me = this;
-			return this.loadPromise(pathOrBuffer, fileSize).then(function (buf) {
+			return this.loadPromise(pathOrBuffer, fileSize, false, compressedSuffix).then(function (buf) {
 				me.preloadedFiles.push({
 					path: destPath || pathOrBuffer,
 					buffer: buf,

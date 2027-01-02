@@ -43,10 +43,20 @@
 class ManagedCallable : public CallableCustom {
 	friend class CSharpLanguage;
 	GCHandleIntPtr delegate_handle;
+#ifdef GD_MONO_HOT_RELOAD
+	// Each restored delegate starts a new lifetime. Only calls still using the old one delay its release.
+	struct DelegateLifetime {
+		SafeRefCount users;
+		DelegateLifetime() { users.init(); }
+		void release(GCHandleIntPtr p_handle);
+	};
+	DelegateLifetime *lifetime = nullptr;
+#endif
 	void *trampoline = nullptr;
 	ObjectID object_id;
 
 #ifdef GD_MONO_HOT_RELOAD
+	uint32_t delegate_hash;
 	SelfList<ManagedCallable> self_instance = this;
 	static SelfList<ManagedCallable>::List instances;
 	static RBMap<ManagedCallable *, Array> instances_pending_reload;
@@ -62,7 +72,20 @@ public:
 	int get_argument_count(bool &r_is_valid) const override;
 	void call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const override;
 
-	_FORCE_INLINE_ GCHandleIntPtr get_delegate() const { return delegate_handle; }
+	struct DelegateSnapshot {
+		GCHandleIntPtr handle;
+#ifdef GD_MONO_HOT_RELOAD
+		DelegateLifetime *lifetime;
+		explicit DelegateSnapshot(const ManagedCallable *p_callable);
+		~DelegateSnapshot();
+#else
+		explicit DelegateSnapshot(const ManagedCallable *p_callable) :
+				handle(p_callable->delegate_handle) {}
+#endif
+		DelegateSnapshot(const DelegateSnapshot &) = delete;
+		DelegateSnapshot &operator=(const DelegateSnapshot &) = delete;
+	};
+
 	_FORCE_INLINE_ void *get_trampoline() const { return trampoline; }
 
 	static bool compare_equal(const CallableCustom *p_a, const CallableCustom *p_b);

@@ -399,6 +399,8 @@ class BindingsGenerator {
 		 */
 		String cs_in_expr;
 		bool cs_in_expr_is_unsafe = false;
+		// The internal call borrows native storage owned by the managed argument.
+		bool cs_in_requires_keep_alive = false;
 
 		/**
 		 * One or more statements that transform the parameter before being passed to the internal call.

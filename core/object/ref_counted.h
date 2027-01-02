@@ -50,6 +50,7 @@ public:
 	void deinit_ref(); // Effectively decrements refcount by increasing refcount_init by one.
 	bool reference(); // returns false if refcount is at zero and didn't get increased
 	bool unreference();
+	void wait_for_pending_unreferences() const;
 	int get_reference_count() const;
 
 	RefCounted();

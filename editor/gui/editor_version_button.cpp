@@ -39,7 +39,8 @@ String _get_version_string(EditorVersionButton::VersionFormat p_format) {
 	String main;
 	switch (p_format) {
 		case EditorVersionButton::FORMAT_BASIC: {
-			return GODOT_VERSION_FULL_CONFIG;
+			// 2dog: show the build name in the status bar and keep the module tag in copied build details.
+			return String(GODOT_VERSION_FULL_BUILD).replace(".mono", "");
 		} break;
 		case EditorVersionButton::FORMAT_WITH_BUILD: {
 			main = "v" GODOT_VERSION_FULL_BUILD;

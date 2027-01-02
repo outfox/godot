@@ -126,6 +126,7 @@ namespace Godot.NativeInterop
         private godot_bool _isAbstract;
         private godot_bool _isConstructedGenericType;
         private godot_bool _isGenericTypeDefinition;
+        private godot_bool _isCollectible;
 
         public godot_string ClassName
         {
@@ -173,6 +174,12 @@ namespace Godot.NativeInterop
         {
             readonly get => _isGenericTypeDefinition;
             set => _isGenericTypeDefinition = value;
+        }
+
+        public godot_bool IsCollectible
+        {
+            readonly get => _isCollectible;
+            set => _isCollectible = value;
         }
     }
 

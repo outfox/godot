@@ -62,7 +62,9 @@ GodotApplication *GodotApp = nil;
 	const char *bundled_id = getenv("__CFBundleIdentifier");
 	NSString *nsbundleid_env = [NSString stringWithUTF8String:(bundled_id != nullptr) ? bundled_id : ""];
 	NSString *nsbundleid = [[NSBundle mainBundle] bundleIdentifier];
-	if (nsappname == nil || isatty(STDOUT_FILENO) || isatty(STDIN_FILENO) || isatty(STDERR_FILENO) || ![nsbundleid isEqualToString:nsbundleid_env]) {
+	// 2dog: skip the foreground transform hack under --no-taskbar so the Dock icon stays hidden.
+	bool allow_foreground_transform = !OS::get_singleton() || !OS::get_singleton()->is_no_taskbar();
+	if (allow_foreground_transform && (nsappname == nil || isatty(STDOUT_FILENO) || isatty(STDIN_FILENO) || isatty(STDERR_FILENO) || ![nsbundleid isEqualToString:nsbundleid_env])) {
 #ifdef TOOLS_ENABLED
 		if (!OS_MacOS::is_debugger_attached()) {
 #else

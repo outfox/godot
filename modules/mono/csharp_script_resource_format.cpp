@@ -32,7 +32,31 @@
 
 #include "mono_gd/gd_mono_cache.h"
 
+#include "core/config/engine.h"
 #include "core/io/file_access.h"
+
+static String _normalize_managed_script_path(const String &p_path) {
+	if (p_path.get_extension().to_lower() == "gdc") {
+		return p_path.get_basename() + ".gd";
+	}
+	return p_path;
+}
+
+static bool _has_registered_managed_script_for_path(const String &p_path) {
+	if (!GDMonoCache::godot_api_cache_updated) {
+		return false;
+	}
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton() && Engine::get_singleton()->is_editor_hint()) {
+		return false;
+	}
+#endif
+	String lookup_path = _normalize_managed_script_path(p_path);
+	String base_type;
+	String class_name;
+	GDMonoCache::managed_callbacks.ScriptManagerBridge_GetGlobalClassName(&lookup_path, &base_type, nullptr, nullptr, nullptr, &class_name);
+	return !base_type.is_empty();
+}
 
 #ifdef TOOLS_ENABLED
 static bool _create_project_solution_if_needed() {
@@ -48,7 +72,8 @@ Ref<Resource> ResourceFormatLoaderCSharpScript::load(const String &p_path, const
 
 	// TODO ignore anything inside bin/ and obj/ in tools builds?
 
-	String real_path = p_path;
+	String lookup_path = _normalize_managed_script_path(p_path);
+	String real_path = lookup_path;
 	if (p_path.begins_with("csharp://")) {
 		// This is a virtual path used by generic types, extract the real path.
 		real_path = "res://" + p_path.trim_prefix("csharp://");
@@ -58,15 +83,18 @@ Ref<Resource> ResourceFormatLoaderCSharpScript::load(const String &p_path, const
 	Ref<CSharpScript> scr;
 
 	if (GDMonoCache::godot_api_cache_updated) {
-		GDMonoCache::managed_callbacks.ScriptManagerBridge_GetOrCreateScriptBridgeForPath(&p_path, &scr);
+		GDMonoCache::managed_callbacks.ScriptManagerBridge_GetOrCreateScriptBridgeForPath(&lookup_path, &scr);
 		ERR_FAIL_COND_V_MSG(scr.is_null(), Ref<Resource>(), "Could not create C# script '" + real_path + "'.");
 	} else {
 		scr.instantiate();
 	}
 
 #ifdef DEBUG_ENABLED
-	Error err = scr->load_source_code(real_path);
-	ERR_FAIL_COND_V_MSG(err != OK, Ref<Resource>(), "Cannot load C# script file '" + real_path + "'.");
+	bool is_compiled_gd = p_path.get_extension().to_lower() == "gd" || p_path.get_extension().to_lower() == "gdc";
+	if (!is_compiled_gd || FileAccess::exists(real_path)) {
+		Error err = scr->load_source_code(real_path);
+		ERR_FAIL_COND_V_MSG(err != OK, Ref<Resource>(), "Cannot load C# script file '" + real_path + "'.");
+	}
 #endif // DEBUG_ENABLED
 
 	// Only one instance of a C# script is allowed to exist.
@@ -102,14 +130,37 @@ Ref<Resource> ResourceFormatLoaderCSharpScript::load(const String &p_path, const
 
 void ResourceFormatLoaderCSharpScript::get_recognized_extensions(List<String> *p_extensions) const {
 	p_extensions->push_back("cs");
+	p_extensions->push_back("gd");
+	p_extensions->push_back("gdc");
+}
+
+bool ResourceFormatLoaderCSharpScript::recognize_path(const String &p_path, const String &p_for_type) const {
+	String ext = p_path.get_extension().to_lower();
+	if (ext == "cs" || p_path.begins_with("csharp://")) {
+		return p_for_type.is_empty() || handles_type(p_for_type);
+	}
+	if (ext == "gd" || ext == "gdc") {
+		if (!p_for_type.is_empty() && p_for_type != "Script" && p_for_type != "GDScript" && p_for_type != CSharpLanguage::get_singleton()->get_type()) {
+			return false;
+		}
+		return _has_registered_managed_script_for_path(p_path);
+	}
+	return false;
 }
 
 bool ResourceFormatLoaderCSharpScript::handles_type(const String &p_type) const {
-	return p_type == "Script" || p_type == CSharpLanguage::get_singleton()->get_type();
+	return p_type == "Script" || p_type == "GDScript" || p_type == CSharpLanguage::get_singleton()->get_type();
 }
 
 String ResourceFormatLoaderCSharpScript::get_resource_type(const String &p_path) const {
-	return p_path.has_extension("cs") ? CSharpLanguage::get_singleton()->get_type() : "";
+	if (p_path.has_extension("cs")) {
+		return CSharpLanguage::get_singleton()->get_type();
+	}
+	String ext = p_path.get_extension().to_lower();
+	if ((ext == "gd" || ext == "gdc") && _has_registered_managed_script_for_path(p_path)) {
+		return CSharpLanguage::get_singleton()->get_type();
+	}
+	return "";
 }
 
 Error ResourceFormatSaverCSharpScript::save(const Ref<Resource> &p_resource, const String &p_path, uint32_t p_flags) {

@@ -286,17 +286,28 @@ namespace Godot.NativeInterop
         {
             if (p_managed_callable.Delegate != null)
             {
-                var gcHandle = CustomGCHandle.AllocStrong(p_managed_callable.Delegate);
-
+                object delegateTarget = p_managed_callable.TrampolineDelegate is { } managedTrampoline
+                    ? new Callable.ManagedTrampolineState(p_managed_callable.Delegate, managedTrampoline)
+                    : p_managed_callable.Delegate;
                 IntPtr objectPtr = p_managed_callable.Target != null ?
                     GodotObject.GetPtr(p_managed_callable.Target) :
                     IntPtr.Zero;
 
                 unsafe
                 {
-                    NativeFuncs.godotsharp_callable_new_with_delegate(
-                        GCHandle.ToIntPtr(gcHandle), (IntPtr)p_managed_callable.Trampoline,
-                        objectPtr, out godot_callable callable);
+                    var gcHandle = CustomGCHandle.AllocStrong(delegateTarget, p_managed_callable.Delegate.GetType());
+                    godot_callable callable;
+                    try
+                    {
+                        NativeFuncs.godotsharp_callable_new_with_delegate(
+                            GCHandle.ToIntPtr(gcHandle), (IntPtr)p_managed_callable.Trampoline, objectPtr, out callable);
+                    }
+                    catch
+                    {
+                        CustomGCHandle.Free(gcHandle);
+                        throw;
+                    }
+                    GC.KeepAlive(p_managed_callable.Target);
 
                     return callable;
                 }
@@ -309,6 +320,7 @@ namespace Godot.NativeInterop
                 {
                     var src = (godot_string_name)p_managed_callable.Method.NativeValue;
                     method = NativeFuncs.godotsharp_string_name_new_copy(src);
+                    GC.KeepAlive(p_managed_callable.Method);
                 }
                 else
                 {
@@ -323,15 +335,21 @@ namespace Godot.NativeInterop
         public static Callable ConvertCallableToManaged(in godot_callable p_callable)
         {
             if (NativeFuncs.godotsharp_callable_get_data_for_marshalling(p_callable,
-                    out IntPtr delegateGCHandle, out IntPtr trampoline,
+                    InteropUtils.CaptureCallback, out IntPtr trampoline,
                     out IntPtr godotObject, out godot_string_name name).ToBool())
             {
-                if (delegateGCHandle != IntPtr.Zero)
+                if (InteropUtils.TakeCaptured() is { } target)
                 {
                     unsafe
                     {
+                        if (target is Callable.ManagedTrampolineState state)
+                        {
+                            return Callable.CreateWithManagedTrampoline(state.Delegate,
+                                (delegate* managed<object, NativeVariantPtrArgs, out godot_variant, void>)trampoline,
+                                state.Trampoline);
+                        }
                         return Callable.CreateWithUnsafeTrampoline(
-                            (Delegate?)GCHandle.FromIntPtr(delegateGCHandle).Target,
+                            (Delegate?)target,
                             (delegate* managed<object, NativeVariantPtrArgs, out godot_variant, void>)trampoline);
                     }
                 }
@@ -356,6 +374,7 @@ namespace Godot.NativeInterop
             {
                 var src = (godot_string_name)p_managed_signal.Name.NativeValue;
                 name = NativeFuncs.godotsharp_string_name_new_copy(src);
+                GC.KeepAlive(p_managed_signal.Name);
             }
             else
             {

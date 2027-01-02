@@ -58,7 +58,8 @@ void initialize_mono_module(ModuleInitializationLevel p_level) {
 
 	if constexpr (GD_IS_CLASS_ENABLED(CSharpScript)) {
 		resource_loader_cs.instantiate();
-		ResourceLoader::add_resource_format_loader(resource_loader_cs);
+		// 2dog: place at front so compiled .gd paths registered in ScriptManagerBridge resolve before GDScript.
+		ResourceLoader::add_resource_format_loader(resource_loader_cs, true);
 		resource_saver_cs.instantiate();
 		ResourceSaver::add_resource_format_saver(resource_saver_cs);
 	}

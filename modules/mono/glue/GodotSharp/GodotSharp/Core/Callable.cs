@@ -32,6 +32,19 @@ namespace Godot
         private readonly StringName _method;
         private readonly Delegate _delegate;
         private readonly unsafe delegate* managed<object, NativeVariantPtrArgs, out godot_variant, void> _trampoline;
+        private readonly ManagedTrampoline _managedTrampoline;
+
+        internal delegate void ManagedTrampoline(object delegateObj, NativeVariantPtrArgs args, out godot_variant ret);
+
+        // 2dog: managed invocation preserves Mono wasm AOT generic context.
+        // 2dog: retain the original delegate for equality, disconnect, and marshalling.
+        internal sealed class ManagedTrampolineState(Delegate @delegate, ManagedTrampoline trampoline)
+        {
+            internal Delegate Delegate { get; } = @delegate;
+            internal ManagedTrampoline Trampoline { get; } = trampoline;
+        }
+
+        internal ManagedTrampoline TrampolineDelegate => _managedTrampoline;
 
         /// <summary>
         /// Object that contains the method.
@@ -66,18 +79,24 @@ namespace Godot
             _method = method;
             _delegate = null;
             _trampoline = null;
+            _managedTrampoline = null;
         }
 
         private unsafe Callable(Delegate @delegate,
-            delegate* managed<object, NativeVariantPtrArgs, out godot_variant, void> trampoline)
+            delegate* managed<object, NativeVariantPtrArgs, out godot_variant, void> trampoline,
+            ManagedTrampoline managedTrampoline = null)
         {
             _target = @delegate?.Target as GodotObject;
             _method = null;
             _delegate = @delegate;
             _trampoline = trampoline;
+            _managedTrampoline = managedTrampoline;
         }
 
-        private const int VarArgsSpanThreshold = 10;
+        internal static unsafe Callable CreateWithManagedTrampoline(Delegate @delegate,
+            delegate* managed<object, NativeVariantPtrArgs, out godot_variant, void> trampoline,
+            ManagedTrampoline managedTrampoline)
+            => new(@delegate, trampoline, managedTrampoline);
 
         /// <inheritdoc cref="Call(ReadOnlySpan{Variant})"/>
         public Variant Call(params Variant[] args)
@@ -97,26 +116,34 @@ namespace Godot
 
             int argc = args.Length;
 
-            Span<godot_variant.movable> argsStoreSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc godot_variant.movable[VarArgsSpanThreshold] :
+            Span<godot_variant.movable> argsStoreSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc godot_variant.movable[Variant.VarArgsSpanThreshold] :
                 new godot_variant.movable[argc];
 
-            Span<IntPtr> argsSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc IntPtr[VarArgsSpanThreshold] :
+            Span<IntPtr> argsSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc IntPtr[Variant.VarArgsSpanThreshold] :
                 new IntPtr[argc];
+
+            Variant.DisposerBuffer argOwnersBuf = default;
+            Span<object> argOwners = argc <= Variant.VarArgsSpanThreshold ?
+                (Span<object>)argOwnersBuf :
+                new object[argc];
 
             fixed (godot_variant* varargs = &MemoryMarshal.GetReference(argsStoreSpan).DangerousSelfRef)
             fixed (IntPtr* argsPtr = &MemoryMarshal.GetReference(argsSpan))
             {
                 for (int i = 0; i < argc; i++)
                 {
-                    varargs[i] = (godot_variant)args[i].NativeVar;
+                    ref readonly Variant arg = ref args[i];
+                    argOwners[i] = arg.DisposerOwner;
+                    varargs[i] = (godot_variant)arg.NativeVar;
                     argsPtr[i] = new IntPtr(&varargs[i]);
                 }
 
                 godot_variant ret = NativeFuncs.godotsharp_callable_call(callable,
                     (godot_variant**)argsPtr, argc, out godot_variant_call_error vcall_error);
                 ExceptionUtils.DebugCheckCallError(callable, (godot_variant**)argsPtr, argc, vcall_error);
+                Variant.KeepAlive(argOwners[..argc]);
                 return Variant.CreateTakingOwnershipOfDisposableValue(ret);
             }
         }
@@ -138,24 +165,32 @@ namespace Godot
 
             int argc = args.Length;
 
-            Span<godot_variant.movable> argsStoreSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc godot_variant.movable[VarArgsSpanThreshold] :
+            Span<godot_variant.movable> argsStoreSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc godot_variant.movable[Variant.VarArgsSpanThreshold] :
                 new godot_variant.movable[argc];
 
-            Span<IntPtr> argsSpan = argc <= VarArgsSpanThreshold ?
-                stackalloc IntPtr[VarArgsSpanThreshold] :
+            Span<IntPtr> argsSpan = argc <= Variant.VarArgsSpanThreshold ?
+                stackalloc IntPtr[Variant.VarArgsSpanThreshold] :
                 new IntPtr[argc];
+
+            Variant.DisposerBuffer argOwnersBuf = default;
+            Span<object> argOwners = argc <= Variant.VarArgsSpanThreshold ?
+                (Span<object>)argOwnersBuf :
+                new object[argc];
 
             fixed (godot_variant* varargs = &MemoryMarshal.GetReference(argsStoreSpan).DangerousSelfRef)
             fixed (IntPtr* argsPtr = &MemoryMarshal.GetReference(argsSpan))
             {
                 for (int i = 0; i < argc; i++)
                 {
-                    varargs[i] = (godot_variant)args[i].NativeVar;
+                    ref readonly Variant arg = ref args[i];
+                    argOwners[i] = arg.DisposerOwner;
+                    varargs[i] = (godot_variant)arg.NativeVar;
                     argsPtr[i] = new IntPtr(&varargs[i]);
                 }
 
                 NativeFuncs.godotsharp_callable_call_deferred(callable, (godot_variant**)argsPtr, argc);
+                Variant.KeepAlive(argOwners[..argc]);
             }
         }
 

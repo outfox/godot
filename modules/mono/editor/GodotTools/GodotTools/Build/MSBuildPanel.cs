@@ -60,7 +60,7 @@ namespace GodotTools.Build
                     break;
 
                 case BuildMenuOptions.RebuildProject:
-                    RebuildProject();
+                    BuildProject(rebuild: true);
                     break;
 
                 case BuildMenuOptions.CleanProject:
@@ -72,46 +72,19 @@ namespace GodotTools.Build
             }
         }
 
-        public void BuildProject()
+        public void BuildProject(bool rebuild = false)
         {
             if (!File.Exists(GodotSharpDirs.ProjectCsProjPath))
                 return; // No project to build.
 
-            if (!BuildManager.BuildProjectBlocking("Debug"))
+            if (!BuildManager.BuildProjectBlocking("Debug", rebuild: rebuild))
                 return; // Build failed.
 
             // Notify running game for hot-reload.
             Internal.EditorDebuggerNodeReloadScripts();
 
             // Hot-reload in the editor.
-            GodotSharpEditor.Instance.GetNode<HotReloadAssemblyWatcher>("HotReloadAssemblyWatcher").RestartTimer();
-
-            if (Internal.IsAssembliesReloadingNeeded())
-            {
-                BuildManager.UpdateLastValidBuildDateTime();
-                Internal.ReloadAssemblies();
-            }
-        }
-
-        private void RebuildProject()
-        {
-            if (!File.Exists(GodotSharpDirs.ProjectCsProjPath))
-                return; // No project to build.
-
-            if (!BuildManager.BuildProjectBlocking("Debug", rebuild: true))
-                return; // Build failed.
-
-            // Notify running game for hot-reload.
-            Internal.EditorDebuggerNodeReloadScripts();
-
-            // Hot-reload in the editor.
-            GodotSharpEditor.Instance.GetNode<HotReloadAssemblyWatcher>("HotReloadAssemblyWatcher").RestartTimer();
-
-            if (Internal.IsAssembliesReloadingNeeded())
-            {
-                BuildManager.UpdateLastValidBuildDateTime();
-                Internal.ReloadAssemblies();
-            }
+            GodotSharpEditor.Instance.GetNode<HotReloadAssemblyWatcher>("HotReloadAssemblyWatcher").CheckForReload();
         }
 
         private void CleanProject()

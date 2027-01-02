@@ -24,7 +24,7 @@ namespace GodotTools.Export
 
         private static bool ProjectContainsDotNet()
         {
-            return File.Exists(GodotSharpDirs.ProjectSlnPath);
+            return File.Exists(GodotSharpDirs.ProjectCsProjPath) || File.Exists(GodotSharpDirs.ProjectSlnPath);
         }
 
         public override string[] _GetExportFeatures(EditorExportPlatform platform, bool debug)
@@ -131,9 +131,9 @@ namespace GodotTools.Export
 
             if (!ProjectContainsDotNet())
             {
-                GetExportPlatform().AddMessage(EditorExportPlatform.ExportMessageType.Error, "Export .NET Project", $"This project contains C# files but no solution file was found at the following path: {GodotSharpDirs.ProjectSlnPath}\n" +
-                    "A solution file is required for projects with C# files. Please ensure that the solution file exists in the specified location and try again.");
-                throw new InvalidOperationException($"{path} is a C# file but no solution file exists.");
+                GetExportPlatform().AddMessage(EditorExportPlatform.ExportMessageType.Error, "Export .NET Project", $"This project contains C# files but no project file was found at the following paths: {GodotSharpDirs.ProjectCsProjPath}, {GodotSharpDirs.ProjectSlnPath}\n" +
+                    "A project file (.csproj) or solution file (.sln) is required for projects with C# files. Please ensure that one exists in the specified location and try again.");
+                throw new InvalidOperationException($"{path} is a C# file but no project or solution file exists.");
             }
 
             // TODO: What if the source file is not part of the game's C# project?
@@ -167,9 +167,124 @@ namespace GodotTools.Export
             }
         }
 
+        private string? _shaderBakeTarget;
+        private BakeLogger? _bakeLogger;
+
+        // The shader compiler can report errors on worker threads and still finish the ZIP.
+        private sealed partial class BakeLogger : Logger
+        {
+            public string Archive = "";
+            public string Driver = "";
+            public string? Failure;
+
+            public override void _LogError(string function, string file, int line, string code, string rationale,
+                bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces)
+            {
+                // Native bake workers and shader containers (including WGSL translation) use ordinary errors.
+                // Identify those by source, since this logger also sees unrelated export plugins.
+                if (errorType != (int)ErrorType.Shader)
+                {
+                    if (errorType != (int)ErrorType.Error)
+                        return;
+                    string source = Path.GetFileName(file.Replace('\\', '/'));
+                    if (source is not ("shader_baker_export_plugin.cpp" or "shader_rd.cpp" or "rendering_shader_container.cpp")
+                        && !source.StartsWith("rendering_shader_container_", StringComparison.Ordinal))
+                        return;
+                }
+                System.Threading.Interlocked.CompareExchange(ref Failure,
+                    string.IsNullOrEmpty(rationale) ? code : rationale, null);
+            }
+        }
+
+        // Cached scene conversions skip material discovery. Each target needs its own traversal.
+        public override bool _BeginCustomizeResources(EditorExportPlatform platform, string[] features) => _shaderBakeTarget != null;
+        public override ulong _GetCustomizationConfigurationHash() => _shaderBakeTarget?.Hash() ?? 0;
+        public override Resource _CustomizeResource(Resource resource, string path) => null!;
+
+        private static void OverrideBakeSetting(string setting, string value)
+        {
+            foreach (var property in ProjectSettings.Singleton.GetPropertyList())
+            {
+                string key = property["name"].AsString();
+                if (key == setting || key.StartsWith(setting + ".", StringComparison.Ordinal))
+                    ProjectSettings.SetSetting(key, value);
+            }
+        }
+
+        private void PackShaderBakes(string[] features, string path, string directory)
+        {
+            string? method = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_METHOD");
+            if (method != null)
+            {
+                // A retry can reuse the archive name, including after a skipped or interrupted attempt.
+                System.IO.File.Delete(path + ".baked");
+                System.IO.File.Delete(path + ".failed");
+                System.IO.File.Delete(path + ".skip");
+                const string driverSetting = "rendering/rendering_device/driver";
+                string platform = GetExportPlatform().GetOsName();
+                string? requestedDriver = System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DRIVER");
+                // Web has only one baking format, even if a project feature overrides the default driver.
+                if (platform == "Web")
+                    requestedDriver ??= "webgpu";
+                var driver = requestedDriver ?? GetExportPreset().GetProjectSetting(driverSetting).AsString();
+                string? reason = driver switch
+                {
+                    not ("vulkan" or "d3d12" or "metal" or "webgpu") => $"invalid shader bake driver '{driver}'",
+                    not "webgpu" when platform == "Web" => "Web requires the webgpu shader driver",
+                    _ when !features.Contains("shader_baker") => "the preset disables baking",
+                    "metal" when !OperatingSystem.IsMacOS() => "this host cannot bake metal",
+                    "d3d12" when !OperatingSystem.IsWindows() => "this host cannot bake d3d12",
+                    _ => null
+                };
+                if (reason != null)
+                {
+                    System.IO.File.WriteAllText(path + ".skip", $"Skipping shader baking for {GetExportPreset().GetPresetName()}: {reason}.");
+                    return;
+                }
+                _bakeLogger = new BakeLogger { Archive = path, Driver = driver };
+                Godot.OS.AddLogger(_bakeLogger);
+                _shaderBakeTarget = $"{platform}/{driver}/{method}/{RenderingServer.GetCurrentRenderingDriverName()}/{GetExportPreset().GetPresetName()}";
+                // Only this disposable shader archive sees the override. The final pack keeps the project's defaults.
+                if (requestedDriver != null)
+                    OverrideBakeSetting(driverSetting, driver);
+                if (driver == "webgpu")
+                    OverrideBakeSetting("rendering/renderer/rendering_method", method);
+                return;
+            }
+
+            var seen = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            foreach (string archive in System.IO.Directory.GetFiles(directory, "*.zip").OrderBy(p => p, StringComparer.Ordinal))
+            {
+                long added = 0;
+                using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+                foreach (var entry in zip.Entries)
+                {
+                    if (!entry.FullName.StartsWith(".godot/shader_cache/", StringComparison.Ordinal) ||
+                        !entry.FullName.EndsWith(".cache", StringComparison.Ordinal)) continue;
+                    using var stream = entry.Open();
+                    byte[] bytes = new byte[checked((int)entry.Length)];
+                    stream.ReadExactly(bytes);
+                    byte[] hash = SHA256.HashData(bytes);
+                    if (seen.TryGetValue(entry.FullName, out var previous))
+                    {
+                        if (!previous.SequenceEqual(hash)) throw new InvalidDataException($"Conflicting shader cache: {entry.FullName}");
+                        continue;
+                    }
+                    seen.Add(entry.FullName, hash);
+                    AddFile("res://" + entry.FullName, bytes, remap: false);
+                    added += bytes.Length;
+                }
+                GD.Print($"2dog: {System.IO.Path.GetFileNameWithoutExtension(archive)} adds {added:N0} shader bytes.");
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(directory, "packed"), seen.Count.ToString(CultureInfo.InvariantCulture));
+        }
+
         private void _ExportBeginImpl(string[] features, bool isDebug, string path, long flags)
         {
             _ = flags; // Unused.
+            if (Internal.IsHostPack() &&
+                System.Environment.GetEnvironmentVariable("TWODOG_SHADER_BAKE_DIR") is string directory)
+                PackShaderBakes(features, path, directory);
 
             if (!ProjectContainsDotNet())
                 return;
@@ -178,6 +293,18 @@ namespace GodotTools.Export
 
             if (!TryDeterminePlatformFromOSName(osName, out string? platform))
                 throw new NotSupportedException("Target platform not supported.");
+
+            // 2dog: libgodot hosts publish the assemblies and runtime themselves, for host pack exports
+            // (libgodot_export_pack, or an editor given '++ --2dog-host-pack') and for editors inside a host alike.
+            // Pack-only web exports have nothing to publish into.
+            if (Internal.IsLibGodotHostInstance() || Internal.IsHostPack()
+                || (platform == OS.Platforms.Web && !path.EndsWith(".html", StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            if (platform == OS.Platforms.Web)
+                throw new NotSupportedException("C# web exports from the Godot editor are not supported; publish a 2dog web host instead.");
 
             if (!new[] { OS.Platforms.Windows, OS.Platforms.LinuxBSD, OS.Platforms.MacOS, OS.Platforms.Android, OS.Platforms.iOS }
                     .Contains(platform))
@@ -522,6 +649,16 @@ namespace GodotTools.Export
 
         public override void _ExportEnd()
         {
+            _shaderBakeTarget = null;
+            if (_bakeLogger is { } logger)
+            {
+                _bakeLogger = null;
+                Godot.OS.RemoveLogger(logger);
+                if (logger.Failure is { } failure)
+                    System.IO.File.WriteAllText(logger.Archive + ".failed", failure);
+                else
+                    System.IO.File.WriteAllText(logger.Archive + ".baked", logger.Driver);
+            }
             base._ExportEnd();
 
             string aotTempDir = Path.Combine(Path.GetTempPath(), $"godot-aot-{System.Environment.ProcessId}");
